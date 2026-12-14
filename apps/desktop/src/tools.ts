@@ -5,6 +5,7 @@ import {h,heading,button,ib,icon,empty,options,option,submit,field,modal,closeMo
   pretty,fileOpts,stateBadge,badge,hosts,toast,short} from "./ui.js"
 import {keyValues} from "./analysis.js"
 import {tracks} from "./protocol.js"
+import type {VfsNode} from "./protocol.js"
 import {modes} from "./micro.js"
 
 const categories:Record<string,string>={
@@ -23,6 +24,7 @@ const policies:Record<string,string>={vm:"仿真方案",review:"人工复核",pr
 const origins:Record<string,string>={auto:"自动发现",global:"全局路径",case:"案件路径"}
 const toolModes:Record<string,string>={gui:"GUI",bridge:"宿主",inventory:"清单",metadata:"CLI"}
 const title=(t:Tool)=>toolNames[t.id]||t.id
+const diskKinds=["raw","qcow2","vmdk","vhd","vhdx"]
 
 export class Lab implements Panel {
   app:Desk
@@ -32,16 +34,63 @@ export class Lab implements Panel {
   mode="vm"
   launchId="wireshark-gui"
   launchUri=""
+  filter=""
+  matches:VfsNode[]=[]
+  cursor:number|null=null
+  sourceRevision=0
+  sourceKey=""
   constructor(app:Desk){this.app=app}
+  get kinds(){
+    return this.mode==="vm"?diskKinds:this.tools.find(t=>t.id===this.launchId)?.kinds||[]
+  }
+  get key(){return JSON.stringify([this.mode,this.launchId,this.filter,this.kinds])}
+  get choices(){
+    const accepts=(n:VfsNode)=>!this.kinds.length||this.kinds.includes(n.kind)
+    if(this.app.moreFiles===null&&!this.filter) return this.app.files.filter(accepts)
+    if(this.sourceKey!==this.key) return []
+    const files=[...this.matches]
+    const current=this.app.node(this.app.work.uri)
+    if(!this.filter&&current&&accepts(current)) this.app.addFiles(files,[current])
+    return files
+  }
+  async findSources(append=false){
+    const revision=++this.sourceRevision, key=this.key
+    if(this.app.moreFiles===null&&!this.filter) {
+      this.sourceKey="";this.matches=[];this.cursor=null;return
+    }
+    const same=this.sourceKey===key
+    if(!same) {
+      this.cursor=null
+      this.app.paint()
+    }
+    const cursor=append&&same?this.cursor||0:0
+    const page=await this.app.api.page("vfs.list",{filter:this.filter,cursor,
+      ...(this.kinds.length?{kinds:this.kinds}:{})},same&&!append?Math.max(this.matches.length,80):80)
+    if(revision!==this.sourceRevision||this.key!==key)return
+    this.sourceKey=key
+    if(cursor===0)this.matches=[]
+    this.app.addFiles(this.matches,page.items)
+    this.cursor=page.next
+  }
+  sourceSearch(){
+    if(this.app.moreFiles===null&&!this.filter)return h``
+    return h`<form class="row" data-form="lab-search" data-keep="lab-filter-${this.key}">
+      <input id="lab-filter" name="filter" value="${this.filter}" aria-label="按相对路径查找检材" placeholder="在本案可用文件中检索" maxlength="180">
+      ${submit("查找","search","small")}
+      ${this.filter&&button("lab-reset","清除","","","small")}
+      ${this.cursor!==null&&button("lab-more","更多","down","","small")}
+    </form>`
+  }
   async refresh(){
     const [vms,tools]=await Promise.all([this.app.api.page("vm.list",{}),this.app.api.page("tools.list",{})])
     this.machines=vms.items
     this.tools=tools.items.filter(t=>t.mode==="gui"||t.mode==="metadata")
     if(!this.selected&&this.machines[0])this.selected=this.machines[0].node
+    await this.findSources()
   }
   render(){
     const d=this.app
-    const disks=d.files.filter(n=>["raw","qcow2","vmdk","vhd","vhdx"].includes(n.kind))
+    const disks=this.choices
     const selected=this.machines.find(m=>m.node===this.selected)
     return h`<div class="wrap">${heading("仿真与外部工具","使用独立差分方案或工作副本，保留检材原始状态。",button("open-tools","管理工具路径","settings"))}
       <div class="tabs panel switch-tabs">
@@ -50,12 +99,14 @@ export class Lab implements Panel {
       ${this.mode==="vm"?h`<div class="lab-grid">
         <aside class="stack">
           <div class="panel padded"><header><h2>创建无损方案</h2>${badge("离线","green")}</header>
+          ${this.sourceSearch()}
           ${disks.length?h`<form data-form="vm-create" class="stack" data-keep="create-vm-${this.machines.length}">
             <label>只读磁盘<select name="uri">${fileOpts(disks,d.work.uri)}</select></label>
             ${field("仿真节点名","node","node-"+(this.machines.length+1),"仅使用英文、数字、短横线",h`required`)}
             ${field("隔离网段","network","192.168.56.0/24")}
             ${submit("生成 QEMU 与 VMX 方案","plus")}
-          </form>`:empty("没有可用的磁盘检材",button("import","导入磁盘","upload","","small"),"lab")}</div>
+          </form>`:this.filter?empty("没有匹配的磁盘","可缩短路径关键词再查找","lab"):
+          empty("没有可用的磁盘检材",button("import","导入磁盘","upload","","small"),"lab")}</div>
           <div class="panel padded"><h2>节点列表</h2><div class="node-list">${this.machines.length?this.machines.map(m=>h`<button data-act="vm-select" data-id="${m.node}" class="${this.selected===m.node?"on":""}">${icon("lab")}<b>${m.node}</b>${stateBadge(m.state)}</button>`):h`<p class="note">创建方案后会显示节点。</p>`}</div></div>
         </aside>
         <article class="panel padded">${selected?this.machine(selected):h`<header><h2>磁盘与差分拓扑</h2></header>${this.topology(disks[0]?.name||"原始磁盘")}
@@ -85,7 +136,7 @@ export class Lab implements Panel {
   }
   launcher(){
     const d=this.app, selected=this.tools.find(t=>t.id===this.launchId)
-    const choices=this.app.files.filter(n=>!selected?.kinds?.length||selected.kinds.includes(n.kind))
+    const choices=this.choices
     const defaultFile=choices.find(n=>n.uri===this.launchUri)?.uri||choices.find(n=>n.uri===d.work.uri)?.uri||
       choices.find(n=>n.kind==="pcapng")?.uri||choices[0]?.uri
     return h`<div class="lab-grid">
@@ -98,11 +149,12 @@ export class Lab implements Panel {
       </section>
       <section class="panel padded">
         ${selected?h`<header><h2>${title(selected)}</h2>${stateBadge(selected.status)}</header>
-          <form data-form="lab-preview" class="stack" data-keep="launch-${this.launchId}">
+          ${selected.policy!=="vm"&&selected.policy!=="review"&&this.sourceSearch()}
+          <form data-form="lab-preview" data-id="${this.launchId}" class="stack" data-keep="launch-${this.key}-${!!choices.length}">
           ${selected.policy==="vm"?button("lab-mode","前往仿真方案","lab","vm"):
           selected.policy==="review"?button("open-review","查看密封项","eye"):
-          h`<label>检材或派生文件<select name="uri" required>${option("","选择文件")}${fileOpts(choices,defaultFile)}</select></label>
-          <label class="row"><input name="background" type="checkbox">后台处理 · 64 MiB 及以上自动排队</label>
+          h`<label>检材或派生文件<select name="uri" required>${!choices.length&&option("","没有匹配的文件")}${fileOpts(choices,defaultFile)}</select></label>
+          <label class="check"><input name="background" type="checkbox">后台处理 · 64 MiB 及以上自动排队</label>
           ${selected.mode==="gui"?h`<p class="notice">${icon("shield")} 工作副本仅写入本案派生目录。投递清单包含来源摘要、接收路径和回流箱，不会启动样本。</p>
           <div class="row wrap-row">${submit("预览打开指令","eye","")}
             <button type="submit" data-submit="lab-prepare" class="btn ${selected.policy==="prepare"?"primary":""}">${icon("export")}生成副本与清单</button>
@@ -120,8 +172,11 @@ export class Lab implements Panel {
   async act(a:string,id:string,v:Values){
     const d=this.app
     switch(a){
-      case "lab-mode":this.mode=id;break
-      case "lab-tool":this.launchId=id;break
+      case "lab-mode":this.mode=id;this.filter="";await this.findSources();break
+      case "lab-tool":this.launchId=id;this.filter="";await this.findSources();break
+      case "lab-search":this.filter=v.filter.trim();await this.findSources();break
+      case "lab-reset":this.filter="";await this.findSources();break
+      case "lab-more":await this.findSources(true);break
       case "vm-create":{
         const reply=await d.api.call("vm.plan",{node:v.node,uri:v.uri,network:v.network})
         this.selected=reply.data.node;toast(reply.summary);await this.refresh();break
@@ -135,6 +190,8 @@ export class Lab implements Panel {
         await d.api.get("vm.control",{node:this.selected,actor:"human",action:a==="vm-act"?id:a==="vm-snapshot"?"snapshot":"rollback",name:v.name||(a==="vm-restore"?id:undefined)})
         await this.refresh();break
       case "lab-open":case "lab-prepare":case "lab-preview":{
+        if(id!==this.launchId||!this.choices.some(item=>item.uri===v.uri))
+          throw new Error("文件选择已更新，请核对工具和来源")
         this.launchUri=v.uri
         const tool=this.tools.find(t=>t.id===this.launchId)
         if(!tool)return

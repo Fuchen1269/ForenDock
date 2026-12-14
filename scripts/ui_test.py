@@ -57,6 +57,11 @@ def main():
             args_dev.append("--no-build")
         proc = start(stack, args_dev, stdout=True, cwd=ROOT, env=env)
         line = ready(proc, b"http://127.0.0.1:", 300 if args.rebuild else 25)
+        # Imported separately after the first 206 files, outside the initial VFS page.
+        extra = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="fd-tools-"))).resolve()
+        env["FDOCK_EXTRA_DIR"] = str(extra)
+        for name in ("disk.raw", "trace.pcapng"):
+            shutil.copyfile(ROOT/"tests/fixtures/sample"/name, extra/("later-"+name))
         ui = [WINDOW, "--self-test"] if args.webkit else ["node", "scripts/ui_test.mjs"]
         outcome = subprocess.run(ui, env=env, timeout=65 if args.webkit else 145, cwd=ROOT,
                                  shell=False, input=(line+"\n").encode())

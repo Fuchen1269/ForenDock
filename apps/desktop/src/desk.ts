@@ -48,6 +48,10 @@ function mount(el:HTMLElement, markup:Markup) {
     if(!saved) continue
     for (const input of form.querySelectorAll<HTMLInputElement|HTMLTextAreaElement|HTMLSelectElement>("[name]")) {
       const val=saved.get(input.name)
+      if(input instanceof HTMLInputElement&&input.type==="checkbox"&&!input.hasAttribute("data-live")){
+        input.checked=val===input.value
+        continue
+      }
       if(val!==undefined && !input.hasAttribute("data-live") && input.type!=="checkbox" &&
         (!(input instanceof HTMLSelectElement) || Array.from(input.options).some(o=>o.value===val))) input.value=val
     }

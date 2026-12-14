@@ -409,6 +409,8 @@ dialog section>footer,.readout+.pathbox{margin-top:18px}
 .source-disk .ico,.fork .ico{color:var(--accent)}
 .fork{display:grid;gap:12px}
 .lab-grid .facts{margin:16px 0}
+.lab-grid [data-form="lab-search"]{margin-bottom:14px;gap:6px}
+.lab-grid [data-form="lab-search"] .btn{flex-shrink:0}
 .snap,.lab-grid h3,.lab-grid .pathbox{margin-block:12px}
 .snap{padding-top:10px}
 .snap button{margin-left:auto}
