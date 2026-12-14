@@ -582,3 +582,12 @@ dialog section>footer,.readout+.pathbox{margin-top:18px}
   .time-list>header,.time-item{column-gap:7px;grid-template-columns:36% minmax(0,1fr) auto}
 }
 .digest-value{font-size:12px;overflow-wrap:anywhere}
+.edr-info{display:flex;align-items:center;gap:9px;flex-wrap:wrap;font-size:12px;color:var(--mid);margin-bottom:14px}
+.edr-info strong{color:var(--accent)}
+.edr circle{cursor:pointer}
+.edr circle:hover{stroke:#103e44;stroke-width:1.5px}
+.chart td .badge{margin-right:4px}
+.chart tr:has(.badge) td{background:#fff9ef}
+.chart tr:hover td{background:var(--pale)}
+.chart header{flex-wrap:wrap}
+.chart header select.fit{max-width:175px}

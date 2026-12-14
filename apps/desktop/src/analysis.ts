@@ -45,7 +45,14 @@ const fields:Record<string,string>={
   directory:"所属目录",configuration:"配置",created:"创建时间",database:"数据库",segments:"分段",provider:"提供方",
   sha256:"SHA-256",path:"逻辑路径",page:"页码",files:"文件数",candidates:"候选数",partial:"部分结果",
   packing_candidate:"疑似压缩或打包",api_groups:"API 分组",executable:"程序",review:"复核",count:"数量",income:"收入",
+  dtypes:"数据类型",metadata_count:"元数据项",units:"单位",first_booked:"最早记录",last_booked:"最晚记录",
+  frames:"有效帧",invalid:"无效帧",window_frames:"窗口内帧数",displayed_frames:"抽样帧数",trigger:"触发时刻",
+  channel:"通道",reasons:"复核原因",matrix:"信号矩阵",mux:"多路复用",
 }
+const flags:Record<string,string>={rate_change:"频率突变",jump:"信号跳变",range:"超出量程",unknown_id:"未知帧 ID",out_of_order:"时间倒序"}
+const frameGroup=(e:Entity)=>JSON.stringify([e.uri,e.data.channel,e.data.id])
+const signalMap=(e:Entity)=>e.data.signals as Dict|undefined??{}
+const reasons=(e:Entity)=>Array.isArray(e.data.review)?e.data.review.map(x=>flags[x]||String(x)):[]
 function display(value:unknown):string {
   if(value===null)return "—"
   if(typeof value==="boolean")return value?"是":"否"
@@ -102,7 +109,7 @@ export class Analysis {
   async load(append=false) {
     const rev=++this.rev
     const page=await this.app.api.page("analysis.search",{track:this.track,kind:this.kind||undefined,
-      filter:this.term,uri:this.uri||undefined,cursor:append?(this.next??0):0},append?64:Math.max(80,this.entries.length))
+      filter:this.term,uri:this.uri||undefined,cursor:append?(this.next??0):0},append?64:Math.max(this.track==="iov_can"?200:80,this.entries.length))
     if(rev!==this.rev) return
     this.entries=append?[...this.entries,...page.items]:page.items
     this.next=page.next
@@ -113,34 +120,52 @@ export class Analysis {
   }
   get edr(){return this.entries.filter(e=>e.type==="edr")}
   get series() {
-    const uri=this.matrixUri||this.edr[0]?.uri
-    return this.edr.filter(e=>e.uri===uri).sort((a,b)=>Number(a.data.relative_seconds)-Number(b.data.relative_seconds))
+    const rows=this.edr
+    const group=rows.some(e=>frameGroup(e)===this.matrixUri)?this.matrixUri:rows.length?frameGroup(rows[0]):""
+    return rows.filter(e=>frameGroup(e)===group).sort((a,b)=>Number(a.data.relative_seconds)-Number(b.data.relative_seconds))
   }
   chart(){
     const points=this.series
     if(!points.length)return h``
-    const logs=Array.from(new Map(this.edr.map(e=>[e.uri,e.name])))
-    const names=Array.from(new Set(points.flatMap(p=>Object.keys(p.data.signals as Dict))))
-    const key=this.signal||names.find(n=>/speed/i.test(n))||names[0]
-    const values=points.map(e=>({x:Number(e.data.relative_seconds),y:Number((e.data.signals as Dict)[key])})).filter(p=>Number.isFinite(p.y)&&Number.isFinite(p.x))
+    const logs=Array.from(new Map(this.edr.map(e=>[frameGroup(e),`${e.name} · ${e.data.channel} · ${e.data.id}`])))
+    const names=Array.from(new Set(points.flatMap(p=>Object.keys(signalMap(p)))))
+    const units:Dict=Object.assign({},...points.map(p=>p.data.units||{}))
+    const key=names.includes(this.signal)?this.signal:names.find(n=>/speed/i.test(n))||names[0]
+    const values=points.map((e,i)=>({e,i,x:Number(e.data.relative_seconds),y:Number(signalMap(e)[key])})).filter(p=>Number.isFinite(p.y)&&Number.isFinite(p.x))
+    const reviewed=values.filter(p=>reasons(p.e).length)
+    const windowFrames=Number(points[0].data.window_frames||0),shown=Number(points[0].data.displayed_frames||0)
+    if(!values.length)return h`<article class="finding hint">该组信号超出摘要预算，请在 CAN 信号汇总中查看派生时间线。</article>`
     const ymin=Math.min(...values.map(p=>p.y),0),ymax=Math.max(...values.map(p=>p.y),1)
     const xmin=Math.min(...values.map(p=>p.x),-1),xmax=Math.max(...values.map(p=>p.x),1)
     const x=(n:number)=>42+420*(n-xmin)/(xmax-xmin)
     const y=(n:number)=>133-112*(n-ymin)/(ymax-ymin)
+    const binary=/^(?:bool|boolean)$/i.test(String(units[key]))
+    const curve=values.flatMap((p,i)=>[
+      ...binary&&i>0?[x(p.x)+","+y(values[i-1].y)]:[],x(p.x)+","+y(p.y),
+    ]).join(" ")
     return h`<article class="finding chart">
       <header><h3>碰撞前后状态</h3><div class="row">
         <select class="fit" data-change="edr-log" aria-label="车辆日志">${logs.map(([uri,name])=>option(uri,name,this.matrixUri))}</select>
         <select class="fit" data-change="edr-signal" aria-label="物理信号">${names.map(n=>option(n,n,key))}</select>
       </div></header>
+      <div class="edr-info">
+        <strong>${key} ${units[key]?"· "+units[key]:""}</strong>
+        <span>${values.length} 个观测点</span>
+        ${windowFrames>shown&&badge(`全窗口 ${windowFrames} 帧 · 抽样 ${shown} 帧`,"blue")}
+        ${reviewed.length>0&&badge(`${reviewed.length} 帧待复核`,"amber")}
+      </div>
       <svg viewBox="0 0 490 166" class="edr" role="img" aria-label="${key} 物理量随相对时间变化">
         ${[0,.5,1].map(r=>h`<path d="M42 ${21+112*r}h420" stroke="#dbe5e6" stroke-dasharray="3 4"/><text x="2" y="${25+112*r}">${(ymax-(ymax-ymin)*r).toFixed(1)}</text>`)}
         <path d="M${x(0)} 13V137" stroke="#ca7325" stroke-dasharray="4 4"/><text x="${x(0)-24}" y="10">碰撞 0 s</text>
-        <polyline points="${values.map(p=>x(p.x)+","+y(p.y)).join(" ")}" stroke="#0a8d79" stroke-width="2.5" fill="none"/>
-        ${values.map(p=>h`<circle cx="${x(p.x)}" cy="${y(p.y)}" r="3.4" fill="#0a8d79" stroke="white"><title>${p.x} s · ${p.y}</title></circle>`)}
+        <polyline points="${curve}" stroke="#0a8d79" stroke-width="2.5" fill="none"/>
+        ${values.map(p=>h`<circle data-row="edr" data-index="${p.i}" data-act="fact-source" data-id="${p.e.id}"
+          cx="${x(p.x)}" cy="${y(p.y)}" r="${reasons(p.e).length?4.5:3.4}" fill="${reasons(p.e).length?"#c86c1c":"#0a8d79"}" stroke="white">
+          <title>${p.x} s · ${p.y} ${units[key]} · 行 ${p.e.line} ${reasons(p.e).join("、")}</title></circle>`)}
         <text x="38" y="155">${xmin} s</text><text x="${x(0)-4}" y="155">0</text><text x="447" y="155">+${xmax} s</text>
       </svg>
-      ${rows(["相对秒","帧 ID",...names],points.map(e=>[e.data.relative_seconds,e.data.id,...names.map(k=>(e.data.signals as Dict)[k]??"—")]),"edr")}
-      <small>相对时间以显式碰撞标记为零点。右键数据行可引用该帧。</small>
+      ${rows(["相对秒",...names.map(n=>n+(units[n]?" ("+units[n]+")":"")),"复核"],points.map(e=>[e.data.relative_seconds,
+        ...names.map(k=>signalMap(e)[k]??"—"),reasons(e).map(label=>badge(label,"amber"))]),"edr")}
+      <small>按首次显式碰撞标记对齐。橙色表示待核对的帧，点选图上数据点定位日志，右键可引用。</small>
     </article>`
   }
   render() {
@@ -180,7 +205,7 @@ export class Analysis {
   async act(action:string,id:string,v:Values) {
     switch(action){
       case "analysis-track":this.select(id as Track);break
-      case "analysis-kind":this.kind=id;this.matrixUri="";break
+      case "analysis-kind":this.kind=id;this.matrixUri="";this.signal="";break
       case "analysis-find":this.term=v.term;break
       case "clear-facts":this.select(this.track);break
       case "edr-log":this.matrixUri=id;this.signal="";this.app.paint();return

@@ -169,6 +169,47 @@ def find_matrix(ctx):
         return item, load_dbc(f.read(4*1024**2))
 
 
+def event_window(ctx, timeline, trigger):
+    """Select the full ten-second period independent of sample rate and arrival order."""
+    # The complete signal series is already streamed into a local derived file.
+    # Keep every small trace, or one representative per 100 ms plus critical events.
+    rows, buckets, exceptions = [], {}, []
+    first = last = impact = None
+    count = 0
+    with reader(ctx.ws.resolve(timeline)) as src:
+        for index, line in enumerate(src):
+            if index % 1000 == 0:
+                ctx.check()
+            row = json.loads(line)
+            when = Decimal(row["time"])
+            delta = when-trigger
+            if not -5 <= delta <= 5 or not row["signals"]:
+                continue
+            row["relative_seconds"] = format(delta, "f")
+            count += 1
+            if count <= 120:
+                rows.append(row)
+            elif rows:
+                rows.clear()
+            if first is None or when < first[0]:
+                first = when, row
+            if last is None or when >= last[0]:
+                last = when, row
+            if (impact is None and not delta
+                    and any(k.lower() in IMPACT and Decimal(v) for k, v in row["signals"].items())):
+                impact = row
+            if row.get("review") and len(exceptions) < 16:
+                exceptions.append(row)
+            bucket = int((delta+5)*10)
+            if bucket not in buckets or when < buckets[bucket][0]:
+                buckets[bucket] = when, row
+    if count > 120:
+        selected = [first[1], last[1], impact, *exceptions, *(r for _, r in buckets.values())]
+        rows = list({r["line"]: r for r in selected if r is not None}.values())
+    rows.sort(key=lambda r: (Decimal(r["relative_seconds"]), r["line"]))
+    return rows, count
+
+
 def decode_log(ctx):
     matrix, messages = find_matrix(ctx)
     if not messages:
@@ -176,7 +217,7 @@ def decode_log(ctx):
         return
     statistics_by_id, counts = defaultdict(lambda: deque(maxlen=12)), Counter()
     last, previous = {}, {}
-    anomalies, before, around, preview = [], deque(maxlen=1500), [], []
+    anomalies, preview = [], []
     count, invalid, detected, trigger = 0, 0, Counter(), None
     first = end = None
 
@@ -240,29 +281,24 @@ def decode_log(ctx):
                     preview.append(item)
                 if trigger is None and any(k.lower() in IMPACT and v for k, v in physical.items()):
                     trigger = ts
-                    around.extend(x for x in before if trigger-5 <= Decimal(x["time"]) <= trigger)
-                if trigger is None and physical:
-                    before.append(item)
-                elif trigger is not None and physical and ts <= trigger+5 and len(around) < 2000:
-                    around.append(item)
                 out.write(encode(dict(item, signals=signals, review=reasons)) + b"\n")
 
     result = ctx.ws.derive(ctx.node["uri"], f"timeline-{matrix['sha256'][:16]}.jsonl", write, "jsonl",
                            metadata={"matrix": matrix["uri"], "matrix_sha256": matrix["sha256"]})
+    sample, total = (event_window(ctx, result["uri"], trigger) if trigger is not None
+                     else (preview, count))
     ctx.add(TRACK, "can_summary", {"frames": count, "invalid": invalid, "ids": dict(counts.most_common(24)),
                                    "start": str(first), "end": str(end), "matrix": matrix["uri"],
                                    "derived": result["uri"], "review": dict(detected),
+                                   "window_frames": total, "displayed_frames": len(sample),
                                    "trigger": str(trigger) if trigger is not None else None})
     for row in anomalies:
         ctx.add(TRACK, "can_review", row, line=row["line"], offset=row["offset"])
-    sample = around if trigger is not None else preview
-    stride = max(1, (len(sample)+119)//120)
-    for idx, row in enumerate(sample):
-        if idx % stride and row["time"] != str(trigger) and idx+1 != len(sample):
-            continue
-        when = Decimal(row["time"])
-        if trigger is not None:
-            row = dict(row, relative_seconds=format(when-trigger, "f"))
+    for row in sample:
+        definition = messages[int(row["id"], 16)]
+        row["units"] = {s.name: s.unit for s in definition.signals if s.name in row["signals"] and s.unit}
+        row["window_frames"] = total
+        row["displayed_frames"] = len(sample)
         ctx.add(TRACK, "edr" if trigger is not None else "can_frame",
                 row, line=row["line"], offset=row["offset"])
 

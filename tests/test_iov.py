@@ -59,6 +59,8 @@ class VehicleTests(unittest.TestCase):
                     self.assertEqual(Decimal(edr[0]["relative_seconds"]), -5)
                     self.assertEqual(Decimal(edr[-1]["relative_seconds"]), 2)
                     self.assertEqual(edr[0]["signals"]["Speed"], "65.00")
+                    self.assertEqual(edr[0]["units"]["Speed"], "km/h")
+                    self.assertTrue(any("rate_change" in row["review"] for row in edr))
                     self.assertEqual(edr[0]["signals"]["Steering"], "-7.5")
                     self.assertEqual(edr[2]["signals"]["Brake"], "1")
                     artifact = service.ws.resolve(summary["derived"])
@@ -68,3 +70,27 @@ class VehicleTests(unittest.TestCase):
                 self.assertEqual(len(summaries), 3)
             finally:
                 service.close()
+
+    def test_dense_recording_samples_entire_event_window(self):
+        with tempfile.TemporaryDirectory() as temp:
+            s = Service(temp)
+            try:
+                directory = s.ws.imports
+                (directory/"lab.dbc").write_bytes((OUTPUT/"sample/vehicle/lab.dbc").read_bytes())
+                with (directory/"dense.asc").open("w") as f:
+                    for tick in range(12001):
+                        flag = "01" if tick == 6000 else "00"
+                        f.write(f"{tick//1000}.{tick%1000:03} 1 100 Rx d 8 64 19 00 FF B5 {flag} 00 00\n")
+                job = s.engine.submit(directory, wait=True)
+                self.assertEqual(job["data"]["warnings"], 0)
+                doc = json.loads(Path(job["artifact_path"]).read_bytes())["items"]
+                rows = [x for item in doc for x in item["entities"] if x["type"] == "edr"]
+                self.assertLessEqual(len(rows), 120)
+                self.assertEqual(rows[0]["data"]["window_frames"], 10001)
+                self.assertEqual(rows[0]["data"]["relative_seconds"], "-5.000")
+                self.assertEqual(rows[-1]["data"]["relative_seconds"], "5.000")
+                self.assertEqual(rows[0]["line"], 1001)
+                self.assertEqual(rows[-1]["line"], 11001)
+                self.assertEqual([row["line"] for row in rows if row["data"]["signals"]["Impact"] == "1"], [6001])
+            finally:
+                s.close()
