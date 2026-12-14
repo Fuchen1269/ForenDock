@@ -1,41 +1,92 @@
 # 证枢 ForenDock
 
-> 面向电子数据取证竞赛（数证杯 / 美亚杯 / 盘古石杯等）与实战研判的**纯本地、零拷贝、人机协同全赛道数字取证桌面客户端**。
+证枢是面向电子数据取证竞赛的本地桌面工作台。用同一份检材做赛道分析、按时间和来源核对发现、把证据绑定到赛题，再导出机评答案和解题记录。演示案件内置 67 个合成文件和 8 道题，无需外部取证程序或在线模型。
 
-**证枢（ForenDock）** 采用 **“多案件强隔离沙箱 + 异步 DAG 处理核心 + 七大赛道深度解析引擎 + 三模态工具适配层 + 一级侧边栏多视图工作台 + CLI Agent 旁路协同”** 的双进程解耦架构。系统在不上传任何检材字节的前提下，用纯代码极速完成固定取证流水线，用 `fdock` CLI / MCP 无缝桥接 **Codex CLI、Claude Code、OpenCode、Pi** 四大 Agent 宿主，并让选手在同一本地工作区内实时共览检材、调用外部桌面工具回流产物、核验复杂多模态图像。
+## 启动桌面
 
-## 一、六大客户端核心子系统
+在仓库根目录运行
 
-1. **项目与案件隔离机制（Project & Case Isolation）**
-   - 顶层项目中心统一管理多场竞赛或多个独立案件；每个案件拥有物理隔离的独立沙箱（`raw_evidence/` 只读原件登记、`derived/` 派生明文与修复件、`overlays/` 无损仿真差分配置、`imports/` 外部软件产物回流箱、`agent_sessions/`、`logs/` 与独立 `case.db`），跨项目寻址硬阻断。
-2. **异步处理核心（Processing Core & DAG Engine）**
-   - 内置后台任务池与有向无环图（DAG）流水线调度器：检材导入即按真实魔数自动分流并发解析，支持流式进度上报、取消/重试、SHA-256 幂等缓存以及线索黑板已知口令触发加密归档自动解锁重解析。
-3. **七大赛道数据解析核心（Unified Data Analyzers，忽略无人机赛道）**
-   - **计算机取证**：Windows 与**国产操作系统（统信 UOS / 银河麒麟 Kylin）**痕迹、注册表/LNK/日志、运维工具（Xshell/FinalShell/Navicat/DBeaver）连接配置、Office 元数据、隐写与嵌套文件扫描、**本地 AI 模型检材（GGUF / Safetensors / Ollama / 本地对话库）**解析。
-   - **手机取证**：**Android（含 `ABX` 二进制 XML 明文还原）+ iOS（`Manifest.db` 备份路径映射还原）+ 鸿蒙 HarmonyOS（`.hap` / `module.json5` / ArkData RDB）** 三端解析、小众 IM 跨表关联查询、**SQLite Freelist/未分配页删除记录恢复**。
-   - **服务器取证**：启动持久化排查、宝塔面板/Nginx/Docker 集群与网站路由重构、**大语言模型服务（Ollama / vLLM / Dify / FastGPT）部署与 Prompt 重构**、**向量数据库（ChromaDB / FAISS / Qdrant）文档原文提取**、关系型与**国产数据库（达梦 DM / 人大金仓 Kingbase）**配置及涉案资金精确 SQL 核算。
-   - **程序功能分析**：Windows PE（CFF Explorer 级头部/节表 **Shannon 熵加壳检测**/IAT 敏感 API 行为分类/资源信息）、Linux ELF、Android APK/DEX 静态功能画像，以及内置编码/哈希（含 CRC32/CRC64）/已知密钥加解密配方沙箱。
-   - **网络流量分析**：PCAP/PCAPNG 协议分层统计、DNS/HTTP/TLS SNI 解析、**HTTP 传输文件自动重组落盘**、端口扫描/目录爆破命中点/反弹 Shell 命令流/加密 Webshell 异常识别。
-   - **车联网取证**：车辆 VIN 校验、车机与 **T-BOX 配置及远程代理提取**、**`.dbc` 信号矩阵解析与 `.asc`/`candump` CAN 总线报文物理量解码**、**EDR 碰撞前后车辆状态还原**、**异常 CAN 报文注入判定**。
-   - **AI 鉴伪**：魔数 vs 扩展名伪装校验、EXIF/XMP/IPTC 提取、**C2PA (`c2pa` JUMBF) 创作溯源链还原**、SD/ComfyUI/Midjourney/AIGC 显隐式生成参数识别、局部重压缩统计异常网格预筛、多源时间戳矛盾溯源。
-4. **三模态工具适配层（ToolHub — 对齐大赛 30 类参考工具）**
-   - 整合 **Tier 0 内置微工具台**、**Tier 1A 受控 CLI 适配器**（Volatility 3、MemProcFS、Sleuth Kit、JADX、tshark、SQLCipher、DuckDB、QEMU 等）与 **Tier 1B 外部桌面 GUI 工具联动器**（一键生成派生副本/链接克隆 `.vmx` 唤起本机 VMware、夜神/雷电模拟器、Navicat/Fqlite、WinHex、IDA/x64dbg、VeraCrypt/Passware、Wireshark、R-Studio、CFF Explorer，并自动监听 `imports/` 回流产物入库）。
-5. **功能展示层（一级侧边栏 + 七大视图桌面工作台）**
-   - 纯本地双进程零传输压力架构（`apps/desktop` Tauri 2 Rust + TypeScript 工作台 ⇄ 本地 IPC 路径指针通信 ⇄ `services/daemon` Python 3.12 守护进程），涵盖**项目中心、处理核心监控、三栏勘验工作台、仿真与外部工具中心、赛题看板与答案门禁、证据链与 WP 导出、设置中心**。
-6. **全局与案件设置模块（Settings Center）**
-   - 统一配置项目隔离存储路径、并发线程、竞赛时区基准（`UTC+08:00`）、四大 CLI Agent 宿主与本地/云端模型端点、30 类外部 CLI/GUI 工具自定义路径与一键探测。
-
-## 二、核心文档与快速验证
-
-- [`PLAN.md`](./PLAN.md)：`Phase 1 ~ Phase 6` 完整架构升级与七大赛道实施路线图。
-- [`AGENTS.md`](./AGENTS.md)：无人值守自驱开发宪章、取证证据零遮盖准则、宿主机零安装红线与 Git 单主干规范。
-- [`docs/TOOLCHAIN.md`](./docs/TOOLCHAIN.md)：大赛 30 类参考工具（剔除无人机）三模态适配映射总清单。
-- [`docs/DECISIONS.md`](./docs/DECISIONS.md)：架构与工程实现决策台账。
-
-```bash
-# 运行全栈自动化验收门禁（协议检查 + 七大赛道微缩检材生成 + 单元/集成测试 + 桌面端编译检查）
-./scripts/verify.sh
-
-# 一键启动本地守护进程与可视化桌面工作台（Phase 5 交付后可用）
+```sh
 ./scripts/start_dev.sh
 ```
+
+首次启动会离线编译 TypeScript、Rust 数据层和本机窗口，生成演示检材并启动守护进程。macOS 默认使用 AppKit 和 WebKit，其他平台可用本机浏览器。关闭原生窗口，或在启动终端按 `Ctrl+C` 结束会话。重复启动沿用已有案件。
+
+1. 在**项目中心**点**加载演示案件**。进入工作台后可切到**处理核心**查看任务进度、依赖批次、异常和复用结果。
+2. 在**勘验工作台 → 车联网**选择 `drive.asc` 的 `Speed`。点击观察点回到原日志，核对单位、帧号和 DBC。右键可将这一行钉到黑板或发到 Agent 队列。
+3. 选中 Q3，在 **SQLite** 页查看 `ledger.sqlite` 的 `transfers` 表。按 `posted` 状态对 `amount_cents` 核算，3 笔净额应为 `101.25`。把计算凭证带入答题卡，再提交答案。
+4. 选中 Q5，绑定 `trace.pcap` 的抓包摘要，复算首末包相差 `2.75` 秒。进入**证据链**核对原件摘要和提交版本，导出 CSV、JSON、TXT 或 Markdown。
+5. 在**仿真与工具**查看差分方案、准备外部工具工作副本。**设置中心**可修改全局默认值和案件覆盖值，变更只作用于对应范围。
+
+用 `⌘ K` 或 `Ctrl K` 搜索文件、线索和题目。`Alt 1` 至 `Alt 7` 切换页面。关闭**视角跟随**后，外部定位只提示，不切走当前视图。
+
+![演示案件工作台中的 CAN 车速曲线、异常帧、原件目录与协作栏](docs/workbench.png)
+
+### 启动选项与本机要求
+
+| 选项 | 用途 |
+| --- | --- |
+| `--workspace /绝对路径` | 在指定目录保存工作区。默认是仓库下的 `workspace/`，也可设置 `FDOCK_WORKSPACE` |
+| `--browser` 或 `--no-open` | 打开默认浏览器，或仅输出本机会话地址。地址带临时授权，请勿分享 |
+| `--reuse` | 连接该工作区已经运行的守护进程，退出桌面时保留它 |
+| `--no-build` | 复用现有本机构建和检材。前端源码或清单校验不符时请重新构建 |
+| `--tauri` | 可选 Tauri 2 宿主，需要本机已有对应依赖缓存与平台 SDK |
+
+- 使用 Python 3.12+、Node.js、npm、TypeScript、支持 2024 edition 的 Rust/Cargo 和系统 SQLite。macOS 窗口需要 Clang 与 Cocoa/WebKit SDK。脚本不安装软件、不下载依赖。
+- 本次验证环境为 macOS arm64、Python 3.12.13、Node 26.4.0、npm 11.17、TypeScript 5.9.3、Rust 1.97.1。`PYTHON` 和 `TSC` 可分别指向已有解释器和编译器。默认先找 `python3.12`，TypeScript 从本地包、已有 npm 缓存或 PATH 解析。Rust 依赖见 [Cargo.lock](apps/desktop/src-tauri/Cargo.lock)，需已在本地缓存。
+- [Rust 桥接层](apps/desktop/src-tauri/src/lib.rs)和默认原生窗口均已编译运行。当前机器缺少 Tauri 2 宿主依赖，已检查其代码格式、工程元数据与配置，未完成该可选宿主的链接和启动。Windows 命名管道也需在对应系统复验。
+
+## 案件如何流转
+
+- **项目中心**为每个案件分配独立目录、`case.db` 和本地会话。默认位置是 `workspace/projects/<id>/`。全局的 `projects_dir` 只影响后续项目。封存前先切换案件，移除已封存案件会将其目录移到工作区 `trash/`。项目导出为索引包，包含清单、审核记录、题答和已有报告，不打包原件或会话授权。
+- **处理核心**依次发现文件、分块计算摘要、分派分析器、发布索引与 `case_manifest.json`。相关文件按依赖先后分析。用任务 ID 查询进度和阶段耗时，失败或取消后可重试。缓存考虑源文件与配套文件的变化。
+- **只读数据面**按登记路径访问原件。`raw_evidence/` 对应原件区域，允许引用工作区外的只读路径。修复、转译和重组写入 `derived/`，仿真方案放入 `overlays/`。本机 Rust 层读取 4–64 KiB 窗口、分页 SQLite 和受控图片。原始扇区、整库和图片不经过 Python 控制通道。
+- **工具与回流**只把校验过的独立工作副本交给受支持的外部查看器。将完成的外部产物放入当前案件的 `imports/`，文件稳定后后台自动登记。大文件可先写 `.part`，写完再改名。原始检材请放在只读介质上，实际工作区由当前用户独占。
+- **提交与复核**保留源文件、派生证据、配套文件的 URI 和 SHA-256 快照，以及方法、行号或字节偏移。改答案保留历史。导出遇到证据身份变化会提示复核。资金按整数分计算，北京时间使用 `UTC+08:00`。跨赛道时间线保留原始时间，碰撞相对秒单独显示。
+
+## 七大赛道
+
+| 赛道与检索名 | 在演示案中核对 |
+| --- | --- |
+| 计算机 `computer` | 统信 UOS、麒麟与 Windows 痕迹、文档元数据、文件头和尾部附加数据、GGUF、Safetensors、Ollama 清单及对话库 |
+| 手机 `mobile` | Android ABX 转译、iOS Manifest.db 路径映射、鸿蒙 HAP 清单与 RDB、SQLite 自由页和未分配区候选残留 |
+| 服务器 `server` | 宝塔、Nginx、容器端口与 Compose 依赖、模型服务、ChromaDB 文档、其他向量库随附导出、达梦和金仓配置、流水核算 |
+| 程序分析 `binary_program` | PE 节表、熵、导入类别和资源，ELF 依赖，APK/DEX 结构与普通常量。全程静态读取 |
+| 网络流量 `network_pcap` | PCAP/PCAPNG 时间与协议统计、DNS、TLS 主机名、HTTP 多对象重组和异常会话线索 |
+| 车联网 `iov_can` | VIN、T-BOX、DBC 信号矩阵、ASC/candump 解码、碰撞前后状态和异常帧 |
+| AI 鉴伪 `ai_forensics` | 伪装扩展名、EXIF GPS、XMP、IPTC、C2PA JUMBF 声明、SD/ComfyUI 参数、图像局部统计网格和时间矛盾 |
+
+残留片段、程序熵值、流量异常和图像统计结果需要结合原件复核。读取 C2PA 声明不代表签名或信任链通过验证。微工具可校验短输入的已知算法参数。平台不批量采集或导出可复用凭据，不尝试线索口令，也不采集或重置系统认证文件。密封归档登记为待复核项，独立取得的明文可经回流箱另行登记，其来源与归档分开记录。
+
+## CLI 与 MCP
+
+保持工作台运行，在仓库根目录的另一个终端使用 `./fdock`。也可先运行 `./forendock-daemon --workspace /绝对路径`，在每条命令的子命令之前指定相同的 `--workspace`。在已生成检材的环境可用 `./fdock project demo` 打开演示案件，然后用 `./fdock job list` 确认任务成功。
+
+```sh
+./fdock case status
+./fdock job list
+./fdock analyze stats
+./fdock analyze search --track iov_can --kind edr
+./fdock analyze timeline --track mobile
+./fdock micro crc64 --value 123456789
+./fdock questions list
+./fdock answer list --current
+./fdock report preview
+./fdock skills list
+./fdock help sql
+```
+
+CLI 与 MCP 共用 [协议契约](packages/protocol/README.md)，返回 `summary`、`data`、`artifact_path`、`hints`。单次 `data` 最多 4,000 个 UTF-8 字节，按 `next` 继续传 `--cursor`。用 `./fdock agent setup codex` 在本案 `agent_sessions/` 下生成宿主配置、引导和技能副本。另支持 `claude-code`、`opencode` 和 `pi`。`./fdock mcp` 通过标准输入输出服务。配置生成不会自动启动模型或传出检材。
+
+## 验收与源码
+
+```sh
+./scripts/verify.sh
+./scripts/verify.sh --clean
+```
+
+常规验收检查主分支、协议生成、合成检材、TypeScript 严格编译与产物完整性、Rust 格式与测试、Python 单元与集成测试，并在可用时运行界面联调。`--clean` 强制运行真实 Chromium 流程、macOS 原生 WebKit 流程，并检查工作树无改动且只有本地 `main`。可用 `FDOCK_PLAYWRIGHT` 和 `FDOCK_CHROMIUM` 指向现有的 playwright-core 模块和 Chromium 可执行文件。
+
+大文件专项可用 `FDOCK_LARGE_GIB=20 ./scripts/verify.sh`，支持 1 至 100 GiB。脚本在临时目录创建稀疏 RAW，校验全长摘要、进度与首中尾窗口。需要支持稀疏文件的文件系统，不用于衡量物理磁盘速度。
+
+[验收计划](PLAN.md) · [架构决策与格式边界](docs/DECISIONS.md) · [工具清单](docs/TOOLCHAIN.md) · [九套竞赛技能](skills/README.md) · [合成检材](tests/fixtures/README.md) · [开发规范](AGENTS.md)
