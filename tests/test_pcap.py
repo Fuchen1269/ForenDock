@@ -44,6 +44,8 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(info["duration"], "3")
         self.assertEqual(info["start_epoch"], "1.5")
         self.assertEqual(info["untimed"], 2)
+        self.assertIsNone(info["last_epoch"])
+        self.assertEqual(info["first_epoch"], "4.5")
         self.assertEqual(info["tcp_flows"][0]["plaintext_verb"], "PING")
 
     def test_big_endian_nano(self):
@@ -52,6 +54,8 @@ class CaptureTests(unittest.TestCase):
             header += struct.pack(">IIII", 100, frac, 0, 0)
         info = analyze(io.BytesIO(header))
         self.assertEqual(info["duration"], "0.000000006")
+        self.assertEqual((info["first_epoch"], info["last_epoch"]), ("100.000000009", "100.000000005"))
+        self.assertEqual((info["first_offset"], info["last_offset"]), (24, 56))
         self.assertEqual(info["malformed"], 3)
 
     def test_out_of_order_duplicate_wrap_and_redaction(self):

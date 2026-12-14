@@ -5,7 +5,7 @@ import re
 
 from .board import clean_note
 from .entities import TRACKS
-from .gate import fullmatch
+from .gate import epoch, fullmatch
 from .native.database import quote_name
 from .protocol import Fault, encode, result
 from .workspace import key, now
@@ -53,17 +53,27 @@ def constraints(text):
         rule.update(kind=kind, start=start, length=length, uppercase="大写" in text)
     elif re.search(r"时间差|耗时|持续时间|时长", text):
         rule["kind"] = "duration"
+        if re.search("首末包|首包.{0,6}末包|第一个包.{0,6}最后一个包", text):
+            rule["packet_time"] = "bounds"
         times = TIMESTAMP.findall(text)
         if len(times) == 2:
             rule.update(input=times[0], end=times[1])
     elif re.search(r"北京时间|东八区|(?:UTC|GMT)\s*\+\s*0?8", text, re.I):
         rule["kind"] = "beijing"
+        if re.search("首包|第一个包", text):
+            rule["packet_time"] = "first"
         times = TIMESTAMP.findall(text)
         if len(times) == 1:
             rule["input"] = times[0]
     elif re.search("净额|净收入|总收入|总支出|流水总额", text):
         rule.update(kind="finance", field=("income" if "总收入" in text else
                                           "expense" if "总支出" in text else "net"))
+        scope = re.search(r"(?<![a-zA-Z0-9_])([a-zA-Z_][a-zA-Z0-9_]*)\s*表[内中]\s*"
+                          r"([a-zA-Z0-9_-]+)\s*记录", text)
+        if scope:
+            rule.update(table=scope[1], status=scope[2])
+    elif re.search(r"IPv4\s*地址", text, re.I):
+        rule["address"] = "ipv4"
     return rule
 
 
@@ -151,6 +161,22 @@ class Questions:
         if rule and any(k in rule and rule[k] != v for k, v in q["rule"].items()):
             raise Fault("不能覆盖题干门禁约束")
         combined = {**(rule or {}), **q["rule"]}
+        target = uri or combined.get("uri")
+        if target and q["rule"].get("packet_time"):
+            if not isinstance(target, str):
+                raise Fault("需要已登记的流量检材")
+            node = self.ws.node(target)
+            with self.ws.lock:
+                times = self.ws.db.execute(
+                    "SELECT json_extract(body,'$.data.first_epoch'),json_extract(body,'$.data.last_epoch') "
+                    "FROM entities WHERE uri=? AND kind='capture'", (node["uri"],)).fetchone()
+            fields = ["input", "end"] if q["rule"]["packet_time"] == "bounds" else ["input"]
+            for i, name in enumerate(fields):
+                if not times or times[i] is None:
+                    raise Fault("请关联带有相应包时间戳的 PCAP 或 PCAPNG 解析结果")
+                if name in combined and epoch(combined[name]) != epoch(times[i]):
+                    raise Fault("计算时间与检材包时间不符")
+                combined.setdefault(name, times[i])
         if len(encode(combined)) > 1300:
             raise Fault("门禁参数过长")
         if not combined.get("kind") == "finance" and "proof" in combined:
@@ -170,16 +196,23 @@ class Questions:
         q, combined, checked = self.check(qid, value, rule, node["uri"])
         if not checked["accepted"]:
             return result("拒绝提交，门禁未通过", checked)
+        if q["rule"].get("packet_time") and not entity:
+            with self.ws.lock:
+                row = self.ws.db.execute("SELECT id FROM entities WHERE uri=? AND kind='capture'",
+                                         (node["uri"],)).fetchone()
+            if not row:
+                raise Fault("请刷新流量解析结果")
+            entity = row[0]
         if entity:
             with self.ws.lock:
                 fact = self.ws.db.execute(
-                    "SELECT json_extract(body,'$.offset'),json_extract(body,'$.line') FROM entities "
+                    "SELECT json_extract(body,'$.offset'),json_extract(body,'$.line'),kind FROM entities "
                     "WHERE id=? AND uri=?", (entity, node["uri"])).fetchone()
-            if not fact:
+            if not fact or (q["rule"].get("packet_time") and fact[2] != "capture"):
                 raise Fault("实体与证据不匹配")
             if (offset is not None and offset != fact[0]) or (line is not None and line != fact[1]):
                 raise Fault("定位与所选实体不符")
-            offset, line = fact
+            offset, line = fact[:2]
         if combined.get("proof"):
             proof_table = self.ws.require("calculation", combined["proof"])["result"]["table"]
             if table is not None and table != proof_table:
@@ -199,6 +232,9 @@ class Questions:
             if latest["state"] == "WAITING_HUMAN":
                 raise Fault("请先完成本题人工协查")
             self.ws.resolve(node["uri"])
+            if entity and not self.ws.db.execute("SELECT 1 FROM entities WHERE id=? AND uri=?",
+                                                  (entity, node["uri"])).fetchone():
+                raise Fault("证据实体已更新，请重新绑定")
             latest.update(state="SUBMITTED", answer_id=answer["id"], value=value)
             self.ws.put("answer", answer["id"], answer)
             self.ws.put("question", qid, latest)

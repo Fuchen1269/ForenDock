@@ -3,6 +3,7 @@ import csv
 import io
 import re
 
+from .native.database import check_sidecars
 from .protocol import Fault, encode, result
 from .questions import lineage
 from .workspace import atomic_write
@@ -47,6 +48,15 @@ class Reports:
                     nodes = lineage(self.ws, answer["uri"])
                     if nodes[0]["sha256"] != answer["sha256"] or nodes[-1]["sha256"] != answer["source_sha256"]:
                         raise Fault("证据摘要与提交时不一致")
+                    if answer["entity"] and not self.ws.db.execute(
+                            "SELECT 1 FROM entities WHERE id=? AND uri=?",
+                            (answer["entity"], answer["uri"])).fetchone():
+                        raise Fault(f"{q['qid']} 关联的解析结果已更新，请复核并重新提交")
+                    if answer["rule"].get("proof"):
+                        proof = self.ws.require("calculation", answer["rule"]["proof"])
+                        if proof["uri"] != answer["uri"] or proof["sha256"] != answer["sha256"]:
+                            raise Fault("资金凭证与证据不符")
+                        check_sidecars(self.ws.resolve(proof["uri"]))
                 pairs.append((q, answer))
         return pairs
 

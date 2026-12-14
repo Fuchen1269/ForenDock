@@ -132,6 +132,8 @@ class Capture:
         self.observer = observer
         self.count = self.octets = self.skipped = 0
         self.start = self.end = None
+        self.first = self.last = None
+        self.first_offset = self.last_offset = None
         self.counters = Counter()
         self.flows = {}
         self.os, self.comments, self.notes = [], [], []
@@ -140,6 +142,9 @@ class Capture:
     def packet(self, link, frame, ns, offset):
         self.count += 1
         self.octets += len(frame)
+        if self.count == 1:
+            self.first, self.first_offset = ns, offset
+        self.last, self.last_offset = ns, offset
         if ns is None:
             self.no_clock += 1
         else:
@@ -215,6 +220,10 @@ class Capture:
                 "protocols": dict(self.counters), "os": self.os, "comments": self.comments,
                 "tcp_flows": flows, "flow_limit_packets": self.dropped, "notes": self.notes,
                 "http_messages": sum(len(f["http"]) for f in flows)}
+        if self.count:
+            data.update(first_epoch=seconds(self.first) if self.first is not None else None,
+                        last_epoch=seconds(self.last) if self.last is not None else None,
+                        first_offset=self.first_offset, last_offset=self.last_offset)
         if self.start is not None:
             data.update(start_utc=iso(self.start), end_utc=iso(self.end),
                         start_epoch=seconds(self.start), end_epoch=seconds(self.end),

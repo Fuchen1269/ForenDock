@@ -17,7 +17,10 @@ export interface Panel {
   refresh?(reason:string):Promise<void>
   act?(action:string,id:string,values:Values,el:HTMLElement):Promise<void>
 }
-export interface Ref {uri:string,text:string,track?:Track,entity?:string,offset?:number,line?:number,table?:string}
+export interface Ref {
+  uri:string,text:string,track?:Track,entity?:string,offset?:number,line?:number,table?:string,
+  clock?:{first:string,last:string}
+}
 export interface Calculation {uri:string, result:Finance}
 export interface Jump {uri:string,view?:string,offset?:number,line?:number,table?:string,node?:string}
 
@@ -296,6 +299,7 @@ export class Desk {
   }
   ref(entity:Entity):Ref {
     return {uri:entity.uri,track:entity.track,entity:entity.id,offset:entity.offset,line:entity.line,
+      clock:entity.type==="capture"?{first:String(entity.data.first_epoch??""),last:String(entity.data.last_epoch??"")}:undefined,
       text:`${entity.name} · ${entity.type} @ ${entity.line?("L"+entity.line):entity.offset}`}
   }
   menu(ref:Ref,x:number,y:number) {

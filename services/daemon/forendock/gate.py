@@ -1,6 +1,7 @@
 """Deterministic answer calculations with an explicit, bounded format gate."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import subprocess
@@ -8,7 +9,7 @@ import sys
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 
-from .native.database import minor_units, money
+from .native.database import check_sidecars, minor_units, money
 from .protocol import Fault, result
 from .workspace import reader
 from .microtools import HASHES, checksum
@@ -55,7 +56,10 @@ def epoch(text: str) -> Decimal:
         if not instant.tzinfo:
             instant = instant.replace(tzinfo=UTC)
         diff = instant.astimezone(UTC) - EPOCH
-        return Decimal(diff.days*86400 + diff.seconds) + Decimal(diff.microseconds).scaleb(-6)
+        result = Decimal(diff.days*86400 + diff.seconds) + Decimal(diff.microseconds).scaleb(-6)
+        if ns := re.search(r"(?:T| )\d\d:\d\d:\d\d[.,]\d{6}(\d{1,3})(?:Z|[+-]|$)", text):
+            result += Decimal(ns[1]).scaleb(-6-len(ns[1]))
+        return result
     except (ValueError, OverflowError) as exc:
         raise Fault("时间格式错误，请使用 ISO 8601 或 Unix 时间戳") from exc
 
@@ -114,7 +118,7 @@ class AnswerGate:
         if not isinstance(rule, dict):
             raise Fault("门禁规则无效")
         allowed = {"kind", "pattern", "input", "end", "uri", "start", "length",
-                   "proof", "field", "uppercase", "precision"}
+                   "proof", "field", "uppercase", "precision", "status", "table", "address", "packet_time"}
         if rule.keys() - allowed:
             raise Fault("存在未知门禁参数")
         precision = rule.get("precision")
@@ -130,24 +134,35 @@ class AnswerGate:
             issues.append("答案须为单行，不能留空或带首尾空格")
         if not issues and "pattern" in rule and not fullmatch(rule["pattern"], value):
             issues.append("与题干指定的完整格式不符")
+        if rule.get("address") == "ipv4":
+            try:
+                ipaddress.IPv4Address(value)
+            except ValueError:
+                issues.append("IPv4 地址无效，请核对每段数字")
         if precision is not None:
             suffix = rf"\.[0-9]{{{precision}}}" if precision else ""
             if not re.fullmatch(r"-?(?:0|[1-9][0-9]*)" + suffix, value):
                 issues.append(f"请按要求保留 {precision} 位小数")
         kind = rule.get("kind", "text")
+        target = rule.get("uri") or uri
+        if target:
+            self.ws.resolve(target)
+            if uri and self.ws.node(uri)["uri"] != self.ws.node(target)["uri"]:
+                raise Fault("规则中的文件与证据不一致")
         if kind == "finance":
             proof = self.ws.require("calculation", rule.get("proof", ""))
             field = rule.get("field", "net")
             if proof["method"] != "finance" or field not in {"net", "income", "expense", "count", "net_cents"}:
                 raise Fault("需要有效的资金核算凭证和字段")
-            self.ws.resolve(proof["uri"])
-            if uri and self.ws.node(uri)["uri"] != proof["uri"]:
+            check_sidecars(self.ws.resolve(proof["uri"]))
+            if self.ws.node(proof["uri"])["sha256"] != proof["sha256"]:
+                raise Fault("资金凭证摘要与证据不一致")
+            if target and self.ws.node(target)["uri"] != proof["uri"]:
                 raise Fault("核算凭证与证据不一致")
+            if any(rule[k] != proof["result"][k] for k in ("status", "table") if k in rule):
+                raise Fault("核算凭证的表名或状态筛选与题干不符")
             expected = str(proof["result"][field])
         elif kind != "text":
-            target = rule.get("uri", uri)
-            if uri and target and self.ws.node(uri)["uri"] != self.ws.node(target)["uri"]:
-                raise Fault("规则中的文件与证据不一致")
             answer = self.compute(kind, rule.get("input", value if kind == "money" else None),
                                   rule.get("end"), target, rule.get("start", 0), rule.get("length"))
             expected = answer["data"]["value"]

@@ -51,6 +51,10 @@ export class QuestionsPage implements Panel {
       next.proof=money.proof
       next.value=String(money[q.rule.field as "net"|"income"|"expense"||"net"])
     }
+    if(ref.clock&&q.rule.packet_time){
+      next.input=String(q.rule.input??ref.clock.first)
+      if(q.rule.packet_time==="bounds")next.end=String(q.rule.end??ref.clock.last)
+    }
     this.drafts.set(q.qid,next)
     this.checks.delete(q.qid)
   }
@@ -85,6 +89,8 @@ export class QuestionsPage implements Panel {
       <div class="row wrap-row">${badge(calculations[kind]??kind,"green")}
         ${q.rule.precision!==undefined&&badge("小数 "+q.rule.precision+" 位","blue")}
         ${q.rule.length!==undefined&&badge("偏移 "+q.rule.start+" · 长度 "+q.rule.length)}
+        ${q.rule.table&&badge(q.rule.table+" · "+q.rule.status,"blue")}
+        ${q.rule.packet_time&&badge(q.rule.packet_time==="first"?"首包时钟":"按包序计算","blue")}
         ${q.rule.pattern&&h`<code>${q.rule.pattern}</code>`}</div>
       ${q.state==="WAITING_HUMAN"&&h`<p class="notice warn">本题正在等待人工协查。${button("human-inbox","前往识图","eye","","small")}</p>`}
       <form class="stack" data-form="answer-submit" data-draft="true" data-id="${q.qid}">
@@ -156,7 +162,7 @@ export class QuestionsPage implements Panel {
       const gate=await d.api.get("answer.verify",{qid:id,value,rule:{...rule,uri:uri||undefined}})
       if(action==="q-fill"&&gate.expected!==null){
         v.value=gate.expected
-        this.checks.set(id,await d.api.get("answer.verify",{qid:id,value:v.value,rule:{...rule,uri}}))
+        this.checks.set(id,await d.api.get("answer.verify",{qid:id,value:v.value,rule:{...rule,uri:uri||undefined}}))
       }else this.checks.set(id,gate)
       d.paint();return
     }

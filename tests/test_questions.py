@@ -5,6 +5,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from forendock.gate import difference
 from forendock.protocol import BUDGET, Fault, encode
 from forendock.questions import DEMO_QUESTIONS, constraints
 from forendock.service import Service
@@ -94,6 +95,48 @@ class Competition(unittest.TestCase):
                 self.s.collab.focus(url)
         with self.assertRaises(Fault):
             self.s.collab.ask("图片", [self.db])
+
+    def test_proof_must_retain_status_database_and_snapshot(self):
+        other = self.ws.imports/"other.sqlite"
+        other.write_bytes((OUTPUT/"sample/ledger.sqlite").read_bytes())
+        uri = self.ws.register(other, kind="sqlite")["uri"]
+        wrong = self.s.database.finance(uri, table="transfers", column="amount_cents")["data"]
+        self.assertEqual(wrong["net"], "151.25")
+        with self.assertRaisesRegex(Fault, "筛选"):
+            self.s.questions.verify("Q3", "151.25", {"proof": wrong["proof"]})
+        right = self.s.database.finance(uri, table="transfers", column="amount_cents", status="posted")["data"]
+        rule = {"proof": right["proof"]}
+        with self.assertRaisesRegex(Fault, "不一致"):
+            self.s.questions.verify("Q3", "101.25", dict(rule, uri=self.db))
+        self.s.questions.submit("Q3", "101.25", uri, "核算", rule=rule)
+        Path(str(other)+"-wal").write_bytes(b"uncommitted")
+        with self.assertRaisesRegex(Fault, "WAL"):
+            self.s.questions.verify("Q3", "101.25", rule)
+        with self.assertRaisesRegex(Fault, "WAL"):
+            self.s.reports.export("json")
+
+    def test_bound_packet_clock_and_address(self):
+        self.assertFalse(self.s.questions.verify("Q2", "375.0.2.1")["data"]["accepted"])
+        with self.assertRaisesRegex(Fault, "不一致"):
+            self.s.questions.submit("Q2", "192.0.2.7", self.pic, "复核", rule={"uri": self.db})
+        self.assertEqual(difference("2024-01-01T01:02:03.999999999Z", "2024-01-01T01:02:04Z"),
+                         "0.000000001")
+        self.s.engine.submit(OUTPUT/"sample/trace.pcap", wait=True)
+        fact = self.s.engine.index.search(kind="capture")["data"]["items"][0]
+        rule = {"uri": fact["uri"]}
+        self.assertEqual(self.s.questions.verify("Q5", "", rule)["data"]["expected"], "2.75")
+        with self.assertRaisesRegex(Fault, "时间不符"):
+            self.s.questions.verify("Q5", "2.75", dict(rule, input="100", end="102.75"))
+        with self.assertRaisesRegex(Fault, "PCAP"):
+            self.s.questions.submit("Q8", "2024-01-01 08:00:00", self.pic, "错绑证据")
+        done = self.s.questions.submit("Q5", "2.75", fact["uri"], "按捕获顺序相减")["data"]
+        self.assertEqual(done["entity"], fact["id"])
+        self.assertEqual(done["location"], {"offset": 24})
+        self.assertEqual(done["rule"]["end"], "1704067202.75")
+        with self.ws.transaction():
+            self.ws.db.execute("DELETE FROM entities WHERE id=?", (fact["id"],))
+        with self.assertRaisesRegex(Fault, "已更新"):
+            self.s.reports.export("txt")
 
     def test_reports_proofs_and_pagination(self):
         proof = self.s.database.finance(self.db, table="transfers", column="amount_cents",

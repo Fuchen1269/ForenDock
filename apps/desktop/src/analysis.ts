@@ -15,7 +15,7 @@ const labels:Record<string,string>={
   panel_site:"建站记录",docker:"Docker 容器",cron:"定时计划",timezone:"系统时区",history:"操作统计",
   pe:"PE 文件画像",imports:"导入表",section:"节表熵值",elf:"ELF 文件画像",apk:"APK 包结构",dex:"DEX 常量与校验",network_literals:"网络常量",
   capture:"流量概览",dns:"DNS 查询",tcp:"TCP 会话",tls_sni:"TLS 主机名",http_file:"重组 HTTP 文件",traffic_review:"流量复核信号",
-  can_summary:"CAN 信号汇总",can_review:"异常报文候选",dbc:"DBC 矩阵",edr:"碰撞状态",tbox:"T-BOX 车辆识别",
+  can_pending:"等待 DBC 矩阵",can_frame:"CAN 信号帧",can_summary:"CAN 信号汇总",can_review:"异常报文候选",dbc:"DBC 矩阵",edr:"碰撞状态",tbox:"T-BOX 车辆识别",
   c2pa:"C2PA 来源声明",media_times:"多源时间比对",generation:"生成指纹",block_grid:"局部异常网格",extension_mismatch:"扩展名伪装",
   exif:"EXIF 定位",xmp:"XMP 声明",iptc:"IPTC 作者",audio:"音频结构",
 }
@@ -25,7 +25,7 @@ const kinds:Record<Track,string[]>={
   server:["llm_service","compose_service","prompt","document","vector_store","vector_index","rdbms","ledger","panel_site","web","proxy","docker","startup","database","cron","history"],
   binary_program:["pe","section","imports","elf","apk","dex","network_literals"],
   network_pcap:["capture","traffic_review","http_file","dns","tls_sni","tcp"],
-  iov_can:["edr","can_summary","can_review","tbox","dbc"],
+  iov_can:["edr","can_summary","can_review","can_pending","can_frame","tbox","dbc"],
   ai_forensics:["c2pa","extension_mismatch","block_grid","generation","media_times","exif","xmp","iptc","audio","repair","trailing_data"],
 }
 const fields:Record<string,string>={
@@ -36,7 +36,7 @@ const fields:Record<string,string>={
   metadata:"元数据",parameters:"参数",properties:"属性",tensors:"张量数",version:"版本",conclusive:"可单独定性",
   signature:"签名校验",samples:"采样点",later_than_file:"晚于文件时间",size:"字节数",reason:"依据",elements:"元素数",
   vin:"VIN",valid:"校验通过",field:"字段",markers:"标记",region:"页内区域",confidence:"置信类型",values:"候选值",
-  start_utc:"开始时间",end_utc:"结束时间",claims:"来源声明",resources:"资源",bits:"位数",linker_utc:"链接时间",
+  first_epoch:"首包时间戳",last_epoch:"末包时间戳",start_utc:"最早时间",end_utc:"最晚时间",claims:"来源声明",resources:"资源",bits:"位数",linker_utc:"链接时间",
   relative_seconds:"相对秒数",network:"隔离网段",vmx:"VMware 方案",overlay:"差分盘",id:"标识",
   directory:"所属目录",configuration:"配置",created:"创建时间",database:"数据库",segments:"分段",provider:"提供方",
   sha256:"SHA-256",path:"逻辑路径",page:"页码",files:"文件数",candidates:"候选数",partial:"部分结果",
@@ -68,7 +68,7 @@ function details(fact:Entity) {
   if(fact.type==="c2pa") return h`<div class="claim">${Array.isArray(d.actions)&&d.actions.map(a=>h`${badge(a,"green")}${icon("chevron",12)}`)}${badge("签名未验证","amber")}</div>${keyValues({claims:d.claims,sha256:d.sha256})}`
   if(fact.type==="section") return h`<div class="entropy"><b>${d.name}</b><div class="progress"><i style="width:${Number(d.entropy)*12.5}%"></i></div>${d.entropy} / 8</div>${keyValues({offset:d.offset,size:d.size})}`
   if(fact.type==="document"||fact.type==="prompt") return h`<blockquote>${d.text}</blockquote><small>${d.engine} ${d.id}</small>`
-  if(fact.type==="capture")return keyValues({format:d.format,packets:d.packets,duration:d.duration,protocols:d.protocols,start_utc:d.start_utc,end_utc:d.end_utc})
+  if(fact.type==="capture")return keyValues({format:d.format,packets:d.packets,duration:d.duration,protocols:d.protocols,start_utc:d.start_utc,end_utc:d.end_utc,first_epoch:d.first_epoch,last_epoch:d.last_epoch})
   if(fact.type==="pe")return keyValues({architecture:d.architecture,bits:d.bits,packing_candidate:d.packing_candidate,api_groups:d.api_groups,resources:d.resources,linker_utc:d.linker_utc})
   return keyValues(d)
 }
@@ -155,7 +155,7 @@ export class Analysis {
   }
   card(e:Entity) {
     const derived=e.data.derived??e.data.mapped_uri
-    const warn=["warning","traffic_review","extension_mismatch","review","can_review"].includes(e.type)
+    const warn=["warning","traffic_review","extension_mismatch","review","can_review","can_pending"].includes(e.type)
     return h`<article class="finding ${warn?"hint":""}" data-row="entity" data-index="${this.entries.indexOf(e)}">
       <header><div class="grow"><h3>${warn&&icon("warn",15)}${labels[e.type]||e.type}</h3>
         <button class="source" data-act="fact-source" data-id="${e.id}" title="${e.uri}">${e.name} · ${e.line?"行 "+e.line:"0x"+e.offset.toString(16)}</button></div>

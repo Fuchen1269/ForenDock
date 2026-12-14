@@ -253,7 +253,7 @@ def analyze(ctx, path):
     with reader(path) as f:
         summary = pcap.analyze(f, inspector)
     flows = summary.pop("tcp_flows")
-    ctx.add(TRACK, "capture", summary)
+    ctx.add(TRACK, "capture", summary, offset=summary.get("first_offset", 0))
     for flow in flows:
         ctx.add(TRACK, "tcp", flow, offset=flow["offset"])
     inspector.publish()
