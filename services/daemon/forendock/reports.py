@@ -5,7 +5,7 @@ import re
 
 from .native.database import check_sidecars
 from .protocol import Fault, encode, result
-from .evidence import lineage
+from .evidence import companions, lineage
 from .workspace import atomic_write
 
 
@@ -52,6 +52,13 @@ class Reports:
                             "SELECT 1 FROM entities WHERE id=? AND uri=?",
                             (answer["entity"], answer["uri"])).fetchone():
                         raise Fault(f"{q['qid']} 关联的解析结果已更新，请复核并重新提交")
+                    if "related" in answer:
+                        try:
+                            current = companions(self.ws, nodes[0], answer["entity"])
+                        except (Fault, OSError) as exc:
+                            raise Fault(f"{q['qid']} 关联文件已变化或不可用，请复核后重新提交") from exc
+                        if current != answer["related"]:
+                            raise Fault(f"{q['qid']} 关联文件与提交时不同，请复核后重新提交")
                     if answer["rule"].get("proof"):
                         proof = self.ws.require("calculation", answer["rule"]["proof"])
                         if proof["uri"] != answer["uri"] or proof["sha256"] != answer["sha256"]:
@@ -91,6 +98,8 @@ class Reports:
                 node = self.ws.node(uri)
                 out.extend([literal(node["uri"]), literal("SHA-256 " + node["sha256"]), ""])
                 uri = node["source"]
+            for link in a.get("related", []):
+                out.extend([link["role"], "", literal(link["uri"]), literal("SHA-256 " + link["sha256"]), ""])
             for human in self.references(q, a):
                 out.extend(["人工协查 " + human["id"], "", literal(human["question"]),
                             literal(human["text"])])

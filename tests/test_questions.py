@@ -37,6 +37,52 @@ class Competition(unittest.TestCase):
         self.assertEqual(constraints("CRC64 第 2 至 7 位")["length"], 6)
         self.assertEqual(constraints("保留两位小数")["precision"], 2)
 
+    def test_matrix_proof_rechecked_even_if_decoded_values_are_equal(self):
+        self.s.questions.ingest("Q9 [车联网] 碰撞前五秒车速")
+        matrix = self.ws.imports/"lab.dbc"
+        for name in ("lab.dbc", "drive.asc"):
+            (self.ws.imports/name).write_bytes((OUTPUT/"sample/vehicle"/name).read_bytes())
+        self.s.engine.submit(self.ws.imports, wait=True)
+        point = self.s.engine.index.search(kind="edr")["data"]["items"][0]
+        def register():
+            return self.s.questions.submit("Q9", "65.00", point["uri"], "核对速度和单位",
+                                           entity=point["id"])["data"]
+        first = register()
+        related, = first["related"]
+        self.assertEqual(related["role"], "DBC 信号矩阵")
+        self.assertEqual(self.ws.resolve(related["uri"]), matrix)
+        exported = self.s.reports.export("md")
+        self.assertIn(related["sha256"], Path(exported["artifact_path"]).read_text())
+        matrix.write_bytes(matrix.read_bytes()+b"\n")
+        with self.assertRaisesRegex(Fault, "关联文件"):
+            self.s.reports.export("csv")
+        with self.assertRaises(Fault):
+            register()
+        self.s.engine.submit(matrix, wait=True)
+        with self.assertRaisesRegex(Fault, "关联文件"):
+            self.s.reports.export("json")
+        fresh = register()
+        self.assertNotEqual(fresh["related"][0]["sha256"], related["sha256"])
+        self.s.reports.export("md")
+        self.assertEqual(self.ws.require("answer", first["id"])["related"], [related])
+
+    def test_mapped_and_derived_object_snapshots(self):
+        for i, (file, kind, role, field) in enumerate([
+                ("mobile/ios", "ios_file", "iOS 映射文件", "mapped_uri"),
+                ("settings.abx", "abx", "派生结果", "derived"),
+                ("network/keepalive.pcap", "http_file", "派生结果", "derived")], 9):
+            with self.subTest(kind=kind):
+                qid = f"Q{i}"
+                self.s.questions.ingest(qid+" 核对文件来源")
+                self.s.engine.submit(OUTPUT/"sample"/file, wait=True)
+                fact = self.s.engine.index.search(kind=kind)["data"]["items"][0]
+                answer = self.s.questions.submit(qid, "A17", fact["uri"], "核对来源", entity=fact["id"])["data"]
+                ref, = answer["related"]
+                self.assertEqual(ref["role"], role)
+                self.assertEqual(ref["uri"], fact["data"][field])
+                self.assertEqual(ref["sha256"], self.ws.node(ref["uri"])["sha256"])
+        self.s.reports.export("md")
+
     def test_locked_rules_gate_and_submission(self):
         for qid, rule in [("Q1", {"length": 2}), ("Q3", {"kind": "text"}),
                           ("Q7", {"pattern": ".*"}), ("Q8", {"input": "1704038400"})]:

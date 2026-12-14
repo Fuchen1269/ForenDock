@@ -6,7 +6,7 @@ import re
 from .board import clean_note
 from .entities import TRACKS
 from .gate import epoch, fullmatch
-from .evidence import entity_location, lineage, location
+from .evidence import companions, entity_location, lineage, location
 from .protocol import Fault, encode, result
 from .workspace import key, now
 
@@ -186,8 +186,6 @@ class Questions:
                   "command": clean_note(command, 360), "rule": combined, "entity": entity,
                   "uri": node["uri"], "sha256": node["sha256"], "source": raw["uri"],
                   "source_sha256": raw["sha256"], "location": locator, "accepted": True}
-        if len(encode(answer)) > 3550:
-            raise Fault("答题摘要过长，请精简参数或命令摘要")
         with self.ws.transaction():
             latest = self.ws.require("question", qid)
             if latest.get("answer_id") != q.get("answer_id"):
@@ -195,9 +193,10 @@ class Questions:
             if latest["state"] == "WAITING_HUMAN":
                 raise Fault("请先完成本题人工协查")
             self.ws.resolve(node["uri"])
-            if entity and not self.ws.db.execute("SELECT 1 FROM entities WHERE id=? AND uri=?",
-                                                  (entity, node["uri"])).fetchone():
-                raise Fault("证据实体已更新，请重新绑定")
+            if links := companions(self.ws, node, entity):
+                answer["related"] = links
+            if len(encode(answer)) > 3550:
+                raise Fault("答题摘要过长，请精简参数或命令摘要")
             latest.update(state="SUBMITTED", answer_id=answer["id"], value=value)
             self.ws.put("answer", answer["id"], answer)
             self.ws.put("question", qid, latest)

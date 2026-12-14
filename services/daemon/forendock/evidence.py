@@ -45,6 +45,41 @@ def entity_location(ws, node, entity, offset, line, required_kind=None):
     return fact[0], fact[1]
 
 
+def companions(ws, node, entity):
+    """Freeze the specific inputs of an observation, not every file in its directory."""
+    refs = []
+
+    def link(role, uri):
+        item = lineage(ws, uri)[0]
+        if role == "派生结果" and item["source"] != node["uri"]:
+            raise Fault("派生结果与所选原件不匹配")
+        refs.append({"role": role, "uri": item["uri"], "sha256": item["sha256"]})
+
+    with ws.lock:
+        fact = None
+        if entity:
+            fact = ws.db.execute(
+                """SELECT kind,json_extract(body,'$.data.mapped_uri'),json_extract(body,'$.data.derived')
+                   FROM entities WHERE id=? AND uri=?""", (entity, node["uri"])).fetchone()
+            if not fact:
+                raise Fault("证据实体已更新，请重新绑定")
+            if fact[0] == "ios_file" and fact[1]:
+                link("iOS 映射文件", fact[1])
+            if fact[0] in ("http_file", "repair", "abx", "arkdata", "document", "vector_store") and fact[2]:
+                link("派生结果", fact[2])
+        vehicle = fact and fact[0] in ("can_summary", "can_review", "can_frame", "edr")
+        if vehicle or node["source"]:
+            log = node["uri"] if vehicle else node["source"]
+            summary = ws.db.execute(
+                """SELECT json_extract(body,'$.data.matrix'),json_extract(body,'$.data.derived')
+                   FROM entities WHERE kind='can_summary' AND uri=?""", (log,)).fetchone()
+            if vehicle and not summary:
+                raise Fault("缺少对应车辆信号矩阵，请重新解析")
+            if summary and (vehicle or summary[1] == node["uri"]):
+                link("DBC 信号矩阵", summary[0])
+    return refs
+
+
 def reference(ws, uri, *, qid=None, entity=None, offset=None, line=None, table=None):
     """Construct a durable, case-bound pointer without copying evidence contents."""
     fields = {}

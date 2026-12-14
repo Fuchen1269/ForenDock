@@ -28,6 +28,7 @@ export interface Review { id:string, uri:string, reason:string, status:string, n
 export interface Question { qid:string, text:string, state:string, rule:Dict, track:Track, value?:string, answer_id?:string }
 export interface Answer {
   id:string, qid:string, value:string, ts:string, command:string, rule:Dict, entity?:string,
+  related?:{uri:string,sha256:string,role:string}[],
   uri:string, sha256:string, source:string, source_sha256:string, location:Dict, accepted:boolean
 }
 export interface Gate { accepted:boolean, issues:string[], expected:string|null, kind:string, job?:string }

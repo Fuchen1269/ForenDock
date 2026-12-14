@@ -220,6 +220,7 @@ export class Evidence implements Panel {
             <div class="lineage">
               ${this.origin(a.source,a.source_sha256,"原始检材")}
               ${a.source!==a.uri&&this.origin(a.uri,a.sha256,"派生证据")}
+              ${a.related?.map(link=>this.origin(link.uri,link.sha256,link.role))}
               <div><b>机评门禁通过</b><code>${Object.entries(a.location).map(([k,v])=>k+" "+v).join(" · ")}</code></div>
             </div>
             <div class="row">${button("chain-locate","查看位置","target",a.id,"subtle small")}${button("chain-history","提交版本","clock",a.qid,"subtle small")}</div>
