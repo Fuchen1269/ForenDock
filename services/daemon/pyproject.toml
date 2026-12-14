@@ -1,0 +1,10 @@
+[project]
+name = "forendock"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = []
+description = "Local evidence workspace and ForenDock control plane"
+
+[project.scripts]
+fdock = "forendock.cli:main"
+forendock-daemon = "forendock.server:main"

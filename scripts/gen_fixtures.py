@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Deterministic miniature offline case. Only uses the Python standard library."""
+import base64
+import hashlib
+import io
+import json
+import os
+import sqlite3
+import struct
+import tarfile
+import tempfile
+import zipfile
+import zlib
+from pathlib import Path
+from struct import pack
+
+OUTPUT = Path(__file__).resolve().parents[1] / "tests/fixtures"
+EPOCH = 1_704_067_200
+# Fixed encrypted test vector. Only its central directory is used for triage.
+SEALED = base64.b64decode(
+    "UEsDBBQAAQAAAAAAIQB40i9sIAAAABQAAAAKAAAAbGVkZ2VyLmNzdr8+Us6Tjr+j"
+    "Nmy4l6XGJEsW1YEQ5+cpmldZCbZhvYADUEsBAhQDFAABAAAAAAAhAHjSL2wgAAAA"
+    "FAAAAAoAAAAAAAAAAAAAAIABAAAAAGxlZGdlci5jc3ZQSwUGAAAAAAEAAQA4AAAASAAAAAAA"
+)
+
+
+def abx() -> bytes:
+    def utf(text):
+        value = text.encode()
+        return pack(">H", len(value)) + value
+
+    def intern(text):
+        return b"\xff\xff" + utf(text)
+
+    return (b"ABX\x00\x10\x32" + intern("map")
+            + b"\x32" + intern("string") + b"\x2f" + intern("name") + utf("site")
+            + b"\x24" + utf("西湖 & 西溪") + b"\x33\x00\x01"
+            + b"\x32" + intern("int") + b"\x2f\x00\x02" + utf("count")
+            + b"\x6f" + intern("value") + pack(">i", 17)
+            + b"\x33\x00\x03\x33\x00\x00\x11")
+
+
+def exif() -> bytes:
+    """Little-endian TIFF. IFD0 has model, local date and a GPS subdirectory."""
+    def tag(number, typ, count, value):
+        return pack("<HHI", number, typ, count) + (
+            pack("<I", value) if isinstance(value, int) else value.ljust(4, b"\0"))
+
+    model = b"FD-CAM\0"
+    date = b"2024:01:01 08:00:00\0"
+    start = 8 + 2 + 3 * 12 + 4
+    gps = start + len(model) + len(date) + 1
+    rat = gps + 2 + 4 * 12 + 4
+    return (b"Exif\0\0II" + pack("<HIH", 42, 8, 3)
+            + tag(0x110, 2, len(model), start)
+            + tag(0x132, 2, len(date), start + len(model))
+            + tag(0x8825, 4, 1, gps) + bytes(4) + model + date + b"\0"
+            + pack("<H", 4) + tag(1, 2, 2, b"N") + tag(2, 5, 3, rat)
+            + tag(3, 2, 2, b"E") + tag(4, 5, 3, rat + 24) + bytes(4)
+            + pack("<12I", 30, 1, 15, 1, 0, 1, 120, 1, 9, 1, 0, 1))
+
+
+def jpeg() -> bytes:
+    """A decodable grayscale baseline JPEG. Constant 8x8 blocks spell A17."""
+    def seg(marker, data):
+        return bytes([255, marker]) + pack(">H", len(data) + 2) + data
+
+    glyphs = ["010 010 111", "101 110 001", "111 010 010", "101 010 010", "101 111 010"]
+    grid = ["0" * 17] * 3 + ["000" + row.replace(" ", "0") + "000" for row in glyphs]
+    grid += ["0" * 17] * 3
+    sof = pack(">BHHBBBB", 8, len(grid) * 16, 17 * 16, 1, 1, 0x11, 0)
+    dc = bytes([0, 0, 0, 0, 9]) + bytes(12) + bytes(range(9))
+    ac = bytes([16, 1]) + bytes(16)
+    bits, prev = "", 0
+    for row in grid:
+        for _ in range(2):
+            for color in row:
+                for _ in range(2):
+                    value = -96 if color == "1" else 96
+                    delta = value - prev
+                    category = abs(delta).bit_length()
+                    bits += f"{category:04b}"
+                    if category:
+                        bits += format(delta if delta > 0 else (1 << category) + delta - 1,
+                                       f"0{category}b")
+                    bits += "0"
+                    prev = value
+    bits += "1" * (-len(bits) % 8)
+    scan = int(bits, 2).to_bytes(len(bits) // 8).replace(b"\xff", b"\xff\x00")
+    return (b"\xff\xd8" + seg(225, exif()) + seg(219, b"\0" + bytes([8]) * 64)
+            + seg(192, sof) + seg(196, dc + ac) + seg(218, b"\x01\x01\0\0\x3f\0")
+            + scan + b"\xff\xd9")
+
+
+def png() -> bytes:
+    def chunk(tag, body):
+        return pack(">I", len(body)) + tag + body + pack(">I", zlib.crc32(tag + body))
+    line = b"\0" + b"\x16\x83\x81" * 96
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", pack(">IIBBBBB", 96, 48, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(line * 48)) + chunk(b"IEND", b""))
+
+
+def ledger() -> bytes:
+    db = sqlite3.connect(":memory:")
+    try:
+        db.executescript("""
+            CREATE TABLE chat(id INTEGER PRIMARY KEY, sender TEXT, message TEXT, sent_utc INTEGER);
+            INSERT INTO chat VALUES (1,'小河','请复核照片上的编号',1704067200),(2,'小林','已登记',1704067204);
+            CREATE TABLE transfers(id INTEGER PRIMARY KEY, reference TEXT, amount_cents INTEGER,
+                                   status TEXT, booked_utc INTEGER, amount TEXT);
+            INSERT INTO transfers VALUES
+              (1,'A17',10000,'posted',1704067200,'100.00'),
+              (2,'A17',135,'posted',1704067201,'1.35'),
+              (3,'A17',-10,'posted',1704067202,'-0.10'),
+              (4,'B02',5000,'void',1704067203,'50.00');
+            CREATE INDEX txn_status ON transfers(status);
+        """)
+        return db.serialize()
+    finally:
+        db.close()
+
+
+def server_tar() -> bytes:
+    files = {
+        "etc/timezone": "Asia/Shanghai\n",
+        "etc/nginx/conf.d/shop.conf": "server {\n listen 8080;\n server_name shop.example.test;\n root /srv/shop;\n}\n",
+        "etc/apache2/sites-enabled/demo.conf": "<VirtualHost *:8090>\nServerName docs.example.test\nDocumentRoot /srv/docs\n</VirtualHost>\n",
+        "etc/crontab": "0 3 * * * root /opt/run-report\n",
+        "root/.bash_history": "#1704067200\npwd\nls /srv\n",
+        "www/server/panel/data/port.pl": "8888\n",
+        "www/server/panel/data/domain.conf": "panel.example.test\n",
+        "var/lib/docker/containers/a01/config.v2.json": json.dumps({
+            "Name": "/shop", "Config": {"Image": "shop:v1", "Env": ["MODE=fixture"]},
+            "NetworkSettings": {"Networks": {"backend": {"IPAddress": "192.0.2.23"}}},
+        }),
+        "var/lib/docker/containers/a01/hostconfig.json": json.dumps({
+            "PortBindings": {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}]}}),
+    }
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as archive:
+        for name, text in files.items():
+            info = tarfile.TarInfo(name)
+            body = text.encode()
+            info.size, info.mtime = len(body), EPOCH
+            archive.addfile(info, io.BytesIO(body))
+    return data.getvalue()
+
+
+def apk() -> bytes:
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as out:
+        for name, body in [
+            ("AndroidManifest.xml", b'<manifest package="test.example.ledger"/>'),
+            ("classes.dex", b"dex\n035\x00" + bytes(104) + b"https://billing.example.test/v1\0"),
+            ("lib/arm64-v8a/libdemo.so", b"\x7fELF\x02\x01" + bytes(32) + b"192.0.2.12\0"),
+        ]:
+            out.writestr(zipfile.ZipInfo(name), body)
+    return data.getvalue()
+
+
+def checksum(data):
+    data += bytes(len(data) % 2)
+    total = sum(x for (x,) in struct.iter_unpack(">H", data))
+    while total > 65535:
+        total = (total & 65535) + (total >> 16)
+    return 65535 - total
+
+
+def tcp_frame(body, seq, reply=False):
+    a, b = bytes([192, 0, 2, 10]), bytes([198, 51, 100, 2])
+    pair = b + a if reply else a + b
+    ports = (80, 43100) if reply else (43100, 80)
+    tcp = pack(">HHIIBBHHH", *ports, seq, 1, 80, 24, 32768, 0, 0) + body
+    check = checksum(pair + pack(">HH", 6, len(tcp)) + tcp)
+    ip = pack(">BBHHHBBH", 69, 0, len(tcp) + 20, 1, 0x4000, 64, 6, 0) + pair
+    return (bytes.fromhex("0200000000010200000000020800")
+            + ip[:10] + pack(">H", checksum(ip)) + pair + tcp[:16] + pack(">H", check) + tcp[18:])
+
+
+def captures():
+    def block(kind, data):
+        size = len(data) + 12
+        return pack("<II", kind, size) + data + pack("<I", size)
+
+    def pad(data):
+        return data + bytes(-len(data) % 4)
+
+    def opt(key, data):
+        return pack("<HH", key, len(data)) + pad(data)
+
+    request = b"GET /ledger HTTP/1.1\r\nHost: shop.example.test\r\n\r\n"
+    packets = [(0, tcp_frame(request[:8], 1)), (250_000, tcp_frame(request[8:], 9)),
+               (2_750_000, tcp_frame(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", 1, True))]
+    classic = pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1)
+    ng = block(0x0a0d0d0a, pack("<IHHq", 0x1a2b3c4d, 1, 0, -1)
+               + opt(3, b"Fixture OS Build 24") + opt(1, b"offline sample") + bytes(4))
+    ng += block(1, pack("<HHI", 1, 0, 65535) + opt(9, b"\x09") + bytes(4))
+    for us, frame in packets:
+        stamp = (EPOCH * 1_000_000 + us) * 1000
+        classic += pack("<IIII", EPOCH + us // 10**6, us % 10**6, len(frame), len(frame)) + frame
+        ng += block(6, pack("<IIIII", 0, stamp >> 32, stamp & 0xffffffff,
+                            len(frame), len(frame)) + pad(frame))
+    return classic, ng
+
+
+def disk():
+    mbr = bytearray(512 * 4096)
+    mbr[446:462] = pack("<B3sB3sII", 0, b"", 0x83, b"", 2048, 2048)
+    mbr[510:512] = b"\x55\xaa"
+    mbr[2048 * 512:2048 * 512 + 8] = b"FD-SYNTH"
+    return bytes(mbr)
+
+
+def publish(path, body):
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("fixture target must not be a symlink")
+    if path.is_file() and path.stat().st_size == len(body) and path.read_bytes() == body:
+        return
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        tmp.write(body)
+    os.replace(tmp.name, path)
+
+
+def generate(root=OUTPUT):
+    target = root / "sample"
+    target.mkdir(exist_ok=True, parents=True)
+    classic, ng = captures()
+    files = {"label.jpg": jpeg(), "damaged.dat": b"BROKEN!!" + png()[8:],
+             "settings.abx": abx(), "ledger.sqlite": ledger(), "sealed.zip": SEALED,
+             "server.tar": server_tar(), "trace.pcap": classic, "trace.pcapng": ng,
+             "mobile.apk": apk(), "disk.raw": disk()}
+    expected = {"label": "A17", "gps": [30.25, 120.15], "duration": "2.75",
+                "posted": "101.25", "epoch": EPOCH, "beijing": "2024-01-01 08:00:00",
+                "png_sha256": hashlib.sha256(png()).hexdigest(),
+                "sha256": {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}}
+    for name, body in files.items():
+        publish(target / name, body)
+    publish(root / "expected.json", json.dumps(expected, indent=2).encode() + b"\n")
+    return expected
+
+
+if __name__ == "__main__":
+    print(f"Generated {len(generate()['sha256'])} synthetic artifacts in {OUTPUT / 'sample'}")

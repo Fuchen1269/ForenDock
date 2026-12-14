@@ -33,10 +33,10 @@
 每完成一个里程碑，请直接在本文档将对应 `[ ]` 更新为 `[x]`，运行 `./scripts/verify.sh` 通过后在 `main` 提交清晰的阶段 Commit，并**不间断自动进入下一阶段**。
 
 ### Milestone 0：工程底座、IPC 协议契约与微缩全真测试检材 (`M0`)
-- [ ] 初始化仓库基础结构（`apps/desktop`、`services/daemon`、`packages/protocol`、`skills`、`docs`、`scripts`、`tests/fixtures`）与 `.gitignore`（忽略派生工作区、构建产物与虚拟环境）。
-- [ ] 在 `packages/protocol/` 定义前后端共享的本地 IPC JSON-RPC 2.0 协议规范与模型（涵盖案件管理、VFS 节点同步、线索黑板增删、工作台视图聚焦 `FOCUS_ARTIFACT`、人工多模态协查挂起/回传 `ASK_HUMAN_VISION`、仿真操作锁切换、赛题与机评格式门禁状态）。
-- [ ] 编写 **`scripts/gen_fixtures.py` 微缩合成检材生成器**：用纯 Python 标准库在 `tests/fixtures/` 动态生成一套体积小但结构真实的综合测试检材包（包含：魔改文件头的图片、Android `ABX\x00` 二进制 XML 配置文件、含聊天与涉案流水的 SQLite 库、受密码保护的加密 ZIP 账单、模拟宝塔与 Docker `config.v2.json` 的服务器目录归档、含 HTTP 请求与时间元数据的微型 `.pcap` / `.pcapng`）。
-- [ ] 建立一键自动化验收脚本 `./scripts/verify.sh`（自动校验分支整洁度、协议一致性、Python 测试与前端/桌面代码静态检查）。
+- [x] 初始化仓库基础结构（`apps/desktop`、`services/daemon`、`packages/protocol`、`skills`、`docs`、`scripts`、`tests/fixtures`）与 `.gitignore`（忽略派生工作区、构建产物与虚拟环境）。
+- [x] 在 `packages/protocol/` 定义前后端共享的本地 IPC JSON-RPC 2.0 协议规范与模型（涵盖案件管理、VFS 节点同步、线索黑板增删、工作台视图聚焦 `FOCUS_ARTIFACT`、人工多模态协查挂起/回传 `ASK_HUMAN_VISION`、仿真操作锁切换、赛题与机评格式门禁状态）。
+- [x] 编写 **`scripts/gen_fixtures.py` 微缩合成检材生成器**：用纯 Python 标准库在 `tests/fixtures/` 动态生成一套体积小但结构真实的综合测试检材包（包含：魔改文件头的图片、Android `ABX\x00` 二进制 XML 配置文件、含聊天与涉案流水的 SQLite 库、受密码保护的加密 ZIP 账单、模拟宝塔与 Docker `config.v2.json` 的服务器目录归档、含 HTTP 请求与时间元数据的微型 `.pcap` / `.pcapng`）。
+- [x] 建立一键自动化验收脚本 `./scripts/verify.sh`（自动校验分支整洁度、协议一致性、Python 测试与前端/桌面代码静态检查）。
 
 ### Milestone 1：Python 独立守护进程、工具注册表与全局线索黑板 (`M1`)
 - [ ] 实现 `services/daemon` 核心守护进程与跨平台本地 IPC 服务端（Unix Domain Socket / Named Pipe，加上面向本地调试的轻量回环传输抽象，确保零大文件字节传输）。
