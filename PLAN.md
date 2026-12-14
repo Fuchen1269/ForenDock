@@ -1,5 +1,17 @@
 # PLAN.md — 证枢 (ForenDock) 全量核心架构与七大赛道无人值守实施计划 (v2)
 
+## 本轮交付状态
+
+六个核心子系统、七赛道演示和九套技能已接到同一条本地工作流。运行 `./scripts/start_dev.sh` 或打开本机构建的 `apps/desktop/out/ForenDock.app`。使用方法见 [README](README.md)，适配策略见 [工具清单](docs/TOOLCHAIN.md)，解析限制与技术决策见 [决策记录](docs/DECISIONS.md)。
+
+- `./scripts/verify.sh --clean` 通过 125 项 Python 测试、5 项 Rust 测试、桌面编译与三种本地启动检查。覆盖 67 个合成样本、8 道演示题、66 个控制方法的注册和技能中的 71 条命令。额外用 20 GiB 和 100 GiB 的稀疏 RAW 核对全长 SHA-256、CRC64 与大偏移读取。
+- 当前 macOS 交付为 AppKit/WebKit 窗口与 Rust 数据层。可选 Tauri 2 宿主只完成离线工程校验。未实机验证 Windows 或外部取证软件。虚拟机功能为配置和状态预演。
+- Phase 1–3 仍有四个未勾选条目，涉及可复用凭据采集、系统认证文件和口令自动尝试。本地验收覆盖普通字段转译、密封项复核及独立明文回流，不将未实现的功能计入验收。
+
+## v2 制订时的基线与目标
+
+下方基线与需求描述对应 `40c5e58`，实际实现状态以分阶段清单为准。
+
 > **当前仓库基线说明**：仓库已完成 `M0`、`M1` 基础 IPC/单工作区骨架及 `M2` 早期文件头/ABX/EXIF 初步读取，但**距离比赛实战完整度差距极大**——尚缺：**多项目/多案件严格隔离中心、异步 DAG 处理核心、完整工具适配与外部 GUI 联动回流、7 大竞赛考核方向深度数据解析引擎（特别是车联网 CAN/DBC/EDR、AI 鉴伪 C2PA/XMP、服务器 LLM/向量库重构、国产 OS/国产数据库/鸿蒙、PE/APK 程序功能画像、流量文件重组）、全局设置模块，以及真正可编译可交互的完整桌面客户端功能展示 UI**。
 >
 > **最高执行铁律**：
@@ -30,7 +42,7 @@
 ## 二、分阶段实施里程碑（Codex 按序连续攻克并实时勾选 `[x]`）
 
 ### Phase 1：项目隔离机制、全局设置模块与异步处理核心 (`P1`)
-- [ ] 未实施凭据明文采集。ABX 普通字段原值转译，敏感项保留复核提示。
+- [ ] 凭据明文采集。未实现，ABX 普通字段按原值转译，敏感项保留复核提示。
 - [x] 扩展 `packages/protocol/contract.json` 并同步生成 `protocol.ts`，完整覆盖多项目管理、设置中心、异步任务流、7 大赛道分析查询、内置微工具、外部工具唤起与 `imports/` 回流、赛题门禁与 `fdock` 协同接口。
 - [x] **实现多项目/案件严格隔离中心（`project_hub.py`）**：支持多案件创建、切换、元数据编辑、归档、删除及跨项目 URI 隔离校验；每个案件标配 `raw_evidence/`、`derived/`、`overlays/`、`imports/`、`agent_sessions/`、`logs/` 与独立 `case.db`。
 - [x] **实现全局与案件设置中心（`settings.py`）**：持久化管理工作区根目录、并发策略、竞赛时区基准、CLI Agent 宿主与模型端点配置、外部 CLI/GUI 工具路径映射，并通过 RPC 暴露读取/更新/重置接口。
@@ -40,7 +52,7 @@
 - [x] 按最新 `docs/TOOLCHAIN.md` 升级 `ToolHub`（覆盖八大类 30+ 参考工具映射，剔除无人机项）：支持 CLI 受控模板执行、外部桌面 GUI 工具**派生副本安全唤起命令生成**（含 VMware 无损链接克隆 `.vmx` 与 QEMU `qcow2` COW 差分盘方案生成，不执行密码重置）及 Mock 测试桩。
 - [x] 实现**内置编码、哈希与已知密钥解密微工具集（`microtools.py`）**：支持 MD5/SHA1/SHA256/SHA512/CRC32/CRC64、Base16/32/58/64/85、Hex/URL/时间戳全格式转换、XOR/RC4/AES-CBC/AES-ECB（纯标准库/纯 Python 实现已知 Key/IV 解密校验）、嵌套文件签名偏移扫描与派生切分提取。
 - [x] 密封项复核、黑板事件、独立明文回流与自动解析。
-- [ ] 未实施系统认证文件采集或重置。
+- [ ] 系统认证文件采集或重置。未实现。
 - [ ] 实现**线索黑板密码池自动解锁闭环**：当黑板录入新口令或从检材提取到口令时，处理核心自动对待解锁加密 ZIP 归档执行合法口令检验，解锁出的明文文件自动写入 `derived/`、登记入 VFS 并继续触发下游数据解析流水线！
 
 ### Phase 3：七大赛道深度数据解析引擎与全真微缩检材升级 (`P3`)
@@ -61,7 +73,7 @@
   - `iov_can.py`（**VIN 校验、T-BOX 解析、`.dbc` 解析 + CAN 日志物理信号解码、EDR 碰撞前后车辆状态表还原、异常 CAN 报文注入检测**）；
   - `ai_forensics.py`（魔数伪装校验、EXIF/XMP/IPTC 提取、**C2PA JUMBF 溯源链解析**、SD/ComfyUI/AIGC 生成指纹提取、图像块统计局部异常网格预筛、多源时间戳矛盾溯源）。
 
-- [ ] 不包含从检材中批量采集可复用认证材料的样本与算子。
+- [ ] 批量采集可复用认证材料的样本与算子。未实现。
 
 ### Phase 4：`fdock` CLI / MCP 双模入口、赛题门禁与 Writeup 引擎 (`P4`)
 - [x] 实现完整的 `fdock` CLI 命令行工具与 `fdock mcp`（标准 stdio JSON-RPC MCP Server），暴露项目切换、极速流水线触发、7 大赛道专项检索、SQL 只读查询、微工具编解码、`focus` 工作台同屏跳转、`clue` 黑板联动、`ask-human` 多模态人工协查阻塞/唤醒、`answer` 赛题提交校验等高内聚工具（严格遵守四段式返回与 ≤4,000 UTF-8 字节预算）。
@@ -86,4 +98,6 @@
 ### Phase 6：竞赛 `SKILL.md` 技能库体系与全栈端到端验收 (`P6`)
 - [x] 在 `skills/` 下补齐面向 **七大考核方向 + 人工多模态协查 + 机评答案门禁** 的 9 套中文竞赛 SOP `SKILL.md` 技能包（`case-bootstrap`、`computer-domestic-ai`、`mobile-tri-os`、`server-llm-vectordb`、`binary-reverse-crypto`、`network-pcap-ir`、`iov-can-edr`、`ai-forgery-c2pa`、`multimodal-answer-gate`）。
 - [x] 扩充 `tests/` 自动化测试套件与 `./scripts/verify.sh`（覆盖多项目强隔离防越权测试、异步处理核心 DAG 测试、7 大赛道解析器精确断言、密封 ZIP 复核与独立明文回流闭环测试（自动试密见 P2 未实施项）、`fdock` CLI/MCP stdio 协议往返测试、设置持久化测试、前端 TypeScript 严格检查与构建产物完整性校验）。
-- [ ] 更新 `README.md` 与 `docs/DECISIONS.md`，运行 `./scripts/verify.sh --clean` 确保全部测试 100% 通过且 Git 仅保留干净的 `main` 分支。
+- [x] 核对跨赛道时间线、EDR 触发窗口及配套 DBC、关联文件摘要和答题版本。验证导出时重建机评文件、核对审计链和案件包成员 SHA-256。
+- [x] 在本机 Chromium、原生 WebKit 和独立打包的 macOS 应用上联调，验证大目录末页检材投递、切案和退出清理。
+- [x] 更新 `README.md` 与 `docs/DECISIONS.md`，运行 `./scripts/verify.sh --clean` 确保全部测试 100% 通过且 Git 仅保留干净的 `main` 分支。
