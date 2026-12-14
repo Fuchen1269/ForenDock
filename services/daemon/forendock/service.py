@@ -1,5 +1,7 @@
 """Transport-neutral RPC method router."""
 from .board import Blackboard
+from .gate import AnswerGate
+from .native.database import DatabaseService
 from .protocol import Fault, validate
 from .tools import ToolRegistry
 from .workspace import CaseWorkspace
@@ -10,7 +12,12 @@ class Service:
         self.ws = CaseWorkspace(root)
         self.board = Blackboard(self.ws)
         self.tools = ToolRegistry(self.ws, **tool_options)
+        self.database = DatabaseService(self.ws)
+        self.gate = AnswerGate(self.ws)
         self.handlers = {
+            "sql.query": self.database.query,
+            "sql.finance": self.database.finance,
+            "gate.compute": self.gate.compute,
             "case.status": self.ws.status,
             "vfs.list": self.ws.nodes,
             "vfs.resolve": self.ws.resolve_rpc,

@@ -1,0 +1,146 @@
+"""Deterministic answer calculations with an explicit, bounded format gate."""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
+
+from .native.database import minor_units, money
+from .protocol import Fault, result
+from .workspace import digest
+
+BEIJING = timezone(timedelta(hours=8))
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+REGEX_WORKER = """
+import json,re,sys
+try:
+    pattern, value = json.loads(sys.stdin.buffer.read())
+    match = re.fullmatch(pattern, value)
+except (re.error,OverflowError,RecursionError,ValueError,MemoryError):
+    sys.exit(2)
+sys.exit(0 if match else 1)
+"""
+
+
+def fullmatch(pattern: str, value: str):
+    if not isinstance(pattern, str) or not 1 <= len(pattern.encode()) <= 400 or len(value) > 256:
+        raise Fault("正则或答案太长")
+    # Python re has no timeout. A short-lived isolated interpreter bounds backtracking.
+    try:
+        check = subprocess.run([sys.executable, "-I", "-B", "-S", "-c", REGEX_WORKER],
+                               input=json.dumps([pattern, value]).encode(), shell=False,
+                               timeout=0.75, stdin=None, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired as exc:
+        raise Fault("格式正则耗时过长，请简化") from exc
+    if check.returncode not in (0, 1):
+        raise Fault("无效答案正则")
+    return check.returncode == 0
+
+
+def epoch(text: str) -> Decimal:
+    if not isinstance(text, str):
+        raise Fault("时间须为 ISO 字符串或 Unix 时间戳")
+    text = text.strip()
+    if re.fullmatch(r"-?\d{1,19}(?:\.\d{1,9})?", text):
+        digits = len(text.lstrip("-"))
+        if "." not in text and digits in (13, 16, 19):
+            return Decimal(text).scaleb(10-digits)
+        return Decimal(text)
+    try:
+        instant = datetime.fromisoformat(text)
+        if not instant.tzinfo:
+            instant = instant.replace(tzinfo=UTC)
+        diff = instant.astimezone(UTC) - EPOCH
+        return Decimal(diff.days*86400 + diff.seconds) + Decimal(diff.microseconds).scaleb(-6)
+    except (ValueError, OverflowError) as exc:
+        raise Fault("时间格式错误，请使用 ISO 8601 或 Unix 时间戳") from exc
+
+
+def beijing(text):
+    try:
+        utc = EPOCH + timedelta(seconds=int(epoch(text).__floor__()))
+        return utc.astimezone(BEIJING).strftime("%Y-%m-%d %H:%M:%S")
+    except (ValueError, OverflowError) as exc:
+        raise Fault("时间超出支持范围") from exc
+
+
+def difference(start, end):
+    value = format(epoch(end) - epoch(start), "f")
+    return value.rstrip("0").rstrip(".") if "." in value else value
+
+
+def checksum_slice(value, start=0, length=None):
+    if length is None and type(start) is int:
+        length = len(value) - start
+    if (type(start) is not int or type(length) is not int
+            or start < 0 or length < 1 or start+length > len(value)):
+        raise Fault("切片越界，起点从 0 开始")
+    return value[start:start+length]
+
+
+class AnswerGate:
+    def __init__(self, ws):
+        self.ws = ws
+
+    def compute(self, kind, value=None, end=None, uri=None, start=0, length=None):
+        data = {"kind": kind}
+        if kind in ("sha256", "md5"):
+            if not uri:
+                raise Fault("哈希计算需要检材 URI")
+            path = self.ws.resolve(uri)
+            node = self.ws.node(uri)
+            checksum = node["sha256"] if kind == "sha256" else digest(path, "md5")
+            answer = checksum_slice(checksum, start, length)
+            data.update(uri=node["uri"], start=start, length=len(answer))
+        elif kind == "beijing":
+            answer = beijing(value)
+            data.update(zone="UTC+08:00")
+        elif kind == "duration":
+            answer = difference(value, end)
+        elif kind == "money":
+            answer = money(minor_units(value))
+        else:
+            raise Fault("未知计算类型")
+        return result("确定性计算", dict(data, value=answer))
+
+    def check(self, value, rule, uri=None):
+        if not isinstance(rule, dict):
+            raise Fault("门禁规则无效")
+        allowed = {"kind", "pattern", "input", "end", "uri", "start", "length",
+                   "proof", "field", "uppercase"}
+        if rule.keys() - allowed:
+            raise Fault("存在未知门禁参数")
+        if any(not isinstance(v, str) for k, v in rule.items() if k not in ("start", "length", "uppercase")):
+            raise Fault("门禁参数类型错误")
+        if type(rule.get("uppercase", False)) is not bool:
+            raise Fault("哈希大小写参数无效")
+        issues, expected = [], None
+        if not value or value.strip() != value or len(value) > 256 or not value.isprintable():
+            issues.append("答案须为单行，不能留空或带首尾空格")
+        if not issues and "pattern" in rule and not fullmatch(rule["pattern"], value):
+            issues.append("与题干指定的完整格式不符")
+        kind = rule.get("kind", "text")
+        if kind == "finance":
+            proof = self.ws.require("calculation", rule.get("proof", ""))
+            field = rule.get("field", "net")
+            if proof["method"] != "finance" or field not in {"net", "income", "expense", "count", "net_cents"}:
+                raise Fault("需要有效的资金核算凭证和字段")
+            self.ws.resolve(proof["uri"])
+            if uri and self.ws.node(uri)["uri"] != proof["uri"]:
+                raise Fault("核算凭证与证据不一致")
+            expected = str(proof["result"][field])
+        elif kind != "text":
+            target = rule.get("uri", uri)
+            if uri and target and self.ws.node(uri)["uri"] != self.ws.node(target)["uri"]:
+                raise Fault("规则中的文件与证据不一致")
+            answer = self.compute(kind, rule.get("input", value if kind == "money" else None),
+                                  rule.get("end"), target, rule.get("start", 0), rule.get("length"))
+            expected = answer["data"]["value"]
+            if rule.get("uppercase") and kind in ("sha256", "md5"):
+                expected = expected.upper()
+        if expected is not None and value != expected:
+            issues.append("与确定性计算结果不一致")
+        return {"accepted": not issues, "issues": issues, "expected": expected, "kind": kind}
