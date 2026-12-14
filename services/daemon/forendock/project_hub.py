@@ -67,7 +67,7 @@ class ProjectHub:
     def _bind(self, id):
         if self.channel:
             token = self.tokens.setdefault(id, secrets.token_hex(32))
-            atomic_write(self._path(id) / DESCRIPTOR, encode({**self.channel, "auth": token}))
+            atomic_write(self._path(id) / DESCRIPTOR, encode({**self.channel, "auth": token, "scope": "case"}))
 
     def bind_channel(self, descriptor):
         with self.lock:

@@ -27,7 +27,7 @@ def key() -> str:
 
 
 def private_dir(path: Path) -> Path:
-    if path.is_symlink():
+    if path.is_symlink() or path.resolve() != path:
         raise Fault("工作目录不能为符号链接")
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     if path.resolve() != path or not path.is_dir():

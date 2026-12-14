@@ -64,9 +64,9 @@
 - [ ] 不包含从检材中批量采集可复用认证材料的样本与算子。
 
 ### Phase 4：`fdock` CLI / MCP 双模入口、赛题门禁与 Writeup 引擎 (`P4`)
-- [ ] 实现完整的 `fdock` CLI 命令行工具与 `fdock mcp`（标准 stdio JSON-RPC MCP Server），暴露项目切换、极速流水线触发、7 大赛道专项检索、SQL 只读查询、微工具编解码、`focus` 工作台同屏跳转、`clue` 黑板联动、`ask-human` 多模态人工协查阻塞/唤醒、`answer` 赛题提交校验等高内聚工具（严格遵守四段式返回与 ≤4,000 UTF-8 字节预算）。
+- [x] 实现完整的 `fdock` CLI 命令行工具与 `fdock mcp`（标准 stdio JSON-RPC MCP Server），暴露项目切换、极速流水线触发、7 大赛道专项检索、SQL 只读查询、微工具编解码、`focus` 工作台同屏跳转、`clue` 黑板联动、`ask-human` 多模态人工协查阻塞/唤醒、`answer` 赛题提交校验等高内聚工具（严格遵守四段式返回与 ≤4,000 UTF-8 字节预算）。
 - [x] 实现**赛题管理与机评格式门禁（`questions.py`）**：支持按 7 大考核方向管理赛题、解析题干格式约束、强制校验 `UTC → UTC+8` 时区换算与 Python 确定性哈希/数值精度、绑定证据链快照（源 SHA-256 + 工具/解析器 + 偏移/行号），并支持一键导出标准提交答案与完整 Markdown 竞赛 Writeup。
-- [ ] 自动为 `Codex CLI`、`Claude Code`、`OpenCode`、`Pi` 生成当前案件沙箱隔离的 MCP 配置文件与上下文引导说明。
+- [x] 自动为 `Codex CLI`、`Claude Code`、`OpenCode`、`Pi` 生成当前案件沙箱隔离的 MCP 配置文件与上下文引导说明。
 
 ### Phase 5：完整桌面客户端功能展示 UI 与 Tauri 原生数据层 (`P5`)
 - [ ] 完善 `apps/desktop/src-tauri`（Rust 原生宿主配置与本地零拷贝只读文件扇区读取、只读 SQLite 分页及守护进程桥接命令，确保结构完整并通过静态/离线校验）以及 `apps/desktop` 完整可编译、可直接在本地运行交互的现代桌面工作台前端（零外部联网阻塞，利用本机 Node/TypeScript 构建打包，并支持直接连接 `forendock-daemon` 本地回环 RPC 实时操作真实案件数据！）。

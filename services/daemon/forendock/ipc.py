@@ -106,8 +106,26 @@ def call(root: Path | str, method: str, params=None, timeout=30, project=None):
         raise Fault("请检查工作区及 forendock-daemon 连接", -32000) from exc
 
 
+def acquire_workspace(root):
+    lockpath = root / ".daemon.lock"
+    if lockpath.is_symlink() or (lockpath.exists() and not lockpath.is_file()):
+        raise Fault("工作区锁无效")
+    lockfd = os.open(lockpath, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lockfd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        os.close(lockfd)
+        raise Fault("此案件已有守护进程") from exc
+    return lockfd
+
+
 class LocalServer:
-    def __init__(self, service, mode="auto"):
+    def __init__(self, service, mode="auto", *, lockfd=None):
         self.service = service
         self.mode = ("pipe" if os.name == "nt" else "unix") if mode == "auto" else mode
         self.root = service.root if hasattr(service, "bind_channel") else service.ws.root
@@ -116,28 +134,15 @@ class LocalServer:
         self.slots = threading.BoundedSemaphore(32)
         self.pool = ThreadPoolExecutor(max_workers=32, thread_name_prefix="ipc")
         self.private = None
-        self.lockfd = None
+        self.lockfd = lockfd
+        self.owns_lock = lockfd is None
         self.listener = None
 
-    def _acquire(self):
-        lockpath = self.root / ".daemon.lock"
-        if lockpath.is_symlink() or (lockpath.exists() and not lockpath.is_file()):
-            raise Fault("工作区锁无效")
-        self.lockfd = os.open(lockpath, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        try:
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(self.lockfd, msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(self.lockfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            os.close(self.lockfd)
-            self.lockfd = None
-            raise Fault("此案件已有守护进程") from exc
-
     def start(self):
-        self._acquire()
+        if self.listener:
+            raise Fault("服务已启动")
+        if self.lockfd is None:
+            self.lockfd = acquire_workspace(self.root)
         try:
             if self.mode == "pipe" and os.name == "nt":
                 from multiprocessing.connection import Listener
@@ -225,5 +230,6 @@ class LocalServer:
             self.private.cleanup()
         if self.lockfd is not None:
             (self.root / DESCRIPTOR).unlink(missing_ok=True)
-            os.close(self.lockfd)
+            if self.owns_lock:
+                os.close(self.lockfd)
             self.lockfd = None

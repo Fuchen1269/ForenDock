@@ -1,4 +1,5 @@
 """Transport-neutral RPC method router."""
+from .agents import AgentBridge
 from .board import Blackboard
 from .questions import Questions
 from .collaboration import Collaboration
@@ -28,7 +29,14 @@ class Service:
         self.questions = Questions(self.ws, self.gate)
         self.reports = Reports(self.ws)
         self.collab = Collaboration(self.ws, self.board)
+        self.agents = AgentBridge(self.ws, self.tools)
         self.handlers = {
+            "skills.list": self.agents.skills,
+            "skills.get": self.agents.skill,
+            "agent.setup": self.agents.setup,
+            "agent.task": self.agents.task,
+            "agent.list": self.agents.list,
+            "agent.update": self.agents.update,
             "questions.list": self.questions.list,
             "questions.import": self.questions.ingest,
             "answer.verify": self.questions.verify,
