@@ -81,7 +81,7 @@ def computers(epoch, png):
 
 
 def tracks(epoch, png):
-    items = {**computers(epoch, png), **mobile_files(), **servers(), **programs(epoch)}
+    items = {**computers(epoch, png), **mobile_files(), **servers(), **programs(epoch), **vehicle()}
     return {name: data.encode() if isinstance(data, str) else data for name, data in items.items()}
 
 
@@ -221,3 +221,34 @@ def dex_sample():
 def programs(epoch):
     return {"program/sample.exe": pe_sample(epoch), "program/sample.elf": elf_sample(),
             "program/classes.dex": dex_sample()}
+
+
+def vehicle():
+    matrix = """VERSION "Synthetic offline vehicle"
+NS_ :
+BS_:
+BU_: Lab
+BO_ 256 Motion: 8 Lab
+ SG_ Speed : 0|16@1+ (0.01,0) [0|200] "km/h" Lab
+ SG_ Brake : 16|1@1+ (1,0) [0|1] "bool" Lab
+ SG_ Steering : 31|16@0- (0.1,0) [-180|180] "deg" Lab
+ SG_ Impact : 40|1@1+ (1,0) [0|1] "bool" Lab
+"""
+    rows = []
+    for sec, speed in enumerate((65, 62, 57, 44, 20, 3, 0, 0)):
+        data = pack("<HB", speed*100, int(sec >= 2)) + pack(">h", (sec-3)*25)
+        data += bytes([int(sec == 5), 0, 0])
+        rows.append((sec, "100", data))
+        if sec == 4:
+            rows.append((4.001, "100", pack("<H", 19000)+data[2:]))
+            rows.append((4.002, "777", bytes(8)))
+    asc, dump, csv = ["base hex timestamps absolute"], [], ["time,channel,id,data"]
+    for ts, id, data in rows:
+        asc.append(f"{ts:.3f} 1 {id} Rx d 8 {data.hex(' ').upper()}")
+        dump.append(f"({ts:.3f}) can0 {id}#{data.hex().upper()}")
+        csv.append(f"{ts:.3f},can0,{id},{data.hex()}")
+    return {"vehicle/tbox.json": json.dumps({"vin": "LFDTESTA0RA000017",
+                                            "tsp": "https://tsp.example.test:8443",
+                                            "proxy": "http://relay.example.test:8080"}),
+            "vehicle/lab.dbc": matrix, "vehicle/drive.asc": "\n".join(asc)+"\n",
+            "vehicle/drive.candump": "\n".join(dump)+"\n", "vehicle/drive.csv": "\n".join(csv)+"\n"}

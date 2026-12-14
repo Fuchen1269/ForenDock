@@ -63,3 +63,5 @@
 - 程序赛道只解析文件结构，参考 [PE 文件格式](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)。合成 PE 无入口和可执行节，只保留导入名称与测试数据。高熵只是压缩或打包线索，导入类别不能证明运行时行为。大文件按 8 MiB 前缀采样并标记 partial，ELF 解析符号和依赖，DEX 比对校验字段。
 
 - 流量赛道按 [DNS](https://www.rfc-editor.org/rfc/rfc1035.html)、[TLS SNI](https://www.rfc-editor.org/rfc/rfc6066.html) 和 [HTTP/1.1](https://www.rfc-editor.org/rfc/rfc9112.html) 的消息结构做被动离线分析。对象恢复预算每方向 1 MiB、总共 16 MiB，每方向只处理首个边界明确的 HTTP 对象。仅读取支持的图片、PDF 和短文本，不采用远端文件名。重组文件记录首包与文件偏移。多端口活动、重复失败、交互式输出或不透明请求只是复核信号。
+
+- 车联网仅处理已有离线文本。VIN 按 [49 CFR 565.15](https://www.law.cornell.edu/cfr/text/49/565.15) 的校验位规则检查，不能据此认定车辆身份。按 DBC 定义的符号、位序、比例和偏移解析物理量，支持简单多路复用。若有显式碰撞标志，则按日志时间生成前后五秒的抽样状态，完整解码时间线另存 JSONL，溯源单同时记录日志与 DBC 摘要。无对应矩阵时不猜测信号，频率变化等仅作为复核线索。
