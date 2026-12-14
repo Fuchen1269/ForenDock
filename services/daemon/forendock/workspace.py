@@ -1,0 +1,314 @@
+"""One private case per daemon. Only registered regular files can resolve in the VFS."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+import stat
+import tempfile
+import threading
+import time
+import uuid
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+
+from .protocol import EVENTS, Fault, encode, page, result
+
+
+def now() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def key() -> str:
+    return uuid.uuid4().hex[:16]
+
+
+def private_dir(path: Path) -> Path:
+    if path.is_symlink():
+        raise Fault("工作目录不能为符号链接")
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.resolve() != path or not path.is_dir():
+        raise Fault("工作区路径无效")
+    return path
+
+
+def atomic_write(path: Path, content: bytes):
+    """Replace only a managed workspace entry. Never follow a previous destination."""
+    private_dir(path.parent)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        src = Path(f.name)
+        try:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+            f.close()
+            os.replace(src, path)
+        finally:
+            src.unlink(missing_ok=True)
+
+
+def fingerprint(s: os.stat_result) -> str:
+    if not stat.S_ISREG(s.st_mode):
+        raise Fault("仅允许普通文件")
+    return f"{s.st_dev}/{s.st_ino}/{s.st_size}/{s.st_mtime_ns}/{s.st_ctime_ns}"
+
+
+@contextmanager
+def reader(path: Path):
+    """Read-only open with file identity checks before and after a stream."""
+    before = fingerprint(path.lstat())
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    with os.fdopen(fd, "rb") as stream:
+        if fingerprint(os.fstat(fd)) != before:
+            raise Fault("读取前文件发生变化")
+        yield stream
+        if fingerprint(os.fstat(fd)) != before or fingerprint(path.lstat()) != before:
+            raise Fault("读取期间文件发生变化")
+
+
+def digest(path: Path, algorithm="sha256") -> str:
+    with reader(path) as stream:
+        return hashlib.file_digest(stream, algorithm).hexdigest()
+
+
+def canonical(uri: str) -> str:
+    parts = urlsplit(uri)
+    if (parts.scheme not in {"vfs", "db", "pcap"} or parts.query or parts.fragment
+            or parts.netloc not in {"raw_evidence", "derived"} or not parts.path
+            or any(ord(ch) < 32 for ch in uri)):
+        raise Fault("需要已登记的本地 VFS 指针")
+    return f"vfs://{parts.netloc}{parts.path}"
+
+
+class CaseWorkspace:
+    def __init__(self, root: Path | str):
+        root = Path(root).expanduser().absolute()
+        if root.is_symlink():
+            raise Fault("工作区不能为符号链接")
+        self.root = private_dir(root.resolve())
+        self.raw = private_dir(self.root / "raw_evidence")
+        self.derived = private_dir(self.root / "derived")
+        self.overlays = private_dir(self.root / "overlays")
+        self.lock = threading.RLock()
+        self.changed = threading.Condition(self.lock)
+        for name in ("case.db", "case.db-wal", "case.db-shm", "case.db-journal"):
+            path = self.root / name
+            if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_nlink != 1)):
+                raise Fault("案件索引文件无效")
+        self.db = sqlite3.connect(self.root / "case.db", check_same_thread=False, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            PRAGMA trusted_schema=OFF;
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS nodes(
+                uri TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL,
+                area TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
+                stamp TEXT NOT NULL, kind TEXT NOT NULL, source TEXT, relative TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS node_area ON nodes(area);
+            CREATE TABLE IF NOT EXISTS docs(
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT, id TEXT, body TEXT,
+                UNIQUE(topic,id));
+            CREATE INDEX IF NOT EXISTS topic_seq ON docs(topic,seq);
+            CREATE TABLE IF NOT EXISTS events(
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, kind TEXT, body TEXT);
+        """)
+
+    def close(self):
+        with self.lock:
+            self.db.close()
+
+    @contextmanager
+    def transaction(self):
+        with self.lock:
+            nested = self.db.in_transaction
+            if not nested:
+                self.db.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+                if not nested:
+                    self.db.commit()
+                    self.changed.notify_all()
+            except BaseException:
+                if not nested:
+                    self.db.rollback()
+                raise
+
+    def get(self, topic, id, default=None):
+        with self.lock:
+            row = self.db.execute("SELECT body FROM docs WHERE topic=? AND id=?", (topic, id)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def require(self, topic, id):
+        value = self.get(topic, id)
+        if value is None:
+            raise Fault("记录不存在")
+        return value
+
+    def put(self, topic, id, doc):
+        with self.lock:
+            self.db.execute("INSERT INTO docs(topic,id,body) VALUES (?,?,?) "
+                            "ON CONFLICT(topic,id) DO UPDATE SET body=excluded.body",
+                            (topic, id, encode(doc).decode()))
+
+    def delete(self, topic, id):
+        with self.lock:
+            if not self.db.execute("DELETE FROM docs WHERE topic=? AND id=?", (topic, id)).rowcount:
+                raise Fault("记录不存在")
+
+    def docs(self, topic, *, cursor=0, state=None, host=None, qid=None, text=None,
+             limit=None, newest=False):
+        sql, args = "SELECT body FROM docs WHERE topic=?", [topic]
+        for field, value in (("state", state), ("host", host), ("qid", qid)):
+            if value is not None:
+                sql += f" AND json_extract(body,'$.{field}')=?"
+                args.append(value)
+        if text:
+            sql += " AND instr(lower(json_extract(body,'$.text')),lower(?))>0"
+            args.append(text)
+        sql += " ORDER BY seq " + ("DESC" if newest else "ASC") + " LIMIT ? OFFSET ?"
+        with self.lock:
+            rows = self.db.execute(sql, [*args, limit if limit is not None else -1, cursor]).fetchall()
+        return [json.loads(r[0]) for r in rows]
+
+    def listing(self, topic, cursor=0, **kwargs):
+        return page(self.docs(topic, cursor=cursor, limit=51, **kwargs), cursor)
+
+    def emit(self, kind, payload):
+        if kind not in EVENTS or len(encode(payload)) > 3200:
+            raise Fault("事件无效或过长")
+        with self.changed:
+            seq = self.db.execute("INSERT INTO events(ts,kind,body) VALUES(?,?,?)",
+                                  (now(), kind, encode(payload).decode())).lastrowid
+            if seq % 1024 == 0:
+                self.db.execute("DELETE FROM events WHERE seq<=?", (seq - 10000,))
+            if not self.db.in_transaction:
+                self.changed.notify_all()
+            return seq
+
+    def poll(self, after=0, timeout=0):
+        until = time.monotonic() + min(timeout, 20)
+        with self.changed:
+            while True:
+                rows = self.db.execute("SELECT * FROM events WHERE seq>? ORDER BY seq LIMIT 51",
+                                       (after,)).fetchall()
+                remaining = until - time.monotonic()
+                if rows or remaining <= 0:
+                    break
+                self.changed.wait(remaining)
+            events = page((dict(seq=r["seq"], ts=r["ts"], kind=r["kind"], payload=json.loads(r["body"]))
+                           for r in rows))["items"]
+        return result("案件事件", {"items": events, "after": events[-1]["seq"] if events else after,
+                               "gap": bool(events and events[0]["seq"] != after + 1)})
+
+    def status(self):
+        with self.lock:
+            counts = {r[0]: r[1] for r in self.db.execute("SELECT area,count(*) FROM nodes GROUP BY area")}
+            seq = self.db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
+            pending = self.db.execute("SELECT count(*) FROM docs WHERE topic='human' "
+                                      "AND json_extract(body,'$.state')='WAITING_HUMAN'").fetchone()[0]
+        return result("案件已连接", {"name": self.root.name, "counts": counts, "seq": seq,
+                                   "pending": pending, "timezone": "UTC+08:00", "protocol": 1})
+
+    def import_root(self, path: str | Path) -> Path:
+        source = Path(path).expanduser()
+        if source.is_symlink():
+            raise Fault("跳过符号链接")
+        source = source.resolve(strict=True)
+        if (self.root.is_relative_to(source)
+                or (source.is_relative_to(self.root) and not source.is_relative_to(self.raw))):
+            raise Fault("检材目录与可写工作区不能重叠")
+        if not (source.is_file() or source.is_dir()):
+            raise Fault("请选择文件或目录")
+        return source
+
+    def register(self, path: Path, *, kind="unknown", source=None, relative=None, sha=None) -> dict:
+        area = "derived" if source else "raw_evidence"
+        if source:
+            source = self.node(source)["uri"]
+            if not path.resolve().is_relative_to(self.derived) or path != path.resolve():
+                raise Fault("派生件越界")
+        else:
+            path = self.import_root(path)
+        before = path.lstat()
+        stamp = fingerprint(before)
+        sha = sha or digest(path)
+        if stamp != fingerprint(path.lstat()):
+            raise Fault("文件已变化，请重新导入")
+        name = path.name
+        identifier = hashlib.sha256(os.fsencode(path) + b"\0" + sha.encode()).hexdigest()[:24]
+        uri = f"vfs://{area}/{identifier}/{quote(name)}"
+        if len(uri) > 500:
+            uri = f"vfs://{area}/{identifier}/file"
+        with self.transaction():
+            self.db.execute("""
+                INSERT INTO nodes VALUES(?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(uri) DO UPDATE SET stamp=excluded.stamp,kind=excluded.kind,
+                    relative=excluded.relative""",
+                            (uri, name, str(path), area, before.st_size, sha, stamp, kind, source,
+                             relative or name))
+            self.emit("VFS_SYNC", {"uri": uri, "area": area, "kind": kind})
+        return self.node(uri)
+
+    def node(self, uri: str) -> dict:
+        with self.lock:
+            row = self.db.execute("SELECT * FROM nodes WHERE uri=?", (canonical(uri),)).fetchone()
+        if not row:
+            raise Fault("指针未登记或不属于本案件")
+        return dict(row)
+
+    def resolve(self, uri: str) -> Path:
+        row = self.node(uri)
+        path = Path(row["path"])
+        if (path.resolve() != path or path.is_symlink() or not path.is_file()
+                or fingerprint(path.lstat()) != row["stamp"]):
+            raise Fault("检材已变化或不可用，请重新导入")
+        return path
+
+    def resolve_rpc(self, uri):
+        path = self.resolve(uri)
+        row = self.node(uri)
+        return result("本地只读指针", {k: row[k] for k in ("uri", "kind", "size", "sha256", "stamp",
+                                                      "source", "area", "name")}, path)
+
+    def nodes(self, cursor=0, filter="", area=None):
+        sql = ("SELECT uri,name,size,area,kind,sha256,source,relative FROM nodes "
+               "WHERE instr(lower(relative),lower(?))>0 AND (? IS NULL OR area=?) "
+               "ORDER BY rowid LIMIT 51 OFFSET ?")
+        with self.lock:
+            rows = self.db.execute(sql, (filter, area, area, cursor)).fetchall()
+        return result("只读检材索引", page((dict(dict(r), relative=r["relative"][-300:]) for r in rows),
+                                      cursor))
+
+    def derive(self, uri: str, filename: str, write, kind: str) -> dict:
+        """Stream to a new private file, attribute it to the source and publish atomically."""
+        if (not filename or Path(filename).name != filename or filename in {".", ".."}
+                or "\\" in filename or ":" in filename or len(filename.encode()) > 180):
+            raise Fault("派生件名称无效")
+        raw = self.node(uri)
+        self.resolve(uri)
+        folder = private_dir(self.derived / raw["uri"].split("/")[3])
+        path = folder / filename
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as stream:
+            tmp = Path(stream.name)
+            try:
+                write(stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+                stream.close()
+                sha = digest(tmp)
+                self.resolve(uri)
+                with self.lock:
+                    if path.is_symlink() or (path.exists() and
+                                             (path.stat().st_nlink != 1 or digest(path) != sha)):
+                        raise Fault("同名派生件冲突，拒绝覆盖")
+                    if not path.exists():
+                        os.replace(tmp, path)
+                    doc = {"source": raw["uri"], "path": raw["path"], "source_sha256": raw["sha256"],
+                           "sha256": sha, "file": filename}
+                    atomic_write(folder / (filename + ".provenance.json"), encode(doc))
+                    return self.register(path, kind=kind, source=raw["uri"], sha=sha)
+            finally:
+                tmp.unlink(missing_ok=True)

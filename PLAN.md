@@ -39,10 +39,11 @@
 - [x] 建立一键自动化验收脚本 `./scripts/verify.sh`（自动校验分支整洁度、协议一致性、Python 测试与前端/桌面代码静态检查）。
 
 ### Milestone 1：Python 独立守护进程、工具注册表与全局线索黑板 (`M1`)
-- [ ] 实现 `services/daemon` 核心守护进程与跨平台本地 IPC 服务端（Unix Domain Socket / Named Pipe，加上面向本地调试的轻量回环传输抽象，确保零大文件字节传输）。
-- [ ] 按照 `docs/TOOLCHAIN.md` 实现**六大类外部工具注册表与能力探测器（`ToolRegistry`）**：输出结构化工具分类清单、安装状态、版本探测接口与 Mock 执行器桩（绝不实际执行任何系统安装命令）。
-- [ ] 实现**案件工作区管理器（`CaseWorkspace`）**与**只读 VFS 路径映射器**：强制区分 `raw_evidence`（只读）、`derived`（派生明文/修复件）与 `overlays`（差分盘配置）。
-- [ ] 实现**全局共享线索黑板（`Blackboard`）与后台自动密码撞库监听器**：每当人或 Agent 向黑板写入新疑似密码/密钥，自动触发待解密队列（如合成检材中的加密 ZIP）异步尝试解锁，解锁成功后自动挂载入 VFS 并向 IPC 广播事件。
+- [x] 实现 `services/daemon` 核心守护进程与跨平台本地 IPC 服务端（Unix Domain Socket / Named Pipe，加上面向本地调试的轻量回环传输抽象，确保零大文件字节传输）。
+- [x] 按照 `docs/TOOLCHAIN.md` 实现**六大类外部工具注册表与能力探测器（`ToolRegistry`）**：输出结构化工具分类清单、安装状态、版本探测接口与 Mock 执行器桩（绝不实际执行任何系统安装命令）。
+- [x] 实现**案件工作区管理器（`CaseWorkspace`）**与**只读 VFS 路径映射器**：强制区分 `raw_evidence`（只读）、`derived`（派生明文/修复件）与 `overlays`（差分盘配置）。
+- [x] 共享黑板增删、检索、持久化事件与幂等人工复核队列。密封归档只记录状态。
+- [ ] 原目标保留，未实现密码尝试。实现**全局共享线索黑板（`Blackboard`）与后台自动密码撞库监听器**：每当人或 Agent 向黑板写入新疑似密码/密钥，自动触发待解密队列（如合成检材中的加密 ZIP）异步尝试解锁，解锁成功后自动挂载入 VFS 并向 IPC 广播事件。
 
 ### Milestone 2：极速确定性流水线（0-LLM Fast Pipelines）与 Tier 0 原生解析引擎 (`M2`)
 - [ ] 实现检材导入后的并发 DAG 极速预处理引擎（不调大模型，秒级生成 `case_manifest.json` 全景索引）：

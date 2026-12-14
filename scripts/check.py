@@ -25,6 +25,10 @@ def check():
         if not path.is_file():
             continue
         assert path.stat().st_size < 2_000_000, f"large file {path}"
+        if path.suffix in {".py", ".rs", ".ts", ".tsx", ".sh"}:
+            source = path.read_text()
+            assert not source.endswith("\n\n"), f"blank line at EOF in {path}"
+            assert all(line.rstrip() == line for line in source.splitlines()), f"trailing spaces in {path}"
         if path.suffix == ".json":
             json.loads(path.read_text())
         if path.suffix != ".py":
