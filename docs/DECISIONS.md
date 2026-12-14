@@ -59,3 +59,5 @@
 - 手机赛道支持 Android 版本、包、开机事件、iOS 备份元数据与 SHA-1 文件名映射、鸿蒙包内 JSON5 常用子集及 RDB 派生件。SQLite 页结构按 [SQLite 数据库格式](https://www.sqlite.org/fileformat2.html) 解码。自由页记录、未分配碎片与 WAL 历史帧只作候选，记录来源页与字节偏移，不断言其已删除或已提交。每个样本最多检查 2,048 页与 100 条残留。关联查询允许在 authorizer 启用前由服务端预挂同案最多三个只读 URI，SQL 文本仍禁止自行 ATTACH。
 
 - 服务器赛道的部署配置为静态分析，Compose 支持常见缩进的 services、ports、depends_on、networks 子集，不运行或插值任何配置。[Chroma 文档](https://cookbook.chromadb.dev/core/storage-layout/)对应的 SQLite 文档值可直接提取。FAISS 提供索引头与随附 docstore，Qdrant / Milvus 处理文档导出，未加载 pickle、原生引擎或尝试从向量推断原文。原文 JSONL 的来源通过派生单与行号关联。
+
+- 程序赛道只解析文件结构，参考 [PE 文件格式](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)。合成 PE 无入口和可执行节，只保留导入名称与测试数据。高熵只是压缩或打包线索，导入类别不能证明运行时行为。大文件按 8 MiB 前缀采样并标记 partial，ELF 解析符号和依赖，DEX 比对校验字段。

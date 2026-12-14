@@ -81,7 +81,7 @@ def computers(epoch, png):
 
 
 def tracks(epoch, png):
-    items = {**computers(epoch, png), **mobile_files(), **servers()}
+    items = {**computers(epoch, png), **mobile_files(), **servers(), **programs(epoch)}
     return {name: data.encode() if isinstance(data, str) else data for name, data in items.items()}
 
 
@@ -149,3 +149,75 @@ def servers():
         "server/database/my.cnf": b"[mysqld]\nport=3306\ndatadir=/srv/mysql",
         "server/database/data.sql": b"-- PostgreSQL database dump\nCREATE TABLE orders(id INT);\nINSERT INTO orders VALUES(1);\n",
     }
+
+
+def pe_sample(epoch):
+    """Inert PE32 metadata fixture. No code section, no entry point, no executable flags."""
+    from struct import pack_into
+    data = bytearray(0xe00)
+    data[:2] = b"MZ"
+    pack_into("<I", data, 60, 128)
+    pack_into("<4sHHIIIHH", data, 128, b"PE\0\0", 0x14c, 3, epoch, 0, 0, 224, 0x100)
+    opt = 152
+    pack_into("<H", data, opt, 0x10b)
+    pack_into("<III", data, opt+28, 0x400000, 0x1000, 0x200)
+    pack_into("<II", data, opt+56, 0x4000, 0x200)
+    pack_into("<H", data, opt+68, 3)
+    pack_into("<I", data, opt+92, 16)
+    pack_into("<II", data, opt+104, 0x1000, 60)
+    for i, (label, pos, length) in enumerate(((b".idata", 512, 512), (b".rsrc", 1024, 512),
+                                               (b".sample", 1536, 2048))):
+        pack_into("<8sIIIIIIHHI", data, opt+224+i*40, label, length, (i+1)*4096, length, pos,
+                  0, 0, 0, 0, 0x40000040)
+    def write(at, value):
+        data[at:at+len(value)] = value
+    for i, (lib, labels) in enumerate(((b"KERNEL32.dll", (b"VirtualAllocEx", b"CreateRemoteThread")),
+                                       (b"WS2_32.dll", (b"connect",)))):
+        start = 0x1080 + i*0x80
+        pack_into("<5I", data, 512+i*20, start, 0, 0, start+24, start)
+        base = start-4096 + 512
+        write(base+24, lib+b"\0")
+        for j, label in enumerate(labels):
+            pack_into("<I", data, base+4*j, start+48+32*j)
+            write(base+48+32*j, bytes(2)+label+b"\0")
+    write(1024, pack("<6I", 0xfeef04bd, 0x10000, 0x10002, 0x30004, 0x10002, 0x30004))
+    write(1104, "CompanyName\0".encode("utf-16le"))
+    write(1128, "ForenDock Lab\0".encode("utf-16le"))
+    write(1536, hashlib.shake_256(b"synthetic histogram").digest(2048))
+    return bytes(data)
+
+
+def elf_sample():
+    from struct import pack_into
+    names = b"\0.shstrtab\0.dynstr\0.dynamic\0.dynsym\0"
+    strings = b"\0libc.so.6\0puts\0"
+    data = bytearray(256+64*5)
+    data[:16] = b"\x7fELF\x02\x01\x01" + bytes(9)
+    pack_into("<HHIQQQIHHHHHH", data, 16, 1, 62, 1, 0, 0, 256, 0, 64, 0, 0, 64, 5, 1)
+    sections = [(b".shstrtab", 3, 64, names, 0, 0), (b".dynstr", 3, 112, strings, 0, 0),
+                (b".dynamic", 6, 144, pack("<QQQQ", 1, 1, 0, 0), 2, 16),
+                (b".dynsym", 11, 176, bytes(24)+pack("<IBBHQQ", 11, 0, 0, 0, 0, 0), 2, 24)]
+    for i, (name, typ, offset, raw, link, stride) in enumerate(sections, 1):
+        data[offset:offset+len(raw)] = raw
+        pack_into("<IIQQQQIIQQ", data, 256+64*i, names.index(name), typ, 0, 0, offset,
+                  len(raw), link, 0, 1, stride)
+    return bytes(data)
+
+
+def dex_sample():
+    from struct import pack_into
+    import zlib
+    text = b"https://billing.example.test/v1"
+    raw = bytearray(116) + bytes([len(text)]) + text + b"\0"
+    raw[:8] = b"dex\n035\0"
+    pack_into("<III", raw, 32, len(raw), 112, 0x12345678)
+    pack_into("<II", raw, 56, 1, 112)
+    pack_into("<III", raw, 104, len(raw)-116, 116, 116)
+    raw[12:32] = hashlib.sha1(raw[32:], usedforsecurity=False).digest()
+    pack_into("<I", raw, 8, zlib.adler32(raw[12:]))
+    return bytes(raw)
+
+
+def programs(epoch):
+    return {"program/sample.exe": pe_sample(epoch), "program/sample.elf": elf_sample(),
+            "program/classes.dex": dex_sample()}
