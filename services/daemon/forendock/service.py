@@ -33,6 +33,7 @@ class Service:
         self.handlers = {
             "skills.list": self.agents.skills,
             "skills.get": self.agents.skill,
+            "agent.command": self.agents.command,
             "agent.setup": self.agents.setup,
             "agent.task": self.agents.task,
             "agent.list": self.agents.list,
@@ -51,6 +52,7 @@ class Service:
             "human.cancel": self.collab.respond,
             "focus": self.collab.focus,
             "micro.run": self.micro.run,
+            "vm.detail": self.vm.detail,
             "vm.plan": self.vm.plan,
             "vm.list": self.vm.list,
             "vm.control": self.vm.control,

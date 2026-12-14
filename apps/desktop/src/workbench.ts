@@ -1,0 +1,336 @@
+import type {Desk,Jump,Ref,Values,Panel} from "./desk.js"
+import type {VfsNode,Track,HumanCard,Method,Params} from "./protocol.js"
+import {methods} from "./protocol.js"
+import {Analysis} from "./analysis.js"
+import {Viewer} from "./viewer.js"
+import {Micro} from "./micro.js"
+import {DatabasePane} from "./database.js"
+import {h,icon,button,ib,empty,fileIcon,option,options,badge,submit,message,modal,closeModal,toast,
+  stateBadge,hosts,pretty,short,time,$} from "./ui.js"
+
+const tabs={analysis:"赛道解析",file:"文件",sql:"SQLite",micro:"微工具",human:"协查"}
+const tabIcons={analysis:"layers",file:"hash",sql:"db",micro:"tools",human:"eye"}
+
+export class Workbench implements Panel {
+  app:Desk
+  analysis:Analysis
+  viewer:Viewer
+  db:DatabasePane
+  micro:Micro
+  tab:keyof typeof tabs="analysis"
+  uri=""
+  filter=""
+  private remote:VfsNode[]=[]
+  private searchAfter:number|null=null
+  private searchVersion=0
+  left="clue"
+  right="tasks"
+  humanId=""
+  pictures=new Map<string,string>()
+  output:{command:string,text:string,error:boolean}[]=[]
+  constructor(app:Desk){
+    this.app=app
+    this.analysis=new Analysis(app)
+    this.db=new DatabasePane(app)
+    this.viewer=new Viewer(app)
+    this.micro=new Micro(app)
+  }
+  async open(ref:Jump){
+    const n=await this.app.file(ref.uri)
+    this.uri=n.uri
+    if(ref.view==="pcap"){this.setTrack("network_pcap","",n.uri)}
+    else if(ref.view==="sqlite"||(!ref.view&&n.kind==="sqlite"&&ref.offset===undefined)){
+      this.tab="sql"
+      await this.db.open(n.uri,ref.table,ref.line)
+    } else {
+      this.tab="file"
+      await this.viewer.open({...ref,uri:n.uri})
+    }
+  }
+  setTrack(track:Track,kind="",uri=""){
+    this.tab="analysis"
+    this.analysis.select(track,kind,uri)
+  }
+  async refresh(reason:string) {
+    if(this.tab==="analysis"&&(reason!=="events"||this.app.stats.total!==this.indexCount||this.app.busy.length)){
+      await this.analysis.load()
+      this.indexCount=this.app.stats.total
+    }
+    if(this.filter&&this.app.moreFiles!==null)await this.filterFiles()
+    if(this.tab==="sql"&&!this.db.uri&&this.db.sources.length)await this.db.open(this.db.sources[0].uri)
+    if(this.tab==="human") await this.photos()
+  }
+  private indexCount=-1
+  get human(){return this.app.humans.find(c=>c.id===this.humanId)||this.app.pending[0]||this.app.humans[0]}
+  async photos(){
+    const card=this.human
+    for(const [uri,url] of this.pictures) if(!card?.uris.includes(uri)) {
+      URL.revokeObjectURL(url);this.pictures.delete(uri)
+    }
+    if(!card)return
+    for(const uri of card.uris){
+      if(this.pictures.has(uri))continue
+      const n=await this.app.file(uri)
+      const url=await this.app.api.image(uri,n.kind)
+      if(this.human?.id===card.id)this.pictures.set(uri,url)
+      else URL.revokeObjectURL(url)
+    }
+  }
+  rowMenu(kind:string,index:number,x:number,y:number){
+    const d=this.app
+    if(kind==="entity"||kind==="edr"){
+      const e=(kind==="edr"?this.analysis.series:this.analysis.entries)[index]
+      if(e)d.menu(d.ref(e),x,y)
+      return
+    }
+    if(kind==="sql"){
+      d.menu({uri:this.db.uri,table:this.db.table,line:index,text:`${d.name(this.db.uri)} · ${this.db.table} · 第 ${index} 行`},x,y)
+      return
+    }
+    if(kind==="hex"||kind==="text"){
+      const offset=kind==="hex"?index:this.viewer.positions[index]
+      const line=kind==="text"&&this.viewer.line?this.viewer.line+index:undefined
+      const where={line,offset}
+      const pos=line?"第 "+line+" 行":"0x"+offset.toString(16)
+      d.menu({uri:this.viewer.uri,...where,text:d.name(this.viewer.uri)+" · "+pos},x,y)
+    }
+  }
+  async compose(ref:Ref){
+    this.app.reference=ref
+    modal("@ 引用发给 Agent",h`<form class="stack" data-form="work-send" data-id="${ref.uri}">
+      <div class="notice">${icon("file")}${ref.text}</div>
+      <label>本案宿主<select name="host">${options(hosts,this.app.prefs.values.agent)}</select></label>
+      <label>分析任务<textarea required name="text" rows="4" autofocus>请复核 ${ref.text}，给出可定位的证据与计算过程。</textarea></label>
+      <small>仅加入此案件的协作队列，由已配置的宿主读取。</small><footer>${submit("加入协作队列","send")}</footer></form>`)
+  }
+  file(n:VfsNode){
+    const notes:Record<string,string>={repair:"已派生修复",extension_mismatch:"扩展名与签名不符",review:"待复核",warning:"解析提示",trailing_data:"尾部附加"}
+    return h`<button class="tree-file ${this.uri===n.uri?"on":""}" title="${n.relative||n.name}" data-act="open-file" data-id="${n.uri}" data-ref="${n.uri}">
+      ${icon(fileIcon(n.kind),15)}<span class="clip">${n.name}</span>
+      ${n.badges?.length?h`<i title="${n.badges.map(b=>notes[b]||b).join(" · ")}">${icon("warn",13)}</i>`:
+        h`<small>${n.kind!=="unknown"&&n.kind.toUpperCase()}</small>`}</button>`
+  }
+  async filterFiles(append=false){
+    const seq=++this.searchVersion
+    if(!this.filter || this.app.moreFiles===null)return
+    const limit=append?100:Math.max(100,this.remote.length)
+    const page=await this.app.api.page("vfs.list",{filter:this.filter,cursor:append?this.searchAfter||0:0},limit)
+    if(seq!==this.searchVersion)return
+    if(!append)this.remote=[]
+    this.app.addFiles(this.remote,page.items)
+    this.searchAfter=page.next
+  }
+  tree(){
+    const d=this.app
+    const remote=this.filter&&d.moreFiles!==null
+    const filtered=remote?this.remote:d.files.filter(n=>((n.relative||n.name)+" "+n.kind).toLowerCase().includes(this.filter.toLowerCase()))
+    return h`<div class="file-tree">
+      <header><h3>检材目录 ${badge(d.totalFiles)}</h3>${ib("import","导入检材","plus")}</header>
+      <div class="searchbox">${icon("search",14)}<input id="file-search" type="search" placeholder="按文件名或类型查找" data-input="work-filter" value="${this.filter}"></div>
+      <div class="tree-scroll" data-scroll="tree-${this.filter}">
+        ${["raw_evidence","derived"].map(area=>{
+          const files=filtered.filter(n=>n.area===area)
+          if(!files.length)return h``
+          const groups=new Map<string,VfsNode[]>()
+          for(const n of files){
+            const group=n.relative?.includes("/")?n.relative.split("/").slice(0,-1).join("/"):""
+            if(!groups.has(group))groups.set(group,[])
+            groups.get(group)!.push(n)
+          }
+          return h`<details open data-state="tree-${area}-${this.filter}"><summary>${icon("chevron",13)}${icon(area==="derived"?"layers":"locked",15)}${area==="derived"?"派生文件":"只读原件"}<small>${files.length}</small></summary>
+            ${Array.from(groups).filter(([g])=>g).sort(([a],[b])=>a.localeCompare(b)).map(([g,items])=>h`<details class="subfolder" data-state="tree-${g}-${this.filter}" ${(this.filter||items.some(i=>i.uri===this.uri))&&"open"}>
+            <summary title="${g}">${icon("chevron",12)}${icon("folder",15)}<span class="clip">${g}</span><small>${items.length}</small></summary>${items.map(n=>this.file(n))}</details>`)}
+            ${(groups.get("")||[]).sort((a,b)=>a.name.localeCompare(b.name)).map(n=>this.file(n))}
+          </details>`
+        })}
+        ${!filtered.length&&empty(d.busy.length?"正在登记…":"无匹配文件","","folder")}
+        ${(remote?this.searchAfter:d.moreFiles)!==null&&button(remote?"work-more":"more-files","加载更多检材","down","","small full")}
+      </div></div>`
+  }
+  board(){
+    const d=this.app
+    return h`<div class="blackboard"><header><div class="tabs">
+      <button class="${this.left==="clue"?"active":""}" data-act="board-tab" data-id="clue">线索黑板 <small>${d.clues.length}</small></button>
+      <button class="${this.left==="review"?"active":""}" data-act="board-tab" data-id="review">复核 <small>${d.reviews.filter(r=>r.status==="pending").length}</small></button>
+      </div>${ib("board-new","新建线索","plus")}</header>
+      <div class="board-list" data-scroll="board-${this.left}">
+      ${this.left==="clue"?d.clues.length?d.clues.map(c=>h`<div class="clue"><header>${badge(c.tag,"green")}<small>${time(c.ts)}</small>${ib("clue-remove","删除线索","close",c.id)}</header><p>${c.text}</p>
+        ${c.uri&&button("open-file",short(d.name(c.uri),22),"evidence",c.uri,"small subtle")}</div>`):empty("还没有线索","右键检材或数据行钉入此处。","pin"):
+        d.reviews.length?d.reviews.map(r=>h`<div class="clue"><header>${stateBadge(r.status)}${ib("review-edit","更新复核记录","edit",r.id)}</header><p>${r.reason}</p>${r.note&&h`<small>${r.note}</small>`}
+          ${button("open-file",short(d.name(r.uri),22),"file",r.uri,"subtle small")}</div>`):empty("没有复核项","","check")}
+      </div></div>`
+  }
+  humanView(card?:HumanCard){
+    const d=this.app
+    return h`<div class="bench-section">
+      <div class="bench-filters row">
+        <select aria-label="协查队列" data-change="human-select">${d.humans.map(c=>option(c.id,(c.qid||"识图")+" · "+c.question,card?.id))}</select>
+        ${button("human-new","发起识图","plus","","small primary")}
+      </div>
+      <div class="bench-scroll" data-scroll="human-${card?.id}">
+        ${card?h`<article class="finding">
+          <header>${stateBadge(card.state)}<code>${card.qid||card.id}</code></header>
+          <h2>${card.question}</h2>
+          ${card.uris.map(uri=>h`<figure><div class="photo">${this.pictures.has(uri)?h`<img src="${this.pictures.get(uri)}" alt="${d.name(uri)}">`:"正在读取本机图片…"}</div><figcaption>${button("open-file",d.name(uri),"open",uri,"small subtle")}</figcaption></figure>`)}
+          ${card.state==="WAITING_HUMAN"?h`<form class="stack" data-form="human-respond" data-keep="human-${card.id}" data-id="${card.id}">
+            <label>人工观察<textarea name="text" id="human-response" placeholder="输入图片中的编号或观察结果" required rows="3"></textarea></label>
+            <div class="row">${submit("确认并唤醒","send")}${button("human-cancel","取消协查","",card.id)}</div></form>`:
+            card.text&&h`<blockquote>${card.text}</blockquote>${card.qid&&button("human-answer","带到答题卡","questions",card.id,"primary")}`}
+        </article>`:empty("暂无协查","选择本案图片发起协查，或等待 fdock ask-human。","eye")}
+      </div></div>`
+  }
+  rightBar(){
+    const d=this.app
+    const host=d.prefs.values.agent
+    return h`<aside class="bench-right">
+      <div class="assist-head">
+        <header><h3>${icon("terminal",17)} Agent 协作</h3>${ib("agent-config","生成宿主命令与 MCP 配置","settings")}</header>
+        <div class="row"><select class="fit" aria-label="Agent 宿主" data-change="work-host">${options(hosts,host)}</select>
+          <label class="switch"><input type="checkbox" data-change="work-follow" ${d.prefs.values.follow_agent&&"checked"}><i></i>视角跟随</label>
+        </div>
+        ${d.pendingJump&&button("jump-pending","查看 Agent 定位","target","","small full tinted")}
+      </div>
+      <div class="coop-questions">
+        <header><h3>赛题协同 <small>${d.submitted} / ${d.questions.length}</small></h3>${ib("nav","打开赛题看板","go","questions")}</header>
+        <div data-scroll="co-questions">
+        ${d.questions.length?d.questions.map(q=>h`<button class="q-brief ${q.qid===d.qid?"on":""}" data-act="goto-question" data-id="${q.qid}" title="${q.text}"><b>${q.qid}</b><span class="clip">${q.text}</span>${stateBadge(q.state)}</button>`):
+          button("nav","前往导入赛题","plus","questions","small subtle")}
+        </div>
+      </div>
+      <div class="tabs">
+        <button data-act="right-tab" data-id="tasks" class="${this.right==="tasks"?"active":""}">任务队列 <small>${d.tasks.filter(t=>t.host===host&&t.state==="QUEUED").length}</small></button>
+        <button data-act="right-tab" data-id="console" class="${this.right==="console"?"active":""}">fdock 终端</button>
+      </div>
+      ${this.right==="tasks"?h`<div class="assist-body" data-scroll="tasks">
+        ${d.tasks.filter(t=>t.host===host).length?d.tasks.filter(t=>t.host===host).map(t=>h`<article class="task">
+          <header>${stateBadge(t.state)} <small>${time(t.ts)}</small>${["QUEUED","RUNNING"].includes(t.state)&&ib("task-cancel","取消任务","close",t.id)}</header>
+          <p>${t.text}</p>${t.uri&&button("open-file",d.name(t.uri),"file",t.uri,"subtle small")}
+        </article>`):empty("等待任务","引用证据发送给本案宿主，或在终端运行 fdock 命令。","send")}
+        </div>
+        <form class="composer" data-form="work-send" data-keep="composer-${host}">
+          <textarea name="text" id="composer" rows="3" placeholder="添加分析任务…" required></textarea>
+          <div class="row">${this.uri?button("work-reference","引用当前文件","evidence",this.uri,"small subtle"):h`<small>本地队列</small>`}
+          ${submit("发送","send","small primary")}</div>
+        </form>`:h`<div class="terminal" data-scroll="console"><div class="terminal-title">本地 fdock · ${short(d.status.name)}</div>
+          ${this.output.map(item=>h`<div class="cmd">$ ${item.command}</div><pre class="${item.error?"error":""}">${item.text}</pre>`)}
+          ${!this.output.length&&h`<p>输入 help 查看命令</p>${["case status","analyze stats","job list"].map(k=>button("work-example",k,"chevron",k,"small"))}`}
+        </div><form class="console-input" data-form="work-command" data-keep="console"><span>$</span><input type="text" id="command" name="text" placeholder="fdock help" autocomplete="off" required>${ib("console-clear","清空记录","trash")}${submit("执行","","small primary")}</form>`}
+    </aside>`
+  }
+  render(){
+    return h`<div class="bench">
+      <aside class="bench-left">${this.tree()}${this.board()}</aside>
+      <div class="bench-center">
+        <div class="tabs primary-tabs">${(Object.keys(tabs) as (keyof typeof tabs)[]).map(k=>h`<button class="${this.tab===k?"active":""}" data-act="work-tab" data-id="${k}">${icon(tabIcons[k])}${tabs[k]}${k==="human"&&this.app.pending.length>0&&badge(this.app.pending.length,"amber")}</button>`)}</div>
+        ${this.tab==="file"?this.viewer.render():this.tab==="analysis"?this.analysis.render():
+          this.tab==="sql"?this.db.render():this.tab==="micro"?this.micro.render():this.humanView(this.human)}
+      </div>
+      ${this.rightBar()}
+    </div>`
+  }
+  async command(text:string) {
+    const d=this.app
+    try {
+      const request=await d.api.call("agent.command",{text})
+      const method=request.data.method as Method
+      const result=typeof method==="string"&&methods.includes(method)?
+        await d.api.call(method, request.data.params as Params[Method]):request
+      this.output.push({command:text,text:pretty(result),error:false})
+    }catch(e){this.output.push({command:text,text:message(e),error:true})}
+    this.output=this.output.slice(-40)
+    d.paint()
+    const terminal=document.querySelector(".terminal")
+    if(terminal) terminal.scrollTop=terminal.scrollHeight
+    document.getElementById("command")?.focus()
+  }
+
+
+  ask(){
+    const d=this.app
+    const images=d.files.filter(n=>fileIcon(n.kind)==="image"&&!n.badges?.includes("repair"))
+    if(!images.length)throw new Error("请先导入本案图片")
+    const initial=images.find(n=>n.uri===this.uri)||images.find(n=>n.name==="label.jpg")
+    const q=d.questions.find(q=>q.qid===d.qid&&q.track==="ai_forensics")??d.questions.find(q=>/识读/.test(q.text))
+    modal("发起图片协查",h`<form class="stack" data-form="human-ask">
+      <label>本案图片<select name="uri">${images.map(n=>option(n.uri,n.name,initial?.uri))}</select></label>
+      <label>关联赛题<select name="qid">${option("","独立协查")}${d.questions.map(x=>option(x.qid,x.qid+" · "+x.text,q?.qid))}</select></label>
+      <label>待确认内容<textarea name="question" rows="3" required>${q?.text||"请识读图片上的文字"}</textarea></label>
+      <footer>${submit("创建协查","eye")}</footer>
+    </form>`)
+  }
+  async act(a:string,id:string,v:Values,el:HTMLElement){
+    const d=this.app,api=d.api
+    if(/^(fact-|analysis-|edr-|clear-facts)/.test(a))return this.analysis.act(a,id,v)
+    if(a.startsWith("viewer-"))return this.viewer.act(a,id,v,el)
+    if(a.startsWith("db-"))return this.db.act(a,id,v)
+    if(a.startsWith("micro-"))return this.micro.act(a,id,v)
+    switch(a){
+      case "work-tab":
+        this.tab=id as keyof typeof tabs
+        await this.refresh("tab");break
+      case "work-filter":this.filter=id;this.remote=[];await this.filterFiles();break
+      case "work-more":await this.filterFiles(true);break
+      case "board-tab":this.left=id;break
+      case "right-tab":this.right=id;break
+      case "board-new":d.reference=undefined;return d.action("pin-ref","",{},el)
+      case "clue-remove":
+        modal("移除线索",h`<p>仅移除所选线索，已登记的证据和作答记录会保留。</p><footer>${button("close-modal","取消")}${button("clue-delete","确认移除","trash",id,"danger")}</footer>`);return
+      case "clue-delete":
+        await api.get("clue.delete",{id});closeModal();await d.reload();return
+      case "review-edit":{
+        const item=d.reviews.find(r=>r.id===id)
+        modal("人工复核",h`<form data-form="review-save" data-id="${id}" class="stack">
+          <p>${item?.reason} · ${d.name(item?.uri)}</p>
+          <label>处理状态<select name="status">${options({pending:"待复核",reviewed:"已复核",deferred:"暂缓"},item?.status)}</select></label>
+          <label>观察记录<textarea name="note" rows="3">${item?.note}</textarea></label>
+          <small>单独取得的明文副本可由本案 imports 目录自动纳管。</small><footer>${submit("保存")}</footer></form>`);return
+      }
+      case "review-save":await api.get("review.update",{id,status:v.status,note:v.note});closeModal();await d.reload();return
+      case "human-select":this.humanId=id;await this.photos();break
+      case "human-new":this.ask();return
+      case "human-ask":{
+        const card=await api.get("human.ask",{uris:[v.uri],qid:v.qid||undefined,question:v.question})
+        this.humanId=card.id;closeModal();this.tab="human";await d.reload();return
+      }
+      case "human-cancel":await api.get("human.cancel",{id});await d.reload();return
+      case "human-respond":
+        await api.get("human.respond",{id,text:v.text});toast("已唤醒等待方并钉入线索");await d.reload();return
+      case "human-answer":{
+        const card=d.humans.find(c=>c.id===id)
+        if(card?.qid){
+          d.qid=card.qid
+          d.questionsPage.bind({uri:card.uris[0],text:"人工协查 "+card.id},card.text)
+          await d.go("questions")
+        }
+        return
+      }
+      case "work-follow":case "work-host":
+        d.prefs=await api.get("settings.update",{patch:a==="work-host"?{agent:id}:{follow_agent:id==="true"}});break
+      case "jump-pending":
+        if(d.pendingJump){const target=d.pendingJump;d.pendingJump=undefined;await d.jump(target)}
+        return
+      case "agent-config":{
+        const out=await api.get("agent.setup",{host:d.prefs.values.agent})
+        modal("本案宿主配置",h`<div class="stack"><div>${badge(hosts[out.host],"blue")} ${badge(out.available?"本机已发现":"未探测到宿主",out.available?"green":"amber")}</div>
+          <p>从独立会话目录启动，使用本案 MCP。命令只供复制，未自动启动宿主。</p>
+          <div class="pathbox"><code>${out.command}</code>${ib("copy","复制启动命令","copy",out.command)}</div>
+          <small>配置与引导 · ${out.skills.length} 个技能</small>
+          <code>${out.config}</code><code>${out.guide}</code></div>`,true);return
+      }
+      case "work-reference":await this.compose({uri:id,text:d.name(id)});return
+      case "task-cancel":await api.get("agent.update",{id,state:"CANCELLED"});await d.reload();return
+      case "work-send":{
+        const host=v.host||d.prefs.values.agent
+        await api.get("agent.task",{host,text:v.text,uri:id||undefined})
+        if(id)closeModal()
+        else $<HTMLTextAreaElement>("#composer").value=""
+        this.right="tasks";toast("已加入 "+hosts[host]+" 本案队列")
+        await d.reload();return
+      }
+      case "work-command":$<HTMLInputElement>("#command").value="";return this.command(v.text)
+      case "work-example":return this.command(id)
+      case "console-clear":this.output=[];break
+    }
+    d.paint()
+  }
+}

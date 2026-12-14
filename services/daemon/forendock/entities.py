@@ -76,7 +76,9 @@ class EntityIndex:
         with self.ws.transaction():
             self.ws.db.execute("DELETE FROM entities WHERE uri=?", (uri,))
             self.ws.db.executemany("INSERT INTO entities VALUES(?,?,?,?,?)", rows)
-            self.ws.put("analysis", uri, {"name": node["name"], "kind": node["kind"],
+            badges = sorted({f["type"] for f in doc["facts"] if f["type"] in
+                             {"repair", "extension_mismatch", "warning", "review", "trailing_data"}})
+            self.ws.put("analysis", uri, {"badges": badges, "name": node["name"], "kind": node["kind"],
                                          "uri": uri, "sha256": node["sha256"], "size": node["size"],
                                          "facts": len(rows), "flags": doc["flags"],
                                          "tracks": sorted({r[2] for r in rows})})

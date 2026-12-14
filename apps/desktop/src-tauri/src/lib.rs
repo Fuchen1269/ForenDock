@@ -149,6 +149,14 @@ impl Bridge {
         )
     }
 
+    pub fn locate(&self, request: &Value) -> Result<Value> {
+        let mut file = self.evidence(request)?;
+        let (offset, encoding) =
+            line_position(&mut file.file, file.size, integer(request, "line", 1)?)?;
+        file.verify()?;
+        Ok(json!({"offset":offset, "encoding":encoding}))
+    }
+
     pub fn image(&self, request: &Value) -> Result<(String, Vec<u8>)> {
         let mut file = self.evidence(request)?;
         let mime = match file.kind.as_str() {
@@ -187,6 +195,55 @@ impl Bridge {
         file.verify()?;
         Ok(data)
     }
+}
+
+// Compute a one-based line pointer locally. Never send text or entire logs over RPC.
+fn line_position(file: &mut impl Read, size: u64, line: u64) -> Result<(u64, &'static str)> {
+    if line == 0 {
+        return Err("行号从 1 开始".into());
+    }
+    if size == 0 && line == 1 {
+        return Ok((0, "utf-8"));
+    }
+    let max = 64 * 1024 * 1024;
+    let mut bytes = vec![0; 65536];
+    let mut encoding = "utf-8";
+    let mut newline: &[u8] = b"\n";
+    let mut start = 0;
+    let mut current = 1;
+    while start < size && start < max {
+        let length = (size - start).min(bytes.len() as u64) as usize;
+        let block = &mut bytes[..length];
+        file.read_exact(block).map_err(|_| "无法读取文本")?;
+        if start == 0 {
+            if block.starts_with(&[255, 254]) {
+                encoding = "utf-16le";
+                newline = b"\n\0";
+            } else if block.starts_with(&[254, 255]) {
+                encoding = "utf-16be";
+                newline = b"\0\n";
+            }
+            if line == 1 {
+                return Ok((0, encoding));
+            }
+        }
+        for (i, unit) in block.chunks_exact(newline.len()).enumerate() {
+            if unit == newline {
+                current += 1;
+                let pos = start + ((i + 1) * newline.len()) as u64;
+                if current == line && pos < size {
+                    return Ok((pos, encoding));
+                }
+            }
+        }
+        start += length as u64;
+    }
+    Err(if size > max {
+        "行定位扫描上限为 64 MiB，请改用字节偏移"
+    } else {
+        "行号超出文件"
+    }
+    .into())
 }
 
 struct Evidence {
@@ -320,6 +377,21 @@ mod tests {
         assert_eq!(&file.window(0, 65536).unwrap()[510..512], &[0x55, 0xaa]);
         file.stamp = "stale".to_owned();
         assert!(file.window(0, 4096).is_err());
+    }
+
+    #[test]
+    fn bounded_line_location() {
+        let mut data = vec![b'x'; 65535];
+        data.extend_from_slice(b"\nsecond\r\nnext\n");
+        let locate = |line| line_position(&mut &data[..], data.len() as u64, line);
+        assert_eq!(locate(2).unwrap(), (65536, "utf-8"));
+        assert_eq!(locate(3).unwrap(), (65544, "utf-8"));
+        assert!(locate(4).is_err());
+        assert!(locate(0).is_err());
+        let mut utf16 = &[255, 254, 65, 0, 10, 0, 66, 0][..];
+        assert_eq!(line_position(&mut utf16, 8, 2).unwrap(), (6, "utf-16le"));
+        let mut big = &[254, 255, 0, 65, 0, 10, 0, 66][..];
+        assert_eq!(line_position(&mut big, 8, 2).unwrap(), (6, "utf-16be"));
     }
 
     #[test]

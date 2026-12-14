@@ -142,6 +142,7 @@ impl App {
         match path {
             "/rpc" => Ok(json_response(200, self.bridge.control(&args)?)),
             "/table" => Ok(json_response(200, self.bridge.table(&args)?)),
+            "/locate" => Ok(json_response(200, self.bridge.locate(&args)?)),
             "/window" => Ok((
                 200,
                 "application/octet-stream".into(),

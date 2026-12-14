@@ -81,6 +81,19 @@ class LocalCommands(unittest.TestCase):
         self.assertEqual(self.cli("gate", "beijing", "--value", "1704067200")["data"]["value"],
                          "2024-01-01 08:00:00")
 
+    def test_desktop_command_parser(self):
+        parse = self.service.agents.command
+        self.assertEqual(parse("fdock case status")["data"], {"method": "case.status", "params": {}})
+        self.assertIn("focus", parse("help")["data"])
+        self.assertEqual(parse("./fdock clue 'Line 2; check'")["data"]["params"], {"text": "Line 2; check"})
+        request = parse(f"ask-human 识读 {self.pic} --wait --timeout 5")
+        self.assertEqual(request["data"]["params"], {"question": "识读", "uris": [self.pic]})
+        self.assertFalse(self.service.ws.listing("human")["items"])
+        for command in ("project list", "agent command x", "tools launch app x", "settings reset",
+                        "human respond id A", "./other_command", "fdock case status | cat"):
+            with self.subTest(command=command), self.assertRaises(Fault):
+                parse(command)
+
     def test_cli_ask_blocks_without_holding_case_lock(self):
         with ThreadPoolExecutor(max_workers=1) as pool:
             answer = pool.submit(self.cli, "ask-human", "识读图片", "--uri", self.pic, "--timeout", "5")

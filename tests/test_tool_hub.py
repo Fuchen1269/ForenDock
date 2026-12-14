@@ -82,6 +82,9 @@ class ToolTests(unittest.TestCase):
         out = vm.plan(self.raw["uri"], "web-1")
         plan = json.loads(Path(out["artifact_path"]).read_text())
         self.assertTrue(plan["dry_run"])
+        self.assertEqual(vm.detail("web-1")["data"], plan)
+        with self.assertRaises(Fault):
+            vm.detail("../bad")
         self.assertNotIn(self.raw["path"], str(plan["boot"]))
         self.assertIn("session.qcow2", str(plan["boot"]))
         self.assertIn("qcow2", plan["create"])

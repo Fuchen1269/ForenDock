@@ -1,0 +1,70 @@
+"""Run the built UI in an isolated workspace with an existing local Chromium and Playwright."""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from contextlib import ExitStack
+from pathlib import Path
+
+from build_native import ROOT, WINDOW
+
+sys.path[:0] = [str(ROOT / "services/daemon"), str(ROOT)]
+from start_dev import ready, start
+
+
+def resolve_browser():
+    modules = [ROOT/"apps/desktop/node_modules/playwright-core", ROOT/"node_modules/playwright-core"]
+    cache = Path(os.getenv("npm_config_cache", Path.home()/".npm"))
+    modules.extend(sorted((cache/"_npx").glob("*/node_modules/playwright-core"), reverse=True))
+    lib = os.getenv("FDOCK_PLAYWRIGHT") or next((str(p) for p in modules if (p/"package.json").is_file()), None)
+    paths = []
+    for base in (Path.home()/"Library/Caches", Path.home()/".cache"):
+        for candidate in sorted((base/"ms-playwright").glob("chromium_headless_shell-*"), reverse=True):
+            paths.extend(candidate.glob("*/chrome-headless-shell"))
+            paths.extend(candidate.glob("*/headless_shell"))
+    paths.append(Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
+    exe = os.getenv("FDOCK_CHROMIUM") or next((str(p) for p in paths if p.is_file()), shutil.which("chromium"))
+    return lib, exe
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--optional", action="store_true")
+    parser.add_argument("--shots", action="store_true")
+    parser.add_argument("--survey", action="store_true")
+    parser.add_argument("--rebuild", action="store_true", help="Exercise the default offline startup build")
+    parser.add_argument("--webkit", action="store_true", help="Run the native macOS window without taking focus")
+    args = parser.parse_args()
+    lib, browser = resolve_browser()
+    if args.webkit and (sys.platform != "darwin" or not (WINDOW.is_file() or args.rebuild)):
+        print("No local macOS WebKit build. Native window test not run.")
+        return 0 if args.optional else 1
+    if not args.webkit and (not lib or not browser):
+        print("No local Chromium/Playwright. UI browser smoke test not run.")
+        return 0 if args.optional else 1
+    with tempfile.TemporaryDirectory(prefix="fd-ui-") as root, ExitStack() as stack:
+        env = {**os.environ, "FDOCK_PLAYWRIGHT": lib or "", "FDOCK_CHROMIUM": browser or "", "FDOCK_WORKSPACE": root,
+               "FDOCK_SHOTS": str(int(args.shots)), "FDOCK_SURVEY": str(int(args.survey))}
+        evidence = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="fd-view-"))).resolve()
+        env["FDOCK_SAMPLE_DIR"] = str(evidence)
+        for i in range(205):
+            (evidence / f"sample-{i:03d}.txt").write_text(str(i))
+        (evidence / "zz-search-test.txt").write_text("SYNTH-START\n"+"x"*65536+"\nSYNTH-LINE-3\n")
+        args_dev = [ROOT/"scripts/start_dev.sh", "--no-open", "--workspace", root]
+        if not args.rebuild:
+            args_dev.append("--no-build")
+        proc = start(stack, args_dev, stdout=True, cwd=ROOT, env=env)
+        line = ready(proc, b"http://127.0.0.1:", 300 if args.rebuild else 25)
+        ui = [WINDOW, "--self-test"] if args.webkit else ["node", "scripts/ui_test.mjs"]
+        outcome = subprocess.run(ui, env=env, timeout=65 if args.webkit else 145, cwd=ROOT,
+                                 shell=False, input=(line+"\n").encode())
+        proc.terminate()
+        proc.wait(timeout=30)
+        assert not (Path(root)/".control.json").exists(), "stale daemon descriptor"
+        return outcome.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

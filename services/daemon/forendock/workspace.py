@@ -308,17 +308,22 @@ class CaseWorkspace:
     def resolve_rpc(self, uri):
         path = self.resolve(uri)
         row = self.node(uri)
-        return result("本地只读指针", {k: row[k] for k in ("uri", "kind", "size", "sha256", "stamp",
-                                                      "source", "area", "name")}, path)
+        data = {k: row[k] for k in ("uri", "kind", "size", "sha256", "stamp", "source", "area", "name")}
+        data["badges"] = self.get("analysis", row["uri"], {}).get("badges", [])
+        data["relative"] = row["relative"][-300:]
+        return result("本地只读指针", data, path)
 
     def nodes(self, cursor=0, filter="", area=None):
         sql = ("SELECT uri,name,size,area,kind,sha256,source,relative FROM nodes "
-               "WHERE instr(lower(relative),lower(?))>0 AND (? IS NULL OR area=?) "
+               "WHERE (instr(lower(relative),lower(?))>0 OR instr(lower(kind),lower(?))>0) "
+               "AND (? IS NULL OR area=?) "
                "ORDER BY rowid LIMIT 51 OFFSET ?")
         with self.lock:
-            rows = self.db.execute(sql, (filter, area, area, cursor)).fetchall()
-        return result("只读检材索引", page((dict(dict(r), relative=r["relative"][-300:]) for r in rows),
-                                      cursor))
+            rows = self.db.execute(sql, (filter, filter, area, area, cursor)).fetchall()
+        def expose(row):
+            badges = self.get("analysis", row["uri"], {}).get("badges", [])
+            return dict(dict(row), relative=row["relative"][-300:], badges=badges)
+        return result("只读检材索引", page((expose(row) for row in rows), cursor))
 
     def derive(self, uri: str, filename: str, write, kind: str, *, metadata=None) -> dict:
         """Stream to a new private file, attribute it to the source and publish atomically."""

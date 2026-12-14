@@ -12,6 +12,7 @@ export PYTHONPATH="$PWD/services/daemon:$PWD"
 "$PYTHON" scripts/gen_fixtures.py
 if [ -f apps/desktop/package.json ]; then
     (cd apps/desktop && npm run check && npm run build)
+    "$PYTHON" scripts/check_dist.py
 else
     node --experimental-strip-types --check apps/desktop/src/protocol.ts
 fi
@@ -19,6 +20,8 @@ if [ -f apps/desktop/src-tauri/Cargo.toml ]; then
     "$PYTHON" scripts/build_native.py --check
 fi
 "$PYTHON" -m unittest discover -s tests -p 'test_*.py'
+"$PYTHON" scripts/ui_test.py --optional
+"$PYTHON" scripts/ui_test.py --webkit --optional
 if [ "${1:-}" = "--clean" ]; then
     test -z "$(git status --porcelain)" || { git status --short; exit 1; }
 fi

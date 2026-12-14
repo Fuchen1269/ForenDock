@@ -69,19 +69,19 @@
 - [x] 自动为 `Codex CLI`、`Claude Code`、`OpenCode`、`Pi` 生成当前案件沙箱隔离的 MCP 配置文件与上下文引导说明。
 
 ### Phase 5：完整桌面客户端功能展示 UI 与 Tauri 原生数据层 (`P5`)
-- [ ] 完善 `apps/desktop/src-tauri`（Rust 原生宿主配置与本地零拷贝只读文件扇区读取、只读 SQLite 分页及守护进程桥接命令，确保结构完整并通过静态/离线校验）以及 `apps/desktop` 完整可编译、可直接在本地运行交互的现代桌面工作台前端（零外部联网阻塞，利用本机 Node/TypeScript 构建打包，并支持直接连接 `forendock-daemon` 本地回环 RPC 实时操作真实案件数据！）。
-- [ ] 完整实现并打通以下 **7 大顶层视图与设置中心**（由最左侧一级导航侧边栏切换）：
+- [x] 完善 `apps/desktop/src-tauri`（Rust 原生宿主配置与本地零拷贝只读文件扇区读取、只读 SQLite 分页及守护进程桥接命令，确保结构完整并通过静态/离线校验）以及 `apps/desktop` 完整可编译、可直接在本地运行交互的现代桌面工作台前端（零外部联网阻塞，利用本机 Node/TypeScript 构建打包，并支持直接连接 `forendock-daemon` 本地回环 RPC 实时操作真实案件数据！）。
+- [x] 完整实现并打通以下 **7 大顶层视图与设置中心**（由最左侧一级导航侧边栏切换）：
   1. **项目中心与隔离沙箱栏（Project Hub）**：新建/切换/归档隔离案件、一键加载“数证杯七大赛道微缩演示案件”、导入本地检材与 `imports/` 外部工具回流监控。
   2. **处理核心监控台（Processing Core）**：DAG 流水线算子拓扑、实时任务进度条、重跑/取消控制与解析产出统计卡片。
   3. **勘验工作台（Workbench 核心三栏）**：
-     - 左栏：只读 VFS 检材与派生文件树（带类型/伪装告警角标）+ 全局共享线索黑板（录入密码实时解锁加密 ZIP 并刷新树）；
+     - 左栏：只读 VFS 检材与派生文件树（带类型/伪装告警角标）+ 全局共享线索黑板（密封 ZIP 复核与独立明文回流刷新，自动试密见 P2 未实施项）；
      - 中栏多标签专业视图：**扇区 Hex 与文件头修复视图**、**SQLite 跨表查询与删除恢复视图**、**七大赛道专项解析面板（计算机&本地AI模型 / 手机三端&鸿蒙 / 服务器&LLM重构&向量库 / PE&APK程序行为画像 / 流量会话&提取文件 / 车联网 CAN+DBC 物理信号图表&EDR状态表 / AI 鉴伪 C2PA&AIGC指纹&局部异常网格图）**、**内置编码/哈希/密码学瑞士军刀**、**人工多模态识图协查面板**；支持行级/文件级 **`@发给Agent`** 与 **`钉入黑板`**；
-     - 右栏：多题协同状态流、视角跟随开关（`followAgent`）、Agent 宿主命令生成器与交互终端面板。
-  4. **仿真与外部工具中心（Simulation & Tool Launcher）**：VMware `.vmx` / QEMU COW 差分盘无损方案预览与快照控制、安卓模拟器投递、30 类外部桌面 GUI 工具一键打开派生副本。
+     - 右栏：多题协同状态流、视角跟随开关（`followAgent`）、Agent 宿主命令生成器、任务队列与 fdock 交互终端面板。
+  4. **仿真与外部工具中心（Simulation & Tool Launcher）**：VMware `.vmx` / QEMU COW 差分盘无损方案预览与快照控制、安卓模拟器投递预览、参考工具链联动，适配的查看器一键打开派生副本，执行型工具限预览。
   5. **赛题看板与答案门禁（Questions & Answer Gate）**：7 大赛道过滤、格式正则与 `UTC+8` 校验状态、一键导出机评答案。
   6. **证据链与 WP 导出（Evidence & Writeup）**：可视化审阅每题证据溯源链并实时预览/导出竞赛 Writeup。
   7. **设置中心（Settings Module）**：工作区隔离路径、并发度、时区、四大 CLI Agent 与模型 Endpoint 设置、八大类外部工具路径配置与一键探测。
-- [ ] 提供 `./scripts/start_dev.sh` 一键本地启动脚本（自动拉起 `forendock-daemon` 与桌面工作台本地访问入口，开箱即看全部真实功能）。
+- [x] 提供 `./scripts/start_dev.sh` 一键本地启动脚本（自动拉起 `forendock-daemon` 与桌面工作台本地访问入口，开箱即看全部真实功能）。
 
 ### Phase 6：竞赛 `SKILL.md` 技能库体系与全栈端到端验收 (`P6`)
 - [ ] 在 `skills/` 下补齐面向 **七大考核方向 + 人工多模态协查 + 机评答案门禁** 的 9 套中文竞赛 SOP `SKILL.md` 技能包（`case-bootstrap`、`computer-domestic-ai`、`mobile-tri-os`、`server-llm-vectordb`、`binary-reverse-crypto`、`network-pcap-ir`、`iov-can-edr`、`ai-forgery-c2pa`、`multimodal-answer-gate`）。

@@ -33,6 +33,11 @@ async fn image(state: State<'_, Bridge>, request: Value) -> Result<Response> {
 }
 
 #[tauri::command]
+async fn locate(state: State<'_, Bridge>, request: Value) -> Result<Value> {
+    blocking(state, request, Bridge::locate).await
+}
+
+#[tauri::command]
 async fn table(state: State<'_, Bridge>, request: Value) -> Result<Value> {
     blocking(state, request, Bridge::table).await
 }
@@ -42,7 +47,7 @@ fn main() {
     let bridge = Bridge::new(root).expect("请通过启动器指定本地工作区");
     tauri::Builder::default()
         .manage(bridge)
-        .invoke_handler(tauri::generate_handler![rpc, window, image, table])
+        .invoke_handler(tauri::generate_handler![rpc, window, image, table, locate])
         .run(tauri::generate_context!())
         .expect("无法初始化本机窗口");
 }

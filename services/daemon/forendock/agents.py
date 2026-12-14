@@ -98,6 +98,25 @@ class AgentBridge:
                 "config": str(path), "guide": str(folder / guide), "skills": copied}
         return result("案件会话已就绪", data, path, [] if entry else ["未探测到该宿主，可使用 fdock CLI"])
 
+    def command(self, text):
+        from .cli import parse
+        from .protocol import validate
+        argv = shlex.split(text)
+        if argv and argv[0] in ("fdock", "./fdock"):
+            argv.pop(0)
+        parsed = parse(argv)
+        if isinstance(parsed, dict):
+            return parsed
+        method, params = parsed
+        if method.startswith("project.") or method in ("agent.command", "tools.launch", "tools.run",
+                "tools.set_path", "settings.reset", "settings.update", "human.respond", "human.cancel"):
+            raise Fault("此操作请在对应管理页完成")
+        if method == "human.ask":
+            params.pop("wait", None)
+            params.pop("timeout", None)
+        validate(method, params)
+        return result("已校验 fdock 操作", {"method": method, "params": params})
+
     def task(self, host, text, uri=None):
         check_host(host)
         doc = {"id": key(), "host": host, "text": clean_note(text, 900), "ts": now(), "state": "QUEUED"}

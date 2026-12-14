@@ -41,7 +41,7 @@ class Collaboration:
             view = ("hex" if "offset" in locator and not locator.get("table") else
                     "sqlite" if kind == "sqlite" else "pcap" if kind in ("pcap", "pcapng") else
                     "image" if kind in ("jpeg", "png", "bmp", "gif") else
-                    "text" if kind in ("text", "xml", "jsonl") else "hex")
+                    "text" if kind in ("text", "xml", "jsonl") or (kind == "unknown" and "line" in locator) else "hex")
             doc = {"uri": node["uri"], "view": view, **location(node, **locator)}
         self.ws.emit("FOCUS_ARTIFACT", doc)
         return result("已向工作台发送定位", doc, hints=["是否跳转由工作台的视角跟随开关决定"])

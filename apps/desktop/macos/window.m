@@ -5,6 +5,7 @@
 @interface DockWindow : NSObject <NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandlerWithReply>
 @property(strong) NSWindow *window;
 @property(strong) NSURL *entry;
+@property BOOL selfTest;
 @end
 
 @implementation DockWindow
@@ -18,6 +19,28 @@
 - (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
         decisionHandler:(void (^)(WKNavigationActionPolicy))handler {
     handler([self local:action.request.URL] ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+- (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
+    if (!self.selfTest || ![self local:view.URL]) return;
+    // Only the isolated test supervisor enables this. Exercise the real WebKit JS runtime.
+    NSString *test = @"const query=s=>document.querySelector(s);"
+        "const wait=async s=>{for(let i=0;i<200;i++){if(query(s))return query(s);"
+        "await new Promise(r=>setTimeout(r,100))}throw Error(s)};"
+        "await wait('#page-projects .project-row');"
+        "if (document.querySelectorAll('#rail .rail-btn').length!==7)throw Error('rail');"
+        "if (!window.webkit.messageHandlers.chooseEvidence)throw Error('file chooser');"
+        "query('[data-act=demo]').click();await wait('#page-bench .finding');"
+        "query('#rail [data-id=process]').click();await wait('#page-process .stage.done');"
+        "return document.querySelectorAll('#page-process .track').length;";
+    [view callAsyncJavaScript:test arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld
+        completionHandler:^(id count, NSError *error){
+            if (error || ![count isEqual:@7]) {
+                fprintf(stderr, "WebKit smoke test failed (%ld)\n", (long)error.code);
+                exit(1);
+            }
+            printf("WebKit · native window, local connection, demo, DAG and seven tracks OK\n");
+            [NSApp terminate:nil];
+        }];
 }
 - (void)userContentController:(WKUserContentController *)controller
       didReceiveScriptMessage:(WKScriptMessage *)message
@@ -67,22 +90,23 @@
     view.navigationDelegate = self;
     self.window.contentView = view;
     [self.window center];
-    [self.window makeKeyAndOrderFront:nil];
+    if (!self.selfTest) [self.window makeKeyAndOrderFront:nil];
     [view loadRequest:[NSURLRequest requestWithURL:self.entry]];
-    [NSApp activate];
+    if (!self.selfTest) [NSApp activate];
 }
 @end
 
-int main(void) {
+int main(int argc, const char *argv[]) {
     @autoreleasepool {
         char entry[256];
         if (!fgets(entry, sizeof(entry), stdin)) return 1;
         entry[strcspn(entry, "\r\n")] = 0;
-        DockWindow *delegate = [DockWindow new];
+        __attribute__((objc_precise_lifetime)) DockWindow *delegate = [DockWindow new];
+        delegate.selfTest = argc == 2 && !strcmp(argv[1], "--self-test");
         delegate.entry = [NSURL URLWithString:[NSString stringWithUTF8String:entry]];
         if (![delegate local:delegate.entry]) return 1;
         NSApplication *app = NSApplication.sharedApplication;
-        [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [app setActivationPolicy:delegate.selfTest ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
         app.delegate = delegate;
         [app run];
     }

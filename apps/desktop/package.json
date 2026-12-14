@@ -1,0 +1,11 @@
+{
+  "name": "forendock-desktop",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "node build.mjs --check",
+    "build": "node build.mjs",
+    "dev": "../../scripts/start_dev.sh"
+  }
+}

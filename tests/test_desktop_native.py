@@ -88,6 +88,16 @@ class DesktopNative(unittest.TestCase):
         self.hub.create("第二案")
         self.request("/rpc", {**req, "project": self.project}, 400)
 
+    def test_locate_line(self):
+        path = self.tmp/"rows.txt"
+        path.write_bytes(b"first\r\n"+b"x"*67000+b"\nlast")
+        req = {"project": self.project, "uri": self.ws.register(path, kind="text")["uri"], "line": 3}
+        pos = self.request("/locate", req)
+        self.assertEqual(pos, {"offset": 67008, "encoding": "utf-8"})
+        self.assertEqual(self.request("/window", {**req, **pos}), b"last")
+        self.request("/locate", {**req, "line": 4}, 400)
+        self.request("/locate", {**req, "project": ""}, 400)
+
     def test_direct_window_image_and_table(self):
         image = OUTPUT/"sample/label.jpg"
         uri = self.ws.register(image, kind="jpeg")["uri"]

@@ -42,7 +42,7 @@ for group, (_, categories) in GROUPS.items():
 
 # Project administration, host execution and human judgements remain explicit desktop/CLI actions.
 MCP_EXCLUDE = {"project.delete", "project.archive", "project.export", "settings.reset", "settings.update",
-               "tools.set_path", "tools.probe", "tools.all", "tools.launch", "tools.run", "agent.setup",
+               "tools.set_path", "tools.probe", "tools.all", "tools.launch", "tools.run", "agent.command", "agent.setup",
                "human.respond", "human.cancel"}
 SIMPLE = {"gate", "micro", "focus", "ask-human"}
 

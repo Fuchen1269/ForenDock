@@ -1,0 +1,192 @@
+import type {Entity,Dict} from "./api.js"
+import type {Desk, Values} from "./desk.js"
+import {trackButtons} from "./desk.js"
+import {h,icon,ib,button,badge,empty,option,pretty,rows,trackName,modal,submit} from "./ui.js"
+import type {Track} from "./protocol.js"
+
+const labels:Record<string,string>={
+  signature:"文件签名",repair:"文件头修复",warning:"解析提示",review:"复核提示",disk:"磁盘布局",archive:"归档结构",embedded_signature:"嵌套签名",
+  os:"系统版本",boot_log:"开机事件",connection:"运维连接",model:"本地模型",model_manifest:"模型清单",local_chat:"本机对话库",ollama:"Ollama 模型",
+  registry:"注册表",shortcut:"Windows 快捷方式",pdf:"PDF 元数据",office:"文档属性与批注",trailing_data:"尾部附加数据",
+  abx:"Android ABX",android_boot:"启动时间",android_build:"系统属性",android_package:"应用包",ios_file:"iOS 路径还原",ios_backup:"iOS 备份",
+  harmony_module:"鸿蒙模块",harmony_preferences:"鸿蒙首选项",arkdata:"鸿蒙 ArkData",sqlite_pages:"SQLite 页结构",residual:"删除残留候选",
+  llm_service:"模型服务",compose_service:"服务编排",prompt:"提示词配置",document:"向量库文档",vector_store:"向量存储",vector_index:"向量索引",
+  rdbms:"数据库实例",database:"SQLite 表",sql_dump:"SQL 结构",ledger:"资金流水",startup:"启动项",web:"站点配置",proxy:"反向代理",panel:"宝塔面板",
+  panel_site:"建站记录",docker:"Docker 容器",cron:"定时计划",timezone:"系统时区",history:"操作统计",
+  pe:"PE 文件画像",imports:"导入表",section:"节表熵值",elf:"ELF 文件画像",apk:"APK 包结构",dex:"DEX 常量与校验",network_literals:"网络常量",
+  capture:"流量概览",dns:"DNS 查询",tcp:"TCP 会话",tls_sni:"TLS 主机名",http_file:"重组 HTTP 文件",traffic_review:"流量复核信号",
+  can_summary:"CAN 信号汇总",can_review:"异常报文候选",dbc:"DBC 矩阵",edr:"碰撞状态",tbox:"T-BOX 车辆识别",
+  c2pa:"C2PA 来源声明",media_times:"多源时间比对",generation:"生成指纹",block_grid:"局部异常网格",extension_mismatch:"扩展名伪装",
+  exif:"EXIF 定位",xmp:"XMP 声明",iptc:"IPTC 作者",audio:"音频结构",
+}
+const kinds:Record<Track,string[]>={
+  computer:["model","model_manifest","ollama","local_chat","os","boot_log","connection","shortcut","registry","office","pdf","disk","embedded_signature","review"],
+  mobile:["abx","ios_file","ios_backup","harmony_module","arkdata","residual","sqlite_pages","android_build","android_package","android_boot"],
+  server:["llm_service","compose_service","prompt","document","vector_store","vector_index","rdbms","ledger","panel_site","web","proxy","docker","startup","database","cron","history"],
+  binary_program:["pe","section","imports","elf","apk","dex","network_literals"],
+  network_pcap:["capture","traffic_review","http_file","dns","tls_sni","tcp"],
+  iov_can:["edr","can_summary","can_review","tbox","dbc"],
+  ai_forensics:["c2pa","extension_mismatch","block_grid","generation","media_times","exif","xmp","iptc","audio","repair","trailing_data"],
+}
+const fields:Record<string,string>={
+  method:"算法",format:"格式",utc:"UTC",duration:"持续秒数",packets:"包数",protocols:"协议",flags:"标志位",
+  address:"地址",host:"主机",port:"端口",name:"名称",type:"类型",source:"源地址",destination:"目的地址",http:"HTTP",signals:"信号",
+  model:"设备型号",gps:"纬度 / 经度",local_time:"设备本地时间",actual:"实际格式",extension:"扩展名",architecture:"架构",
+  entropy:"熵值",table_count:"数据表数",tables:"数据表",text:"原文",engine:"引擎",family:"系统",offset:"字节偏移",
+  metadata:"元数据",parameters:"参数",properties:"属性",tensors:"张量数",version:"版本",conclusive:"可单独定性",
+  signature:"签名校验",samples:"采样点",later_than_file:"晚于文件时间",size:"字节数",reason:"依据",elements:"元素数",
+  vin:"VIN",valid:"校验通过",field:"字段",markers:"标记",region:"页内区域",confidence:"置信类型",values:"候选值",
+  start_utc:"开始时间",end_utc:"结束时间",claims:"来源声明",resources:"资源",bits:"位数",linker_utc:"链接时间",
+  relative_seconds:"相对秒数",network:"隔离网段",vmx:"VMware 方案",overlay:"差分盘",id:"标识",
+  directory:"所属目录",configuration:"配置",created:"创建时间",database:"数据库",segments:"分段",provider:"提供方",
+  sha256:"SHA-256",path:"逻辑路径",page:"页码",files:"文件数",candidates:"候选数",partial:"部分结果",
+  packing_candidate:"疑似压缩或打包",api_groups:"API 分组",executable:"程序",review:"复核",count:"数量",income:"收入",
+}
+function display(value:unknown):string {
+  if(value===null)return "—"
+  if(typeof value==="boolean")return value?"是":"否"
+  if(Array.isArray(value))return value.map(display).join(" · ")||"—"
+  if(typeof value==="object")return Object.entries(value).map(([k,v])=>k+" "+display(v)).join("  /  ")||"—"
+  return String(value)
+}
+export function keyValues(obj:Dict,limit=8) {
+  return h`<dl class="facts">${Object.entries(obj).filter(([,v])=>!(typeof v==="string"&&v.startsWith("vfs://"))).slice(0,limit).map(([k,v])=>h`<dt title="${k}">${fields[k]||k}</dt><dd>${display(v)}</dd>`)}</dl>`
+}
+function grid(data:Dict) {
+  const scores=Array.isArray(data.scores)?data.scores.map(Number):[]
+  const max=Math.max(1,...scores)
+  const review=Array.isArray(data.review_cells)?data.review_cells:[]
+  return h`<div class="grid-chart">
+    <div class="heatmap" style="grid-template-columns:repeat(${Number(data.cols)||8},1fr)">
+    ${scores.map((s,i)=>h`<span class="${review.includes(i)?"flagged":""}" title="区域 ${i} · ${s}" style="--score:${(Math.max(0,s)/max).toFixed(3)}"></span>`)}</div>
+    <div><strong>${review.length} 个区域建议复核</strong><p>${data.method==="jpeg_ac_magnitude"?"JPEG 交流系数幅度":"相邻像素通道差分"} · ${data.cols} × ${data.rows}</p>
+    <small>颜色表示相对强度，橙色标出离群块。仅作预筛。</small></div></div>`
+}
+function details(fact:Entity) {
+  const d=fact.data
+  if(fact.type==="block_grid") return grid(d)
+  if(fact.type==="c2pa") return h`<div class="claim">${Array.isArray(d.actions)&&d.actions.map(a=>h`${badge(a,"green")}${icon("chevron",12)}`)}${badge("签名未验证","amber")}</div>${keyValues({claims:d.claims,sha256:d.sha256})}`
+  if(fact.type==="section") return h`<div class="entropy"><b>${d.name}</b><div class="progress"><i style="width:${Number(d.entropy)*12.5}%"></i></div>${d.entropy} / 8</div>${keyValues({offset:d.offset,size:d.size})}`
+  if(fact.type==="document"||fact.type==="prompt") return h`<blockquote>${d.text}</blockquote><small>${d.engine} ${d.id}</small>`
+  if(fact.type==="capture")return keyValues({format:d.format,packets:d.packets,duration:d.duration,protocols:d.protocols,start_utc:d.start_utc,end_utc:d.end_utc})
+  if(fact.type==="pe")return keyValues({architecture:d.architecture,bits:d.bits,packing_candidate:d.packing_candidate,api_groups:d.api_groups,resources:d.resources,linker_utc:d.linker_utc})
+  return keyValues(d)
+}
+export class Analysis {
+  app:Desk
+  track:Track="computer"
+  kind=""
+  term=""
+  uri=""
+  entries:Entity[]=[]
+  next:number|null=null
+  matrixUri=""
+  signal=""
+  private rev=0
+  constructor(app:Desk) {this.app=app}
+  select(track:Track,kind="",uri="") {
+    Object.assign(this,{track,kind,uri,term:"",next:null,entries:[],signal:"",matrixUri:""})
+  }
+  async load(append=false) {
+    const rev=++this.rev
+    const page=await this.app.api.page("analysis.search",{track:this.track,kind:this.kind||undefined,
+      filter:this.term,uri:this.uri||undefined,cursor:append?(this.next??0):0},append?64:Math.max(80,this.entries.length))
+    if(rev!==this.rev) return
+    this.entries=append?[...this.entries,...page.items]:page.items
+    this.next=page.next
+  }
+  private priority(e:Entity) {
+    const rank=kinds[this.track].indexOf(e.type)
+    return rank<0?e.type==="signature"?200:100:rank
+  }
+  get edr(){return this.entries.filter(e=>e.type==="edr")}
+  get series() {
+    const uri=this.matrixUri||this.edr[0]?.uri
+    return this.edr.filter(e=>e.uri===uri).sort((a,b)=>Number(a.data.relative_seconds)-Number(b.data.relative_seconds))
+  }
+  chart(){
+    const points=this.series
+    if(!points.length)return h``
+    const logs=Array.from(new Map(this.edr.map(e=>[e.uri,e.name])))
+    const names=Array.from(new Set(points.flatMap(p=>Object.keys(p.data.signals as Dict))))
+    const key=this.signal||names.find(n=>/speed/i.test(n))||names[0]
+    const values=points.map(e=>({x:Number(e.data.relative_seconds),y:Number((e.data.signals as Dict)[key])})).filter(p=>Number.isFinite(p.y)&&Number.isFinite(p.x))
+    const ymin=Math.min(...values.map(p=>p.y),0),ymax=Math.max(...values.map(p=>p.y),1)
+    const xmin=Math.min(...values.map(p=>p.x),-1),xmax=Math.max(...values.map(p=>p.x),1)
+    const x=(n:number)=>42+420*(n-xmin)/(xmax-xmin)
+    const y=(n:number)=>133-112*(n-ymin)/(ymax-ymin)
+    return h`<article class="finding chart">
+      <header><h3>碰撞前后状态</h3><div class="row">
+        <select class="fit" data-change="edr-log" aria-label="车辆日志">${logs.map(([uri,name])=>option(uri,name,this.matrixUri))}</select>
+        <select class="fit" data-change="edr-signal" aria-label="物理信号">${names.map(n=>option(n,n,key))}</select>
+      </div></header>
+      <svg viewBox="0 0 490 166" class="edr" role="img" aria-label="${key} 物理量随相对时间变化">
+        ${[0,.5,1].map(r=>h`<path d="M42 ${21+112*r}h420" stroke="#dbe5e6" stroke-dasharray="3 4"/><text x="2" y="${25+112*r}">${(ymax-(ymax-ymin)*r).toFixed(1)}</text>`)}
+        <path d="M${x(0)} 13V137" stroke="#ca7325" stroke-dasharray="4 4"/><text x="${x(0)-24}" y="10">碰撞 0 s</text>
+        <polyline points="${values.map(p=>x(p.x)+","+y(p.y)).join(" ")}" stroke="#0a8d79" stroke-width="2.5" fill="none"/>
+        ${values.map(p=>h`<circle cx="${x(p.x)}" cy="${y(p.y)}" r="3.4" fill="#0a8d79" stroke="white"><title>${p.x} s · ${p.y}</title></circle>`)}
+        <text x="38" y="155">${xmin} s</text><text x="${x(0)-4}" y="155">0</text><text x="447" y="155">+${xmax} s</text>
+      </svg>
+      ${rows(["相对秒","帧 ID",...names],points.map(e=>[e.data.relative_seconds,e.data.id,...names.map(k=>(e.data.signals as Dict)[k]??"—")]),"edr")}
+      <small>相对时间以显式碰撞标记为零点。右键数据行可引用该帧。</small>
+    </article>`
+  }
+  render() {
+    const sorted=this.entries.filter(e=>e.type!=="edr").sort((a,b)=>this.priority(a)-this.priority(b))
+    const types=Array.from(new Set([...kinds[this.track],...this.entries.map(e=>e.type),"signature","warning"]))
+    return h`<div class="bench-section">
+      <div class="bench-filters">
+        ${trackButtons(this.app.stats,this.track,"analysis-track")}
+        <form class="row" data-form="analysis-find" data-keep="analysis-${this.track}">
+          <select class="fit" data-change="analysis-kind" aria-label="解析类型">
+            ${option("","全部类型",this.kind)}${types.map(t=>option(t,labels[t]||t,this.kind))}
+          </select>
+          <div class="searchbox grow">${icon("search")}<input id="entity-find" name="term" type="search" value="${this.term}" placeholder="在${trackName[this.track]}赛道中检索"></div>
+          ${submit("检索","","small")}${ib("clear-facts","清除筛选","refresh")}
+        </form>
+        ${this.uri&&button("clear-facts",this.app.name(this.uri),"close","","small subtle")}
+      </div>
+      <div class="bench-scroll" data-scroll="results-${this.track}-${this.kind}-${this.term}">
+        ${this.chart()}${sorted.map(e=>this.card(e))}
+        ${this.entries.length===0&&empty(this.app.busy.length?"正在生成赛道索引":"此范围暂无解析结果",this.app.totalFiles?"选择其他类型或清除筛选":button("import","导入检材","upload"),"search")}
+        ${this.next!==null&&button("analysis-more","加载更多","down","","full")}
+      </div>
+    </div>`
+  }
+  card(e:Entity) {
+    const derived=e.data.derived??e.data.mapped_uri
+    const warn=["warning","traffic_review","extension_mismatch","review","can_review"].includes(e.type)
+    return h`<article class="finding ${warn?"hint":""}" data-row="entity" data-index="${this.entries.indexOf(e)}">
+      <header><div class="grow"><h3>${warn&&icon("warn",15)}${labels[e.type]||e.type}</h3>
+        <button class="source" data-act="fact-source" data-id="${e.id}" title="${e.uri}">${e.name} · ${e.line?"行 "+e.line:"0x"+e.offset.toString(16)}</button></div>
+        ${ib("fact-pin","钉入黑板","pin",e.id)}${ib("fact-bind","绑定到赛题","evidence",e.id)}${ib("fact-view","查看完整摘要","more",e.id)}</header>
+      ${details(e)}
+      ${typeof derived==="string"&&h`<div class="row">${button("open-file",e.data.mapped_uri?"打开映射原件":"查看派生件","open",derived,"small subtle")}</div>`}
+      ${e.data.partial===true&&h`<small>部分摘要，完整解析记录见案件清单。</small>`}
+    </article>`
+  }
+  async act(action:string,id:string,v:Values) {
+    switch(action){
+      case "analysis-track":this.select(id as Track);break
+      case "analysis-kind":this.kind=id;this.matrixUri="";break
+      case "analysis-find":this.term=v.term;break
+      case "clear-facts":this.select(this.track);break
+      case "edr-log":this.matrixUri=id;this.signal="";this.app.paint();return
+      case "edr-signal":this.signal=id;this.app.paint();return
+      default:{
+        const e=this.entries.find(f=>f.id===id)
+        if(e){
+          const ref=this.app.ref(e)
+          if(action==="fact-source")await this.app.jump(ref)
+          if(action==="fact-view")modal(labels[e.type]||e.type,h`<pre class="readout">${pretty(e)}</pre><footer>${button("fact-agent","@ 发给 Agent","send",id)}${button("fact-bind","绑定到赛题","evidence",id,"primary")}</footer>`,true)
+          if(action==="fact-bind"){document.querySelector<HTMLDialogElement>("dialog[open]")?.close();await this.app.bind(ref)}
+          if(action==="fact-pin"){this.app.reference=ref;await this.app.action("pin-ref","",{},document.body)}
+          if(action==="fact-agent")await this.app.work.compose(ref)
+          return
+        }
+      }
+    }
+    await this.load(action==="analysis-more")
+    this.app.paint()
+  }
+}

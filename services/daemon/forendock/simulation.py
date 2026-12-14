@@ -2,7 +2,7 @@
 import ipaddress
 import re
 
-from .protocol import Fault, encode, result
+from .protocol import Fault, decode, encode, result
 from .workspace import atomic_write, now, private_dir
 
 FORMATS = {"raw": "raw", "qcow2": "qcow2", "vmdk": "vmdk", "vhd": "vpc", "vhdx": "vhdx"}
@@ -72,6 +72,19 @@ class Simulation:
             self.ws.emit("VM_UPDATED", {"node": node})
         return result("差分仿真预演已生成", doc, plan_path,
                       ["未启动虚拟机，VMware 配置仅引用独立派生盘，需先完成转换"])
+
+    def detail(self, node):
+        if not LABEL.fullmatch(node):
+            raise Fault("节点名无效")
+        vm = self.ws.require("vm", node)
+        self.ws.resolve(vm["uri"])
+        path = self.ws.overlays / node / "plan.json"
+        if path.resolve() != path or not path.is_file() or path.stat().st_size > 12288:
+            raise Fault("仿真计划不可用")
+        doc = decode(path.read_bytes())
+        if doc.get("sha256") != vm["sha256"] or not doc.get("dry_run"):
+            raise Fault("仿真计划已变化")
+        return result("预演计划", doc, path)
 
     def list(self, cursor=0):
         return result("隔离仿真拓扑", self.ws.listing("vm", cursor))

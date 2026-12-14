@@ -16,6 +16,7 @@ def render() -> str:
             f'export const maxDataBytes = {SPEC["max_data_bytes"]}',
             f'export const eventKinds = {json.dumps(SPEC["events"])} as const',
             f'export const tracks = {json.dumps(SPEC["tracks"])} as const',
+            f'export const methods = {json.dumps(list(SPEC["methods"]))} as const',
             "export type Track = typeof tracks[number]",
             "export type EventKind = typeof eventKinds[number]",
             "export interface Params {"]
@@ -46,6 +47,7 @@ export interface VfsNode {
   sha256: string
   relative?: string
   source?: string | null
+  badges?: string[]
 }
 export interface HumanCard {
   id: string
