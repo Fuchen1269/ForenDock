@@ -429,7 +429,14 @@ dialog section>footer,.readout+.pathbox{margin-top:18px}
 .skill-list b,.skill-list .ico{color:var(--accent)}
 .skill-list p,.skill-list b{font-size:13px}
 .skill-list p{color:var(--mid);flex:1}
-.skill-body{max-height:67vh}
+.skill-body{user-select:text;line-height:1.85;color:var(--mid)}
+.skill-body>small{font-family:var(--mono)}
+.skill-body p{margin:12px 0}
+.skill-body p code{background:var(--pale);border-radius:4px;padding:1px 5px;color:var(--accent);overflow-wrap:anywhere}
+.skill-body footer{margin-top:22px}
+.instruction{display:flex;align-items:center;gap:7px;background:#f2f6f9;padding:6px 10px 6px 14px;border-radius:7px;margin:4px 0}
+.instruction code{flex:1;overflow-wrap:anywhere;color:#234154}
+.instruction .ib{color:var(--accent)}
 .question-list{overflow:hidden}
 .question-list .padded{border-bottom:1px solid var(--line)}
 .question-items,.chain-list,.paper{max-height:calc(100dvh - 331px);min-height:200px;overflow:auto}
@@ -529,3 +536,9 @@ dialog section>footer,.readout+.pathbox{margin-top:18px}
   .banner{min-height:180px;padding-block:17px}
   .banner .row{margin-top:15px}
 }
+.native-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px;padding:18px}
+.native-tools button{padding:16px;text-align:left;border:1px solid var(--line);border-radius:9px;display:flex;flex-direction:column;gap:9px}
+.native-tools button:hover{background:#f3fbf9;border-color:#a7dad0}
+.native-tools button .row{width:100%;color:var(--accent)}
+.native-tools p{font-size:13px;color:var(--mid);flex:1}
+.settings .section-head>.row{flex-wrap:wrap}

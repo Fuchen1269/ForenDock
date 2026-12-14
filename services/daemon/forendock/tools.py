@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -70,6 +71,26 @@ NATIVE = {"disk_fs": "文件签名、MBR / GPT、归档、服务器配置",
 
 
 class Runner:
+    def open_viewer(self, args, *, timeout):
+        # The timeout covers launch acknowledgement, never the user's interactive session.
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, shell=False, start_new_session=True,
+                                cwd=Path(args[0]).parent)
+        try:
+            return proc.wait(timeout=timeout if args[0] == "/usr/bin/open" else min(0.45, timeout)), ""
+        except subprocess.TimeoutExpired:
+            def reap():
+                while proc.poll() is None:
+                    try:
+                        proc.wait(timeout=3600)
+                    except subprocess.TimeoutExpired:
+                        continue
+
+            threading.Thread(target=reap, name="viewer-exit", daemon=True).start()
+            if args[0] == "/usr/bin/open":
+                raise
+            return 0, ""
+
     def __call__(self, args: list[str], *, timeout: float) -> tuple[int, str]:
         # A version banner may include a very long help page. Bound memory and time.
         with tempfile.TemporaryFile() as out:
@@ -95,9 +116,9 @@ class Adapter:
             code, output = self.runner([self.path, self.tool.version], timeout=3)
             line = next((s.strip() for s in output.splitlines() if s.strip()), "")
             clean = "".join(c for c in line if c.isprintable())[:140]
-            version = re.search(r"\b\d+(?:\.\d+){1,4}[\w.-]*", clean)
+            version = re.search(r"(?<![\w.])[vV]?(\d+(?:\.\d+){1,4}[\w.-]*)", clean)
             entry.update(status="ready" if code == 0 and clean else "unverified",
-                         version=version[0] if version else clean or None)
+                         version=version[1] if version else clean or None)
         except subprocess.TimeoutExpired:
             entry["status"] = "timeout"
         except OSError:

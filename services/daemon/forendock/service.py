@@ -1,5 +1,6 @@
 """Transport-neutral RPC method router."""
 from .agents import AgentBridge
+from .builtins import catalog
 from .board import Blackboard
 from .questions import Questions
 from .collaboration import Collaboration
@@ -56,6 +57,7 @@ class Service:
             "vm.plan": self.vm.plan,
             "vm.list": self.vm.list,
             "vm.control": self.vm.control,
+            "tools.native": catalog,
             "tools.all": self.tools.probe_all,
             "tools.run": self.tools.run,
             "tools.launch": self.tools.launch,

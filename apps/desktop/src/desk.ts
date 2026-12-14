@@ -333,6 +333,7 @@ export class Desk {
       case "nav": await this.go(id as Route);return
       case "open-tools": case "open-skills":
         this.settings.tab=action==="open-tools"?"tools":"skills";await this.go("settings");return
+      case "open-review": this.work.left="review";await this.go("bench");return
       case "open-micro": this.work.tab="micro";await this.go("bench");return
       case "close-modal": closeModal();return
       case "copy": await copy(id);return

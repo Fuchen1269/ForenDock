@@ -42,10 +42,13 @@ else {
         }
       }
     }
+    const inputs=["tsconfig.json","build.mjs",...assets.map(f=>"static/"+f),...js.map(f=>"src/"+f.slice(0,-2)+"ts")]
+    const sources=Object.fromEntries(inputs.map(f=>[f,createHash("sha256").update(readFileSync(f)).digest("hex")]))
+    writeFileSync(join(stage,"inputs.json"),JSON.stringify(sources,null,2)+"\n")
     writeFileSync(join(stage,"manifest.json"),JSON.stringify(sums,null,2)+"\n")
     mkdirSync("dist",{recursive:true})
     // Publish from a fresh build. Renaming replaces old directory entries without following them.
-    for (const f of [...files,"manifest.json"]) renameSync(join(stage,f),join("dist",f))
+    for (const f of [...files,"inputs.json","manifest.json"]) renameSync(join(stage,f),join("dist",f))
     console.log("ForenDock · "+files.length+" verified local assets")
   } finally {
     rmSync(stage,{recursive:true,force:true})

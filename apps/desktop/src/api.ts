@@ -24,12 +24,15 @@ export interface Answer {
   uri:string, sha256:string, source:string, source_sha256:string, location:Dict, accepted:boolean
 }
 export interface Gate { accepted:boolean, issues:string[], expected:string|null, kind:string }
+export interface Builtin {
+  id:string, category:string, name:string, description:string, view:string, track:Track|"", kind:string
+}
 export interface Tool {
   id:string, status:string, names?:string[], tier:number, mode:string, path:string|null, version:string|null,
-  category:string, fallback:string
+  category:string, fallback:string, binding:string,origin:string,policy?:string,kinds?:string[]
 }
 export interface Task { id:string, state:string, text:string, uri?:string, host:string, ts:string }
-export interface Skill { id:string, description:string }
+export interface Skill { id:string, title:string, description:string }
 export interface TextPage { text:string, next:number|null }
 export interface VM {
   node:string, uri:string, network:string, format:string, vmx:string, plan:string, overlay:string, mode:string,
@@ -79,6 +82,7 @@ interface Replies {
   "agent.setup": AgentConfig
   "agent.list": Page<Task>
   "agent.task": Task
+  "tools.native": Page<Builtin> & {total:number}
   "tools.list": Page<Tool> & {total:number,native:Record<string,string>}
   "tools.probe": Tool
   "tools.set_path": Tool

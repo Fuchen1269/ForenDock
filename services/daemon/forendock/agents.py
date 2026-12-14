@@ -29,7 +29,9 @@ def local_skills():
             continue
         text = path.read_text(encoding="utf-8")
         found = re.search(r"(?m)^description:\s*(.+)$", text)
-        yield {"id": id, "description": found[1][:150] if found else id}, path, text
+        title = re.search(r"(?m)^#\s+(.+)$", text)
+        yield {"id": id, "title": title[1][:80] if title else id,
+               "description": found[1][:150] if found else id}, path, text
 
 
 def config(host, cli):

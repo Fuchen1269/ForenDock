@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 import plistlib
+import re
+import tempfile
 import shutil
 import subprocess
 import sys
@@ -57,10 +59,22 @@ EXTENSIONS = {"wireshark-gui": {"pcap", "pcapng"}, "android-emulator": {"apk"},
               "jadx-gui": {"apk", "dex"}}
 
 
+def suffix(source: Path):
+    return source.suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,15}", source.suffix) else ".bin"
+
+
+PREPARE_ONLY = {"android-emulator", "ida-x64dbg-cff", "office-gui"}
+
+
 class ToolHub(ToolRegistry):
-    def _configured(self, id):
-        return (self.ws.get("paths", id) or
-                (self.settings.shared.paths.get(id) if self.settings else None))
+    def binding(self, id, scope="case"):
+        if scope not in ("case", "global") or id not in CATEGORIES:
+            raise Fault("未知工具或路径范围")
+        if scope == "case" and (path := self.ws.get("paths", id)):
+            return path, "case"
+        if self.settings and (path := self.settings.shared.paths.get(id)):
+            return path, "global"
+        return "", "auto"
 
     def _trusted(self, path):
         real = Path(path).resolve()
@@ -72,15 +86,15 @@ class ToolHub(ToolRegistry):
     def valid_gui(self, id, path):
         p = Path(path)
         names = {n.casefold() for n in GUI[id][1]}
-        if not self._trusted(p) or p.name.lower().removesuffix(".app").removesuffix(".exe") not in names:
-            if not self._trusted(p) or not (id == "ida-x64dbg-cff" and p.name.startswith("IDA Pro ")):
-                return False
+        name = p.name.casefold().removesuffix(".app").removesuffix(".exe")
+        if not self._trusted(p) or (name not in names and not (id == "ida-x64dbg-cff" and name.startswith("ida pro "))):
+            return False
         if sys.platform == "darwin" and p.suffix == ".app":
             return p.is_dir() and (p/"Contents/Info.plist").is_file()
         return p.is_file() and os.access(p, os.X_OK)
 
-    def gui_path(self, id):
-        if custom := self._configured(id):
+    def gui_path(self, id, scope="case"):
+        if custom := self.binding(id, scope)[0]:
             return custom if self.valid_gui(id, custom) else None
         for name in GUI[id][1]:
             path = Path("/Applications") / (name + ".app")
@@ -90,34 +104,46 @@ class ToolHub(ToolRegistry):
                 return value
         return None
 
-    def adapter(self, id):
+    def adapter(self, id, scope="case"):
         if id not in CLI:
             raise Fault("未知 CLI 工具")
         tool = CLI[id]
-        path = self._configured(id)
+        path = self.binding(id, scope)[0]
         if path and not self.valid_path(tool, path):
             path = None
         elif not path:
             path = next((p for name in tool.names if (p := self.which(name)) and self._trusted(p)), None)
         return Adapter(tool, path, self.runner)
 
-    def describe(self, id):
-        if id not in CATEGORIES:
-            raise Fault("工具不在清单中")
+    def describe(self, id, scope="case"):
+        bound, origin = self.binding(id, scope)
+        extra = {"binding": bound if origin == scope else "", "origin": origin, "category": CATEGORIES[id]}
         if id not in GUI:
-            info = super().describe(id)
-            return dict(info, category=CATEGORIES[id])
-        path = self.gui_path(id)
+            adapter = self.adapter(id, scope)
+            cached = self.ws.get("probes", scope+"."+id)
+            if cached and cached["path"] == adapter.path:
+                info = cached
+            else:
+                info = Adapter(adapter.tool, None, None).probe()
+                if adapter.path:
+                    info.update(status="detected", path=adapter.path)
+            return {**info, **extra, "names": list(adapter.tool.names)}
+        path = self.gui_path(id, scope)
         version = None
         if path and Path(path).suffix == ".app":
             try:
                 plist = Path(path)/"Contents/Info.plist"
                 if plist.stat().st_size <= 1024**2:
-                    version = str(plistlib.loads(plist.read_bytes()).get("CFBundleShortVersionString", ""))[:64]
+                    obj = plistlib.loads(plist.read_bytes())
+                    if isinstance(obj, dict):
+                        version = str(obj.get("CFBundleShortVersionString", ""))[:64]
             except (OSError, ValueError, plistlib.InvalidFileException):
                 pass
-        return {"id": id, "category": CATEGORIES[id], "tier": 1, "mode": "gui",
+        policy = {"vmware-workstation": "vm", "veracrypt-passware": "review"}.get(
+            id, "prepare" if id in PREPARE_ONLY else "viewer")
+        return {**extra, "id": id, "tier": 1, "mode": "gui", "policy": policy,
                 "path": path, "version": version, "status": "detected" if path else "missing",
+                "kinds": sorted(EXTENSIONS.get(id, ())),
                 "fallback": NATIVE[CATEGORIES[id]], "names": list(GUI[id][1])}
 
     def set_path(self, id, path, scope="case"):
@@ -131,40 +157,78 @@ class ToolHub(ToolRegistry):
         with self.ws.transaction():
             if scope == "case":
                 self.ws.put("paths", id, path)
-            self.ws.put("probes", id, None)
+            self.ws.put("probes", scope+"."+id, None)
             self.ws.emit("TOOLS_CHANGED", {"id": id, "scope": scope})
-        return result("已绑定工具路径", self.describe(id))
+        return result("已更新工具路径", self.describe(id, scope))
 
-    def list(self, cursor=0, category=None):
+    def list(self, cursor=0, category=None, scope="case"):
+        if scope not in ("global", "case") or (category is not None and category not in DOMAINS):
+            raise Fault("未知工具分类或路径范围")
         ids = [id for id, domain in CATEGORIES.items() if category is None or domain == category]
-        data = page((self.describe(id) for id in ids[cursor:]), cursor, budget=3100)
+        data = page((self.describe(id, scope) for id in ids[cursor:]), cursor, budget=3100)
         return result("三模态工具清单", dict(data, native=NATIVE, total=len(ids)))
 
-    def probe(self, id):
+    def probe(self, id, scope="case"):
         if id in GUI:
-            info = self.describe(id)
+            info = self.describe(id, scope)
             return result("GUI 路径探测完成", info, hints=[info["fallback"]] if not info["path"] else [])
-        reply = super().probe(id)
-        reply["data"]["category"] = CATEGORIES[id]
-        return reply
+        info = self.adapter(id, scope).probe()
+        info["category"] = CATEGORIES[id]
+        with self.ws.transaction():
+            self.ws.put("probes", scope+"."+id, info)
+            self.ws.emit("TOOLS_CHANGED", {"id": id, "status": info["status"], "scope": scope})
+        return result("探测完成", info, hints=[] if info["status"] == "ready" else [info["fallback"]])
 
-    def probe_all(self):
+    def probe_all(self, scope="case"):
         with ThreadPoolExecutor(max_workers=6) as pool:
-            rows = list(pool.map(self.probe, CATEGORIES))
-        statuses = {r["data"]["id"]: r["data"]["status"] for r in rows}
+            rows = pool.map(lambda name: self.probe(name, scope), CATEGORIES)
+            statuses = {r["data"]["id"]: r["data"]["status"] for r in rows}
         return result("本机工具探测完成", {"statuses": statuses})
 
+    def _working_copy(self, node, dest):
+        uri = node["uri"]
+        source = self.ws.resolve(uri)
+        folder = private_dir(dest.parent)
+        if node["size"] > shutil.disk_usage(folder).free - 128*1024**2:
+            raise Fault("可用空间不足以制作独立工作副本")
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as tmp:
+            path = Path(tmp.name)
+            try:
+                with reader(source) as inp:
+                    shutil.copyfileobj(inp, tmp, 1024**2)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                tmp.close()
+                if digest(path) != node["sha256"]:
+                    raise Fault("工作副本校验失败")
+                self.ws.resolve(uri)
+                if dest.exists() or dest.is_symlink():
+                    raise Fault("工具副本已存在")
+                os.replace(path, dest)
+            finally:
+                path.unlink(missing_ok=True)
+
     def run(self, id, uri):
-        path = self.ws.resolve(uri)
-        reply = self.adapter(id).metadata(path)
+        path, node = self.ws.resolve(uri), self.ws.node(uri)
+        adapter = self.adapter(id)
+        if not adapter.path or not adapter.tool.metadata:
+            return adapter.metadata(path)
+        # No external tool receives the original path, even for read-only metadata templates.
+        with tempfile.TemporaryDirectory(dir=private_dir(self.ws.derived), prefix="cli-") as temp:
+            copy = Path(temp) / ("sample" + suffix(path))
+            self._working_copy(node, copy)
+            reply = adapter.metadata(copy)
+            if not copy.is_file() or copy.is_symlink() or digest(copy) != node["sha256"]:
+                raise Fault("外部工具更改了输入副本，输出未采纳")
         self.ws.resolve(uri)
         if reply["data"]["available"]:
             entry = self.ws.derive(uri, f"{id}-{key()}.json",
-                                   lambda out: out.write(encode(reply["data"])), "json")
+                                   lambda out: out.write(encode(reply["data"])), "json",
+                                   metadata={"operation": "cli-metadata", "tool": id})
             return result(reply["summary"], {"available": True, "uri": entry["uri"]}, entry["path"])
         return reply
 
-    def launch(self, id, uri, execute=False):
+    def launch(self, id, uri, execute=False, prepare=False):
         if id not in GUI:
             raise Fault("请选择图形工具")
         node, src = self.ws.node(uri), self.ws.resolve(uri)
@@ -174,33 +238,35 @@ class ToolHub(ToolRegistry):
             return result("请在仿真中心生成受保护的 VMX 计划", {"executed": False})
         if id == "veracrypt-passware":
             return result("仅登记工具状态与人工复核项", {"executed": False})
+        if prepare and execute:
+            raise Fault("请分别选择投递准备或打开副本")
         executable = self.gui_path(id)
+        if execute and id in PREPARE_ONLY:
+            execute, prepare = False, True
         if execute and not executable:
             return result("工具未配置，保留内置分析", {"executed": False}, hints=[NATIVE[GUI[id][0]]])
         folder = self.ws.derived / ("gui-" + key())
-        copy = folder / ("sample" + (src.suffix if len(src.suffix) <= 16 else ".bin"))
+        copy = folder / ("sample" + suffix(src))
         program = executable or GUI[id][1][0]
         args = (["/usr/bin/open", "-a", program, str(copy)] if program.endswith(".app")
                 else [program, str(copy)])
         data = {"argv": args, "detected": bool(executable), "executed": False,
                 "imports": str(self.ws.imports), "source_sha256": node["sha256"]}
-        if not execute:
+        if not (execute or prepare):
             return result("仅预览，尚未创建工作副本", data)
-        if id in {"android-emulator", "ida-x64dbg-cff", "office-gui"}:
-            return result("已生成隔离环境投递指令，不在本机自动运行活跃内容", data,
-                          hints=["请在隔离分析环境中核查"])
-        if node["size"] > shutil.disk_usage(self.ws.derived).free - 128*1024**2:
-            raise Fault("可用空间不足以制作独立工作副本")
-        private_dir(folder)
-        with reader(src) as inp, copy.open("xb") as out:
-            shutil.copyfileobj(inp, out, 1024**2)
-        if digest(copy) != node["sha256"]:
-            raise Fault("工作副本校验失败")
-        self.ws.resolve(uri)
-        atomic_write(folder/(copy.name+".provenance.json"), encode(
-            {"source": node["uri"], "path": str(src), "sha256": node["sha256"], "tool": id, "ts": now()}))
+        self._working_copy(node, copy)
+        provenance = {"source": node["uri"], "path": str(src), "source_sha256": node["sha256"],
+                      "sha256": node["sha256"], "tool": id, "ts": now(), "operation": "gui-copy"}
+        atomic_write(folder/(copy.name+".provenance.json"), encode(provenance))
+        manifest = folder / "handoff.json"
+        atomic_write(manifest, encode({**data, "sample": str(copy), "source": node["uri"], "tool": id}))
+        if prepare:
+            self.ws.emit("TOOL_LAUNCH", {"id": id, "uri": uri, "executed": False, "prepared": True})
+            return result("已生成隔离投递清单与工作副本", dict(data, prepared=True), manifest,
+                          hints=["未启动外部程序。结果可通过本案回流箱导入。"])
         try:
-            code, _ = self.runner(args, timeout=15)
+            launch = getattr(self.runner, "open_viewer", self.runner)
+            code, _ = launch(args, timeout=15)
             data.update(executed=code == 0, returncode=code)
         except (OSError, subprocess.TimeoutExpired):
             data.update(executed=False, error="外部工具未确认启动")

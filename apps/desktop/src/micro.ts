@@ -2,7 +2,7 @@ import type {Desk,Values} from "./desk.js"
 import type {Dict} from "./api.js"
 import {h,button,ib,submit,options,option,fileOpts,field,pretty} from "./ui.js"
 
-const modes={
+export const modes={
   hash:["sha256","md5","sha1","sha512","crc32","crc64"],
   codec:["base64","base16","base32","base58","base85","hex","url","unicode","rot13"],
   time:["time"],scan:["scan","carve"],vector:["xor","rc4","aes-ecb","aes-cbc","des-ecb","des-cbc"]

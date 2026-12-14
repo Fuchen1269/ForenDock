@@ -109,3 +109,70 @@ class ToolTests(unittest.TestCase):
         with self.assertRaises(Fault):
             vm.plan(self.pcap["uri"], "bad")
         self.assertFalse(self.runner.calls)
+
+    def test_cli_never_hands_off_the_original(self):
+        src = Path(self.pcap["path"])
+
+        def replace_copy(args, timeout):
+            path = Path(args[-1])
+            self.assertTrue(path.is_relative_to(self.ws.derived))
+            self.assertEqual(path.read_bytes(), src.read_bytes())
+            self.assertFalse(path.samefile(src))
+            path.write_bytes(b"tool output")
+            return 0, "ok"
+
+        with patch.object(self.tools, "which", return_value="/opt/fake/capinfos"), \
+                patch.object(self.tools, "runner", replace_copy):
+            with self.assertRaisesRegex(Fault, "副本"):
+                self.tools.run("capinfos", self.pcap["uri"])
+        self.assertEqual(digest(src), self.pcap["sha256"])
+        self.assertFalse(list(self.ws.derived.glob("cli-*")))
+
+    def test_handoff_and_all_native_categories(self):
+        from forendock.tool_hub import NATIVE
+        entries, cursor = [], 0
+        while cursor is not None:
+            page = self.service.call("tools.native", {"cursor": cursor})["data"]
+            entries.extend(page["items"])
+            cursor = page["next"]
+        self.assertEqual(len({r["id"] for r in entries}), 24)
+        self.assertEqual({r["category"] for r in entries}, set(NATIVE))
+        apk = self.ws.register(OUTPUT/"sample/mobile.apk", kind="apk")
+        planned = self.tools.launch("android-emulator", apk["uri"], prepare=True)
+        self.assertFalse(planned["data"]["executed"])
+        self.assertTrue(planned["data"]["prepared"])
+        doc = json.loads(Path(planned["artifact_path"]).read_bytes())
+        self.assertEqual(doc["imports"], str(self.ws.imports))
+        self.assertEqual(doc["source"], apk["uri"])
+        self.assertNotIn(apk["path"], doc["argv"])
+        self.assertEqual(digest(Path(doc["sample"])), apk["sha256"])
+        self.assertEqual(json.loads(Path(doc["sample"]+".provenance.json").read_bytes())["source_sha256"],
+                         apk["sha256"])
+        with self.assertRaises(Fault):
+            self.tools.launch("android-emulator", apk["uri"], True, True)
+        self.assertFalse(self.runner.calls)
+
+    def test_scoped_binding_and_probe_results(self):
+        apps = self.base/"trusted"
+        for scope in ("global", "case"):
+            folder = apps/scope/"tools"
+            folder.mkdir(parents=True)
+            for id, name in [("capinfos", "capinfos"), ("wireshark-gui", "wireshark")]:
+                tool = folder/name
+                tool.write_text("fake path")
+                tool.chmod(0o700)
+                self.tools.set_path(id, str(tool), scope)
+                effective = self.tools.describe(id)
+                self.assertEqual(effective["path"], str(tool))
+                self.assertEqual(effective["origin"], scope)
+                self.assertEqual(effective["binding"], str(tool) if scope == "case" else "")
+                self.assertEqual(self.tools.describe(id, "global")["path"], str(apps/"global/tools"/name))
+        for scope in ("global", "case"):
+            data = self.tools.probe("capinfos", scope)["data"]
+            self.assertEqual(data["version"], "2.4.0")
+            self.assertEqual(self.runner.calls[-1][0][0], str(apps/scope/"tools/capinfos"))
+        self.tools.set_path("capinfos", "", "case")
+        self.assertEqual(self.tools.describe("capinfos")["origin"], "global")
+        self.assertEqual(self.tools.describe("capinfos")["binding"], "")
+        with self.assertRaises(Fault):
+            self.tools.list(scope="another-case")

@@ -16,10 +16,18 @@ def check_bundle(desktop: Path = DESKTOP):
     if not manifest.is_file() or manifest.is_symlink():
         raise ValueError("缺少前端构建清单")
     hashes = json.loads(manifest.read_bytes())
+    inputs = dist/"inputs.json"
+    if not inputs.is_file() or inputs.is_symlink():
+        raise ValueError("缺少构建输入清单")
+    sources = [desktop/"tsconfig.json", desktop/"build.mjs", *(desktop/"src").glob("*.ts"),
+               *(file for file in (desktop/"static").iterdir() if not file.name.startswith("."))]
+    actual = {f.relative_to(desktop).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest() for f in sources}
+    if actual != json.loads(inputs.read_bytes()):
+        raise ValueError("前端源码与构建结果版本不同，请去掉 --no-build 后重试")
     expected = {file.name for file in (desktop/"static").iterdir() if not file.name.startswith(".")}
     expected.update(file.with_suffix(".js").name for file in (desktop/"src").glob("*.ts"))
     if (set(hashes) != expected or "main.js" not in expected or "index.html" not in expected
-            or {file.name for file in dist.iterdir() if not file.name.startswith(".")} != expected | {manifest.name}):
+            or {file.name for file in dist.iterdir() if not file.name.startswith(".")} != expected | {manifest.name, inputs.name}):
         raise ValueError("前端产物和源码清单不一致")
     for name, sha in hashes.items():
         path = dist / name

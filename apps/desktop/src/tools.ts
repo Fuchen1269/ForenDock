@@ -1,9 +1,11 @@
 
 import type {Desk,Panel,Values} from "./desk.js"
-import type {Dict,Tool,VM,Preferences,Skill,TextPage} from "./api.js"
+import type {Builtin,Dict,Tool,VM,Preferences,Skill,TextPage} from "./api.js"
 import {h,heading,button,ib,icon,empty,options,option,submit,field,modal,closeModal,
   pretty,fileOpts,stateBadge,badge,hosts,toast,short} from "./ui.js"
 import {keyValues} from "./analysis.js"
+import {tracks} from "./protocol.js"
+import {modes} from "./micro.js"
 
 const categories:Record<string,string>={
   computer_binary:"计算机与数据恢复",mobile_forensics:"手机取证",server_database:"服务器与数据库",
@@ -17,6 +19,8 @@ const toolNames:Record<string,string>={
   "wireshark-gui":"Wireshark","external-iov-audio-gui":"SavvyCAN / Audacity","vmware-workstation":"VMware",
   ...hosts
 }
+const policies:Record<string,string>={vm:"仿真方案",review:"人工复核",prepare:"隔离投递",viewer:"打开副本"}
+const origins:Record<string,string>={auto:"自动发现",global:"全局路径",case:"案件路径"}
 const toolModes:Record<string,string>={gui:"GUI",bridge:"宿主",inventory:"清单",metadata:"CLI"}
 const title=(t:Tool)=>toolNames[t.id]||t.id
 
@@ -81,8 +85,9 @@ export class Lab implements Panel {
   }
   launcher(){
     const d=this.app, selected=this.tools.find(t=>t.id===this.launchId)
-    const choices=this.app.files
-    const defaultFile=this.launchUri||d.work.uri||choices.find(n=>n.kind==="pcapng")?.uri
+    const choices=this.app.files.filter(n=>!selected?.kinds?.length||selected.kinds.includes(n.kind))
+    const defaultFile=choices.find(n=>n.uri===this.launchUri)?.uri||choices.find(n=>n.uri===d.work.uri)?.uri||
+      choices.find(n=>n.kind==="pcapng")?.uri||choices[0]?.uri
     return h`<div class="lab-grid">
       <section class="panel padded">
         <header><h2>选择联动工具</h2>${badge(this.tools.length)}</header>
@@ -93,11 +98,15 @@ export class Lab implements Panel {
       </section>
       <section class="panel padded">
         ${selected?h`<header><h2>${title(selected)}</h2>${stateBadge(selected.status)}</header>
-          <form data-form="lab-preview" class="stack" data-keep="launch">
-          <label>检材或派生文件<select name="uri" required>${option("","选择文件")}${fileOpts(choices,defaultFile)}</select></label>
-          ${selected.mode==="gui"?h`<p class="notice">${icon("shield")} 可用工具仅接收单独的工作副本。活跃样本及模拟器只预演投递，密封容器转人工复核。</p>
-          <div class="row">${submit("预览打开指令","eye","")}<button type="submit" data-submit="lab-open" class="btn primary">${icon("open")}打开派生副本</button></div>`:
-          h`<p class="notice">固定参数模板，仅分析支持的元数据，输出登记为派生件。</p>${submit("运行只读模板","play")}`}
+          <form data-form="lab-preview" class="stack" data-keep="launch-${this.launchId}">
+          ${selected.policy==="vm"?button("lab-mode","前往仿真方案","lab","vm"):
+          selected.policy==="review"?button("open-review","查看密封项","eye"):
+          h`<label>检材或派生文件<select name="uri" required>${option("","选择文件")}${fileOpts(choices,defaultFile)}</select></label>
+          ${selected.mode==="gui"?h`<p class="notice">${icon("shield")} 工作副本仅写入本案派生目录。投递清单包含来源摘要、接收路径和回流箱，不会启动样本。</p>
+          <div class="row wrap-row">${submit("预览打开指令","eye","")}
+            <button type="submit" data-submit="lab-prepare" class="btn ${selected.policy==="prepare"?"primary":""}">${icon("export")}生成副本与清单</button>
+            ${selected.policy==="viewer"&&h`<button type="submit" data-submit="lab-open" class="btn primary">${icon("open")}打开派生副本</button>`}</div>`:
+          h`<p class="notice">固定参数模板，仅传入经校验的临时副本。输出登记为派生件。</p>${submit("运行只读模板","play")}`}`}
           </form>
           <hr><h3>本机适配</h3><p class="note">${selected.path||"未配置，使用内置功能"} · ${selected.fallback}</p>
           <h3>外部结果回流</h3><p class="note">导出文件放在当前案件的回流箱内，监听器会在两次检查中确认文件已稳定。</p>
@@ -123,12 +132,12 @@ export class Lab implements Panel {
       case "vm-act":case "vm-snapshot":case "vm-restore":
         await d.api.get("vm.control",{node:this.selected,actor:"human",action:a==="vm-act"?id:a==="vm-snapshot"?"snapshot":"rollback",name:v.name||(a==="vm-restore"?id:undefined)})
         await this.refresh();break
-      case "lab-open":case "lab-preview":{
+      case "lab-open":case "lab-prepare":case "lab-preview":{
         this.launchUri=v.uri
         const tool=this.tools.find(t=>t.id===this.launchId)
         if(!tool)return
         const args={uri:v.uri,id:tool.id}
-        const reply=tool.mode==="gui"?await d.api.call("tools.launch",{...args,execute:a==="lab-open"}):
+        const reply=tool.mode==="gui"?await d.api.call("tools.launch",{...args,execute:a==="lab-open",prepare:a==="lab-prepare"}):
           await d.api.call("tools.run",args)
         await d.showOutput(reply.summary,[...reply.hints,pretty(reply.data)].join("\n"),reply.artifact_path);return
       }
@@ -145,6 +154,8 @@ export class SettingsPage implements Panel {
   settings?:Preferences
   tools:Tool[]=[]
   skills:Skill[]=[]
+  builtins:Builtin[]=[]
+  keyword=""
   revision=0
   constructor(app:Desk){this.app=app}
   async refresh(){
@@ -152,15 +163,19 @@ export class SettingsPage implements Panel {
     const scope=this.scope
     const prefs=await api.get("settings.get",{scope})
     if(scope===this.scope)this.settings=prefs
-    if(this.tab==="tools")this.tools=(await api.page("tools.list",{})).items
+    if(this.tab==="tools") {
+      const rows=await api.page("tools.list",{scope})
+      if(scope===this.scope)this.tools=rows.items
+    }
+    if(this.tab==="builtin")this.builtins=(await api.page("tools.native",{})).items
     if(this.tab==="skills")this.skills=(await api.page("skills.list",{})).items
   }
   render(){
     const p=this.settings||this.app.prefs
     return h`<div class="wrap settings">
       ${heading("设置中心","案件值优先于全局默认值。配置保存在本机工作区。",h`<div class="segmented">${Object.entries({case:"当前案件",global:"全局默认"}).map(([k,v])=>h`<button data-act="pref-scope" data-id="${k}" class="${this.scope===k?"on":""}">${v}</button>`)}</div>`)}
-      <div class="panel switch-tabs tabs">${Object.entries({general:"常规与处理",agent:"Agent 与模型",tools:"工具链管理",skills:"竞赛技能库"}).map(([k,v])=>h`<button data-act="pref-tab" data-id="${k}" class="${this.tab===k?"active":""}">${v}</button>`)}</div>
-      ${this.tab==="tools"?this.toolList():this.tab==="skills"?this.skillList():this.form(p)}
+      <div class="panel switch-tabs tabs">${Object.entries({general:"常规与处理",agent:"Agent 与模型",tools:"工具链管理",builtin:"内置工具",skills:"竞赛技能库"}).map(([k,v])=>h`<button data-act="pref-tab" data-id="${k}" class="${this.tab===k?"active":""}">${v}</button>`)}</div>
+      ${this.tab==="builtin"?this.nativeList():this.tab==="tools"?this.toolList():this.tab==="skills"?this.skillList():this.form(p)}
     </div>`
   }
   form(p:Preferences){
@@ -199,20 +214,65 @@ export class SettingsPage implements Panel {
     </div>`
   }
   toolList(){
-    const items=this.tools.filter(t=>!this.category||t.category===this.category)
-    return h`<div class="panel"><header class="section-head"><div class="row"><h2>外部工具 · ${this.tools.length}</h2>
+    const items=this.tools.filter(t=>(!this.category||t.category===this.category)&&this.matches([title(t),t.id,...t.names||[],t.fallback]))
+    return h`<div class="panel"><header class="section-head"><div class="row"><h2>外部工具 · ${items.length}</h2>${this.search()}
       <select data-change="tool-filter" class="fit" aria-label="工具分类">${option("","全部分类",this.category)}${options(categories,this.category)}</select></div>
       ${button("probe-all","一键探测全部","refresh","","primary")}</header>
       <div class="notice">${icon("shield")} 探测只查询已配置或本机可发现的软件。未安装项不影响内置解析。</div>
-      <div class="tool-table">${items.map(t=>h`<article><div><h3>${title(t)}</h3><small>${categories[t.category]} · ${toolModes[t.mode]||t.mode}</small></div>
+      <div class="tool-table">${items.map(t=>h`<article><div><h3>${title(t)}</h3><small>${categories[t.category]} · ${t.policy?policies[t.policy]:toolModes[t.mode]||t.mode}</small></div>
         <div>${stateBadge(t.status)}<small>${t.version||""}</small></div>
-        <div class="grow"><code title="${t.path}">${t.path||"未发现路径"}</code><small>${t.fallback}</small></div>
+        <div class="grow"><code title="${t.path}">${t.path||"未发现路径"}</code><small>${origins[t.origin]} · ${t.fallback}</small></div>
         <div class="row">${ib("tool-probe","探测 "+title(t),"refresh",t.id)}${button("tool-bind","绑定路径","",t.id,"small")}</div>
-      </article>`)}</div></div>`
+      </article>`)}${items.length===0&&empty("没有匹配的工具")}</div></div>`
+  }
+  matches(values:string[]){
+    return values.join(" ").toLowerCase().includes(this.keyword.toLowerCase().trim())
+  }
+  search(){
+    return h`<div class="searchbox">${icon("search")}<input id="tools-search" type="search" placeholder="查找名称或用途" data-input="tool-search" value="${this.keyword}"></div>`
+  }
+  nativeList(){
+    const items=this.builtins.filter(t=>this.matches([t.id,t.name,t.description,categories[t.category]]))
+    return h`<div class="panel"><header class="section-head"><h2>内置工具 · ${items.length}</h2>${this.search()}</header>
+      <div class="native-tools">${items.map(t=>h`<button data-act="open-native" data-id="${t.id}">
+        <div class="row">${icon(t.track||"tools",20)}<strong>${t.name}</strong><span class="spacer"></span>${icon("go")}</div>
+        <p>${t.description}</p><small>${categories[t.category]}</small>
+      </button>`)}${items.length===0&&empty("没有匹配的工具")}</div></div>`
+  }
+  async openNative(id:string){
+    const item=this.builtins.find(b=>b.id===id)
+    if(!item)return
+    const d=this.app
+    if(item.view==="vm"){d.lab.mode="vm";await d.go("lab");return}
+    if(item.track)d.work.setTrack(item.track,item.kind)
+    else if(item.view==="sql")d.work.tab="sql"
+    else if(item.view==="review")d.work.left="review"
+    else if(Object.hasOwn(modes,item.view)){
+      d.work.tab="micro"
+      await d.work.micro.act("micro-group",item.view,{})
+    }
+    await d.go("bench")
+  }
+  guide(id:string,text:string){
+    let code=false
+    const blocks=text.replace(/^---[\s\S]*?\n---\s*/,"").split("\n").map(line=>{
+      if(line.startsWith("```")) { code=!code;return h`` }
+      if(!line.trim()||line.startsWith("# "))return h``
+      if(code){
+        const match=/^\.\/fdock analyze search --track (\w+) --kind (\w+)$/.exec(line)
+        return h`<div class="instruction"><code>${line}</code>
+          ${match&&ib("skill-jump","查看本案结果","go",match[1]+"/"+match[2])}
+          ${ib("copy","复制示例","copy",line)}</div>`
+      }
+      const parts=line.split("`").map((v,i)=>i%2?h`<code>${v}</code>`:v)
+      return h`<p>${parts}</p>`
+    })
+    modal(this.skills.find(s=>s.id===id)?.title||id,h`<article class="skill-body"><small>${id}</small>
+      ${blocks}<footer>${button("copy","复制完整技能","copy",text,"small")}</footer></article>`,true)
   }
   skillList(){
     return h`<div class="skill-list">${this.skills.map(s=>h`<button class="panel" data-act="skill-open" data-id="${s.id}">
-      ${icon("book",22)}<h3>${s.id}</h3><p>${s.description}</p><b>阅读操作流程 ${icon("arrow")}</b>
+      ${icon("book",22)}<h3>${s.title}</h3><p>${s.description}</p><b>阅读操作流程 ${icon("arrow")}</b>
     </button>`)}${!this.skills.length&&empty("暂无本地技能","","book")}</div>`
   }
   async act(a:string,id:string,v:Values){
@@ -221,7 +281,9 @@ export class SettingsPage implements Panel {
     const p=this.settings||d.prefs
     switch(a) {
       case "pref-scope":this.scope=id;break
-      case "pref-tab":this.tab=id;break
+      case "pref-tab":this.tab=id;this.keyword="";break
+      case "tool-search":this.keyword=id;d.paint();return
+      case "open-native":await this.openNative(id);return
       case "pref-save":{
         const patch:Dict={}
         for(const [k,val] of Object.entries(v)){
@@ -244,16 +306,22 @@ export class SettingsPage implements Panel {
       case "tool-bind":{
         const t=this.tools.find(x=>x.id===id)!
         modal("绑定工具路径 · "+title(t),h`<form data-form="tool-path" data-id="${id}" class="stack">
-          ${field(this.scope==="case"?"案件工具路径":"全局工具路径","path",t.path||"","绝对路径或 macOS .app")}
+          ${field(this.scope==="case"?"案件工具路径":"全局工具路径","path",t.binding||"",t.path||"绝对路径或 macOS .app")}
           <p class="note">仅选择本机可信的受支持程序。清空可恢复继承或自动探测。</p>
           <footer>${button("close-modal","取消")}${submit("保存路径","check")}</footer>
         </form>`);return
       }
       case "tool-path":await api.call("tools.set_path",{id,path:v.path,scope:this.scope});closeModal();toast("路径设置已保存");break
       case "tool-probe":{
-        const t=await api.call("tools.probe",{id});toast([t.summary,...t.hints].join(" · "));break
+        const t=await api.call("tools.probe",{id,scope:this.scope});toast([t.summary,...t.hints].join(" · "));break
       }
-      case "probe-all":await api.get("tools.all",{});toast("本机工具探测完成");break
+      case "probe-all":await api.get("tools.all",{scope:this.scope});toast("本机工具探测完成");break
+      case "skill-jump":{
+        const [track,kind]=id.split("/")
+        const target=tracks.find(t=>t===track)
+        if(target&&kind){closeModal();d.work.setTrack(target,kind);await d.go("bench")}
+        return
+      }
       case "skill-open":{
         let cursor:number|null=0,text=""
         while(cursor!==null){
@@ -261,7 +329,7 @@ export class SettingsPage implements Panel {
           text+=chunk.text
           cursor=chunk.next
         }
-        modal(id,h`<pre class="readout skill-body">${text}</pre>`,true);return
+        this.guide(id,text);return
       }
     }
     await this.refresh()

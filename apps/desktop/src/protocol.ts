@@ -3,7 +3,7 @@ export const protocolVersion = 2
 export const maxDataBytes = 4000
 export const eventKinds = ["CASE_CHANGED", "VFS_SYNC", "PIPELINE_PROGRESS", "PIPELINE_DONE", "CLUE_ADDED", "CLUE_DELETED", "REVIEW_UPDATED", "FOCUS_ARTIFACT", "ASK_HUMAN_VISION", "HUMAN_RESOLVED", "VM_LOCK_CHANGED", "VM_UPDATED", "QUESTIONS_CHANGED", "GATE_UPDATED", "TOOLS_CHANGED", "AGENT_TASK", "REPORT_EXPORTED", "JOB_PROGRESS", "SETTINGS_CHANGED", "IMPORT_DETECTED", "INDEX_UPDATED", "TOOL_LAUNCH"] as const
 export const tracks = ["computer", "mobile", "server", "binary_program", "network_pcap", "iov_can", "ai_forensics"] as const
-export const methods = ["project.list", "project.create", "project.open", "project.edit", "project.archive", "project.delete", "project.export", "project.demo", "settings.get", "settings.update", "settings.reset", "job.list", "job.cancel", "job.retry", "imports.scan", "analysis.search", "analysis.stats", "micro.run", "tools.launch", "tools.run", "tools.all", "report.preview", "case.status", "case.import", "job.get", "manifest.get", "vfs.list", "vfs.resolve", "events.poll", "tools.list", "tools.probe", "tools.set_path", "clue.add", "clue.list", "clue.delete", "review.list", "review.update", "focus", "human.ask", "human.get", "human.list", "human.cancel", "human.respond", "questions.import", "questions.list", "gate.compute", "answer.verify", "answer.submit", "answer.list", "sql.schema", "sql.query", "sql.finance", "vm.detail", "vm.plan", "vm.list", "vm.control", "skills.list", "skills.get", "agent.command", "agent.setup", "agent.task", "agent.list", "agent.update", "report.export"] as const
+export const methods = ["project.list", "project.create", "project.open", "project.edit", "project.archive", "project.delete", "project.export", "project.demo", "settings.get", "settings.update", "settings.reset", "job.list", "job.cancel", "job.retry", "imports.scan", "analysis.search", "analysis.stats", "micro.run", "tools.native", "tools.launch", "tools.run", "tools.all", "report.preview", "case.status", "case.import", "job.get", "manifest.get", "vfs.list", "vfs.resolve", "events.poll", "tools.list", "tools.probe", "tools.set_path", "clue.add", "clue.list", "clue.delete", "review.list", "review.update", "focus", "human.ask", "human.get", "human.list", "human.cancel", "human.respond", "questions.import", "questions.list", "gate.compute", "answer.verify", "answer.submit", "answer.list", "sql.schema", "sql.query", "sql.finance", "vm.detail", "vm.plan", "vm.list", "vm.control", "skills.list", "skills.get", "agent.command", "agent.setup", "agent.task", "agent.list", "agent.update", "report.export"] as const
 export type Track = typeof tracks[number]
 export type EventKind = typeof eventKinds[number]
 export interface Params {
@@ -25,9 +25,10 @@ export interface Params {
   "analysis.search": { track?: string, kind?: string, filter?: string, uri?: string, cursor?: number }
   "analysis.stats": Record<string, never>
   "micro.run": { op: string, value?: string, uri?: string, options?: Record<string, unknown> }
-  "tools.launch": { id: string, uri: string, execute?: boolean }
+  "tools.native": { cursor?: number, category?: string }
+  "tools.launch": { id: string, uri: string, execute?: boolean, prepare?: boolean }
   "tools.run": { id: string, uri: string }
-  "tools.all": Record<string, never>
+  "tools.all": { scope?: string }
   "report.preview": { cursor?: number }
   "case.status": Record<string, never>
   "case.import": { path: string, wait?: boolean }
@@ -36,8 +37,8 @@ export interface Params {
   "vfs.list": { cursor?: number, filter?: string, area?: string }
   "vfs.resolve": { uri: string }
   "events.poll": { after?: number, timeout?: number }
-  "tools.list": { cursor?: number, category?: string }
-  "tools.probe": { id: string }
+  "tools.list": { cursor?: number, category?: string, scope?: string }
+  "tools.probe": { id: string, scope?: string }
   "tools.set_path": { id: string, path: string, scope?: string }
   "clue.add": { text: string, uri?: string, tag?: string }
   "clue.list": { cursor?: number, filter?: string }
