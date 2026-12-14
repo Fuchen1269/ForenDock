@@ -14,7 +14,7 @@ GROUPS = {
     "vfs": ("只读文件索引及本案指针", "vfs"),
     "tools": ("工具目录及可用性", "tools"),
     "settings": ("全局与本案设置", "settings"),
-    "micro": ("编码、时钟、摘要、嵌套结构微工具，op 指定操作", "micro"),
+    "micro": ("编码、时钟、摘要与嵌套结构。background 强制后台复算文件摘要，返回 job 时用 job.get 查看", "micro"),
     "sql": ("同案只读 SELECT 汇总或按整数分核算资金", "sql"),
     "focus": ("向桌面发送文件定位，offset 从 0 开始，line 从 1 开始", "focus"),
     "clue": ("钉入、检索普通线索及其来源", "clue"),

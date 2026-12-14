@@ -89,7 +89,7 @@ export class Timeline {
           const first=this.start
           const delta=await this.app.api.get("gate.compute",{kind:"duration",value:String(first.data.utc),end:String(item.data.utc)})
           if(this.start!==first)return
-          this.seconds=delta.value
+          this.seconds=delta.value??""
           this.end=item
         }
       }

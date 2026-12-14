@@ -6,6 +6,7 @@ export interface Job {
   id:string, name:string, state:string, origin:string, stage:string, progress:number, files:number, done:number,
   related?:number, dependencies?:number, layers?:number,
   message?:string, output_uri?:string, bytes?:number, processed_bytes?:number, interactive?:boolean, operation?:string,
+  value?:string, uri?:string,
   cached:number, warnings:number, stages:Record<string,number>, error?:string, elapsed_ms?:number, created:string
 }
 export interface Entity {
@@ -29,7 +30,7 @@ export interface Answer {
   id:string, qid:string, value:string, ts:string, command:string, rule:Dict, entity?:string,
   uri:string, sha256:string, source:string, source_sha256:string, location:Dict, accepted:boolean
 }
-export interface Gate { accepted:boolean, issues:string[], expected:string|null, kind:string }
+export interface Gate { accepted:boolean, issues:string[], expected:string|null, kind:string, job?:string }
 export interface Builtin {
   id:string, category:string, name:string, description:string, view:string, track:Track|"", kind:string
 }
@@ -86,7 +87,7 @@ interface Replies {
   "answer.list": Page<Answer>
   "answer.verify": Gate
   "answer.submit": Gate|Answer
-  "gate.compute": {kind:string,value:string}
+  "gate.compute": {kind:string,value?:string,queued?:boolean,job?:string}
   "agent.setup": AgentConfig
   "agent.list": Page<Task>
   "agent.task": Task

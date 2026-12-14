@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,6 +14,7 @@ NATIVE = DESKTOP / "src-tauri"
 TARGET = NATIVE / "target"
 PREVIEW = TARGET / "debug" / ("forendock-preview.exe" if os.name == "nt" else "forendock-preview")
 WINDOW = TARGET / "debug/forendock-window"
+CRC = ROOT / "services/daemon/forendock/native/crc64.rs"
 
 
 def command(*args, cwd=NATIVE, capture=False):
@@ -23,6 +25,23 @@ def command(*args, cwd=NATIVE, capture=False):
 
 
 def build(check=False):
+    # Keep the optional in-process accelerator separate from desktop dependencies.
+    destination = CRC.parent / "target"
+    if destination.is_symlink():
+        raise ValueError("原生构建目录不能是符号链接")
+    destination.mkdir(exist_ok=True)
+    args = ("rustc", "--edition=2024", "--crate-name", "fd_crc64", "-Dwarnings", "-O", str(CRC))
+    if check:
+        command("rustfmt", "--edition", "2024", "--check", str(CRC))
+        test = destination / ("crc64_tests.exe" if os.name == "nt" else "crc64_tests")
+        command(*args, "--test", "-o", str(test))
+        command(str(test))
+    with tempfile.TemporaryDirectory(dir=destination) as tmp:
+        command(*args, "--crate-type", "cdylib", "--out-dir", tmp)
+        lib = {"win32": "fd_crc64.dll", "darwin": "libfd_crc64.dylib"}.get(sys.platform, "libfd_crc64.so")
+        built, target = Path(tmp)/lib, destination/lib
+        if target.is_symlink() or not target.is_file() or built.read_bytes() != target.read_bytes():
+            os.replace(built, target)
     if check:
         command("cargo", "fmt", "--check")
         command("cargo", "fmt", "--manifest-path", "host/Cargo.toml", "--check")

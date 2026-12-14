@@ -11,8 +11,7 @@ from decimal import Decimal, ROUND_HALF_UP, localcontext
 
 from .native.database import check_sidecars, minor_units, money
 from .protocol import Fault, result
-from .workspace import reader
-from .microtools import HASHES, checksum
+from .microtools import HASHES
 
 BEIJING = timezone(timedelta(hours=8))
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -87,22 +86,23 @@ def checksum_slice(value, start=0, length=None):
 
 
 class AnswerGate:
-    def __init__(self, ws):
-        self.ws = ws
+    def __init__(self, ws, file_hash):
+        self.ws, self.file_hash = ws, file_hash
 
     def compute(self, kind, value=None, end=None, uri=None, start=0, length=None, uppercase=False):
         data = {"kind": kind}
         if kind in HASHES:
             if not uri:
                 raise Fault("哈希计算需要检材 URI")
-            path = self.ws.resolve(uri)
-            node = self.ws.node(uri)
-            with reader(path) as stream:
-                hexdigest = node["sha256"] if kind == "sha256" else checksum(kind, stream)
+            verification = self.file_hash(kind, uri)
+            if verification.get("queued"):
+                return result("正在计算文件摘要", dict(verification, kind=kind),
+                              hints=["等待 job.get 完成后，以相同的起点和长度再次调用 gate.compute"])
+            hexdigest = verification["value"]
             answer = checksum_slice(hexdigest, start, length)
             if uppercase:
                 answer = answer.upper()
-            data.update(uri=node["uri"], start=start, length=len(answer))
+            data.update(uri=verification["uri"], start=start, length=len(answer))
         elif kind == "beijing":
             answer = beijing(value)
             data.update(zone="UTC+08:00")
@@ -165,6 +165,10 @@ class AnswerGate:
         elif kind != "text":
             answer = self.compute(kind, rule.get("input", value if kind == "money" else None),
                                   rule.get("end"), target, rule.get("start", 0), rule.get("length"))
+            if answer["data"].get("queued"):
+                job = answer["data"]["job"]
+                issues.append(f"文件摘要正在后台计算，任务 {job} 完成后可再次校验")
+                return {"accepted": False, "issues": issues, "expected": None, "kind": kind, "job": job}
             expected = answer["data"]["value"]
             if rule.get("uppercase") and kind in HASHES:
                 expected = expected.upper()

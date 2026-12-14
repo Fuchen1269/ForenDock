@@ -114,6 +114,7 @@ export class QuestionsPage implements Panel {
         <label>机评答案<input id="answer-value" autocomplete="off" name="value" value="${draft.value}" placeholder="原样提交，注意大小写和小数位"></label>
         ${gate&&h`<div class="gate-state notice ${gate.accepted?"":"warn"}">${icon(gate.accepted?"check":"warn")}
           ${gate.accepted?"门禁通过，仍需确认题意与证据对应。":gate.issues.join(" · ")}
+          ${gate.job&&button("watch-job","查看进度","process",gate.job,"small")}
           ${!gate.accepted&&gate.expected!==null&&h`<b>复算值 ${gate.expected}</b>`}</div>`}
         <div class="row wrap-row">
           ${kind!=="text"&&h`<button type="submit" class="btn" data-submit="q-fill">${icon("refresh")}复算并填入</button>`}

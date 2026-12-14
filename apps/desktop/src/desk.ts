@@ -421,6 +421,12 @@ export class Desk {
       case "bind-ref": if(this.reference) await this.bind(this.reference);return
       case "agent-ref": if(this.reference) await this.work.compose(this.reference);return
       case "refresh": await this.reload();toast("已刷新当前案件");return
+      case "watch-job":
+        this.processing.selected=id
+        this.processing.filter=""
+        await this.load()
+        await this.go("process")
+        return
       case "more-files": {
         if(this.moreFiles!==null) {
           const data=await this.api.page("vfs.list",{cursor:this.moreFiles},160)

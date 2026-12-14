@@ -133,8 +133,10 @@ export class Hub implements Panel {
 }
 
 const stages:Record<string,string>={discover:"检材发现",fingerprint:"哈希登记",analyze:"分流解析",publish:"发布索引"}
-const allStages:Record<string,string>={...stages,copy:"复制检材",verify:"核验副本",handoff:"交接清单",invoke:"调用工具",recheck:"复核输入"}
+const allStages:Record<string,string>={...stages,digest:"复算文件摘要",copy:"复制检材",verify:"核验副本",handoff:"交接清单",invoke:"调用工具",recheck:"复核输入"}
+const origins:Record<string,string>={human:"人工协查",tool:"工具联动",imports:"外部回流",digest:"文件复算",demo:"演示案件"}
 function sequence(j?:Job) {
+  if(j?.origin==="digest")return ["digest"]
   if(j?.origin!=="tool")return Object.keys(stages)
   if(j.operation==="run")return ["copy","verify","invoke","recheck"]
   return ["copy","verify","handoff",...j.interactive?["invoke"]:[]]
@@ -164,6 +166,9 @@ export class Processing implements Panel {
         return h`<div class="stage ${done?"done":working?"working":""}"><i>${done?icon("check"):String(i+1).padStart(2,"0")}</i><div><strong>${name}</strong><small>${working?"正在运行":duration(job?.stages[k])}</small></div></div>${i<steps.length-1&&h`<span class="edge">${icon("arrow",16)}</span>`}`
       })}</div>
       ${active?.layers!==undefined&&active.layers>0&&h`<small class="muted">并行解析分 ${active.layers} 批 · 文件依赖 ${active.dependencies??0} 项 · 联动复核 ${active.related??0} 份已登记检材</small>`}
+      ${active?.bytes!==undefined&&h`<div class="row wrap-row"><small>${active.origin==="tool"?"当前阶段":"已读取"} ${size(active.processed_bytes||0)} / ${size(active.bytes)}</small>
+        ${active.origin==="digest"&&h`<strong>${active.name}</strong>
+          ${active.value&&h`<code class="digest-value">${active.value}</code>${ib("copy","复制摘要","copy",active.value)}`}`}</div>`}
       ${active?.origin==="tool"&&h`<div class="row"><small>${active.name} · ${size(active.bytes||0)} · ${active.message||active.error||allStages[active.stage]}</small>
         ${active.state==="SUCCEEDED"&&button("job-output","查看交接结果","open",active.id,"small")}
         ${active.output_uri&&button("open-file","打开派生件","file",active.output_uri,"small")}</div>`}
@@ -182,10 +187,10 @@ export class Processing implements Panel {
   }
   row(j:Job,selected:boolean){
     return h`<div class="job ${selected?"picked":""}">
-      <button class="align-left" data-act="job-select" data-id="${j.id}"><strong title="${j.name}">${short(j.name,28)}</strong><small>${time(j.created)} · ${j.origin==="human"?"人工协查":j.origin==="tool"?"工具联动":j.origin==="imports"?"外部回流":"本地导入"}</small></button>
+      <button class="align-left" data-act="job-select" data-id="${j.id}"><strong title="${j.name}">${short(j.name,28)}</strong><small>${time(j.created)} · ${origins[j.origin]||"本地导入"}</small></button>
       <div>${stateBadge(j.state)}</div>
       <div><div class="row"><small>${allStages[j.stage]||"识图"} · ${j.done}/${j.files}</small><b>${j.progress}%</b></div>${progress(j.progress)}</div>
-      <div class="job-meta">${duration(j.elapsed_ms)}<small>${j.error||j.message||(j.origin==="tool"?size(j.processed_bytes||0):"缓存 "+j.cached+" · 告警 "+j.warnings)}</small></div>
+      <div class="job-meta">${duration(j.elapsed_ms)}<small>${j.error||j.message||(j.origin==="tool"||j.origin==="digest"||j.stage==="fingerprint"?size(j.processed_bytes||0):"缓存 "+j.cached+" · 告警 "+j.warnings)}</small></div>
       ${j.origin==="human"?button("human-inbox","协查","eye",j.id,"small"):["RUNNING","QUEUED"].includes(j.state)?button("job-cancel","取消","stop",j.id,"small"):j.interactive?button("nav","工具","tools","lab","small"):button("job-retry","重跑","refresh",j.id,"small")}
     </div>`
   }

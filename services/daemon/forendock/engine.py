@@ -15,6 +15,7 @@ from pathlib import Path
 from . import analyzers
 from .dependencies import AnalysisGraph
 from .entities import AnalysisContext, EntityIndex
+from .microtools import HASHES, checksum
 from .native.headers import examine
 from .native.database import check_sidecars
 from .protocol import Fault, encode, result
@@ -24,6 +25,8 @@ ACTIVE = {"RUNNING", "QUEUED"}
 TERMINAL = {"SUCCEEDED", "CANCELLED", "FAILED"}
 DAG = {"discover": [], "fingerprint": ["discover"], "analyze": ["fingerprint"], "publish": ["analyze"]}
 ASYNC_COPY_SIZE = 64*1024**2
+ASYNC_HASH_SIZE = 64*1024**2
+BLOCK_PROGRESS = 4*1024**2
 
 
 class Cancelled(Exception):
@@ -95,6 +98,7 @@ class ProcessingCore:
         self.tools = tools
         self.scheduler = ThreadPoolExecutor(max_workers=1, thread_name_prefix="case-dag")
         self.cancel_flags = {}
+        self.hash_jobs = {}
         self.lock = threading.RLock()
         self.shutdown = threading.Event()
         self.monitor = None
@@ -130,6 +134,8 @@ class ProcessingCore:
 
     def get(self, id):
         doc = self.ws.require("job", id)
+        if doc.get("origin") == "digest":
+            return result("文件摘要任务", doc)
         if doc.get("origin") == "tool":
             artifact = self.ws.get("tool_artifact", id)
             return result(doc.get("message", "工具任务"), doc, artifact)
@@ -171,7 +177,10 @@ class ProcessingCore:
     def retry(self, id):
         previous = self.ws.require("job", id)
         if previous["state"] not in TERMINAL:
-            raise Fault("仅可重试已结束的导入任务")
+            raise Fault("仅可重试已结束的任务")
+        if previous.get("origin") == "digest":
+            task = self.file_hash(previous["operation"], previous["uri"], background=True, retry_of=id)
+            return self.get(task["job"])
         if external := self.ws.get("tool_source", id):
             if external.get("execute"):
                 raise Fault("请在工具面板确认后重新打开外部查看器")
@@ -182,6 +191,87 @@ class ProcessingCore:
         if not self.ws.get("job_source", id):
             raise Fault("未记录可重试的导入任务")
         return self.submit(self.ws.require("job_source", id), retry_of=id, origin=previous["origin"])
+
+    def file_hash(self, op, uri, *, background=False, retry_of=None):
+        """Share verified digests across the tool panel and gate. A forced check rereads the file."""
+        if op not in HASHES:
+            raise Fault("未知哈希算法")
+        self.ws.resolve(uri)
+        node = self.ws.node(uri)
+        uri = node["uri"]
+        slot = op + ":" + uri
+        ref = {"op": op, "uri": uri}
+        if not background:
+            if op == "sha256":
+                return dict(ref, value=node["sha256"], cached=True)
+            saved = self.ws.get("digest", slot)
+            if saved and saved["stamp"] == node["stamp"] and saved["sha256"] == node["sha256"]:
+                return dict(ref, value=saved["value"], cached=True)
+        with self.lock:
+            active = self.hash_jobs.get(slot)
+            if active and self.ws.require("job", active)["state"] in ACTIVE:
+                return dict(ref, queued=True, job=active)
+            if background or node["size"] >= ASYNC_HASH_SIZE:
+                if self.shutdown.is_set() or len(self.cancel_flags) >= 128:
+                    raise Fault("处理队列暂不可用")
+                doc = {"id": key(), "name": op.upper()+" · "+node["name"][:96], "state": "QUEUED",
+                       "origin": "digest", "uri": uri, "operation": op, "created": now(), "stage": "digest",
+                       "bytes": node["size"], "processed_bytes": 0, "progress": 0, "files": 1, "done": 0,
+                       "cached": 0, "warnings": 0, "retry_of": retry_of, "stages": {}}
+                flag = self.cancel_flags[doc["id"]] = threading.Event()
+                self.hash_jobs[slot] = doc["id"]
+                self._update(doc)
+                self.scheduler.submit(self._run_hash, doc, node, slot, flag)
+                return dict(ref, queued=True, job=doc["id"])
+        return dict(ref, value=self._hash_value(op, node, slot), cached=False)
+
+    def _hash_value(self, op, node, slot, progress=None):
+        uri = node["uri"]
+        with reader(self.ws.resolve(uri)) as stream:
+            value = checksum(op, stream, progress)
+        if progress:
+            progress(node["size"])
+        if op == "sha256" and value != node["sha256"]:
+            raise Fault("复算 SHA-256 与登记值不一致")
+        with self.ws.transaction():
+            self.ws.resolve(uri)
+            if self.ws.node(uri)["stamp"] != node["stamp"]:
+                raise Fault("登记信息已改变，请重新核对检材")
+            self.ws.put("digest", slot, {"stamp": node["stamp"], "sha256": node["sha256"], "value": value})
+        return value
+
+    def _run_hash(self, doc, node, slot, flag):
+        started = last = time.monotonic()
+
+        def progress(n):
+            nonlocal last
+            if flag.is_set() or self.shutdown.is_set():
+                raise Cancelled
+            t = time.monotonic()
+            percent = min(99, int(n*99/max(1, node["size"])))
+            if t-last >= 0.3 or percent-doc["progress"] >= 5:
+                self._update(doc, processed_bytes=n, progress=percent, elapsed_ms=int((t-started)*1000))
+                last = t
+
+        try:
+            progress(0)
+            self._update(doc, state="RUNNING", started=now())
+            value = self._hash_value(doc["operation"], node, slot, progress)
+            ms = round((time.monotonic()-started)*1000, 2)
+            self._update(doc, state="SUCCEEDED", value=value, processed_bytes=node["size"], done=1,
+                         progress=100, stages={"digest": ms}, elapsed_ms=ms)
+        except Cancelled:
+            self._update(doc, state="CANCELLED", elapsed_ms=int((time.monotonic()-started)*1000))
+        except Exception as exc:
+            self._log(doc["id"])
+            self._update(doc, state="FAILED", elapsed_ms=int((time.monotonic()-started)*1000),
+                         error=str(exc)[:200] if isinstance(exc, Fault) else "无法读取文件，请核对原件和登记状态")
+        finally:
+            with self.lock:
+                if self.hash_jobs.get(slot) == doc["id"]:
+                    self.hash_jobs.pop(slot, None)
+                self.cancel_flags.pop(doc["id"], None)
+            self.ws.emit("PIPELINE_DONE", {"id": doc["id"], "state": doc["state"]})
 
     def external(self, operation, id, uri, background=False, *, retry_of=None, **options):
         """Non-blocking large handoffs share queue, cancellation and recovery with ingest."""
@@ -267,7 +357,7 @@ class ProcessingCore:
                 self.cancel_flags.pop(doc["id"], None)
             self.ws.emit("PIPELINE_DONE", {"id": doc["id"], "state": doc["state"]})
 
-    def _fingerprint(self, path, base, check, expected=None):
+    def _fingerprint(self, path, base, check, expected=None, on_bytes=None):
         if self.ws.import_root(path) != path:
             raise Fault("导入期间目录发生变化")
         stamp = fingerprint(path.lstat())
@@ -276,6 +366,8 @@ class ProcessingCore:
             while block := stream.read(1024**2):
                 check()
                 sha.update(block)
+                if on_bytes:
+                    on_bytes(len(block))
         if expected is not None and sha.hexdigest() != expected:
             raise Fault("演示文件自校验后发生变化")
         match = examine(path)[0]
@@ -374,19 +466,38 @@ class ProcessingCore:
             if not paths:
                 raise Fault("未发现可登记的本地文件")
             doc["files"] = len(paths)
+            sizes = {}
+            for path in paths:
+                check()
+                sizes[path] = path.lstat().st_size
+            total_bytes = sum(sizes.values())
+            doc.update(bytes=total_bytes, processed_bytes=0)
             finish("discover")
             count = self.settings.current()["workers"]
             nodes = []
             with ThreadPoolExecutor(max_workers=count, thread_name_prefix="case-worker") as pool:
                 progress("fingerprint", 0, 2, True)
                 dirty = True
+                progress_lock = threading.Lock()
+
+                def on_bytes(amount, done=None):
+                    with progress_lock:
+                        doc["processed_bytes"] += amount
+                        if done is not None:
+                            doc["done"] = done
+                        ratio = (doc["processed_bytes"]/total_bytes if total_bytes else doc["done"]/len(paths))
+                        progress("fingerprint", doc["done"], 2+min(46, int(46*ratio)))
+
                 def register(p):
-                    if catalog is not None:
-                        return self._fingerprint(p, base, check, catalog[p.relative_to(source).as_posix()])
+                    if catalog is not None or sizes[p] >= BLOCK_PROGRESS:
+                        expected = catalog[p.relative_to(source).as_posix()] if catalog is not None else None
+                        return self._fingerprint(p, base, check, expected, on_bytes if sizes[p] >= BLOCK_PROGRESS else None)
                     return self._fingerprint(p, base, check)
                 for node in bounded_map(pool, count, register, paths, check):
                     nodes.append(node)
-                    progress("fingerprint", len(nodes), 2+int(len(nodes)*46/len(paths)))
+                    on_bytes(node["size"] if sizes[Path(node["path"])] < BLOCK_PROGRESS else 0, len(nodes))
+                if doc["processed_bytes"] != total_bytes:
+                    raise Fault("导入期间检材大小发生变化，请核对后重试")
                 finish("fingerprint")
                 nodes.sort(key=lambda n: n["relative"])
                 graph = AnalysisGraph(self.ws, nodes, check)

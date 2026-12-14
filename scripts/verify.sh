@@ -17,6 +17,7 @@ export PYTHONPATH="$PWD/services/daemon:$PWD"
 (cd apps/desktop && npm run check && npm run build)
 "$PYTHON" scripts/check_dist.py
 "$PYTHON" scripts/build_native.py --check
+"$PYTHON" -c 'from forendock.microtools import _NATIVE_CRC; assert _NATIVE_CRC is not None, "CRC64 native bridge unavailable"'
 "$PYTHON" -m unittest discover -s tests -p 'test_*.py'
 if [ "${1:-}" = "--clean" ]; then
     "$PYTHON" scripts/ui_test.py

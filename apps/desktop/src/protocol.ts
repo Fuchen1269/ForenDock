@@ -25,7 +25,7 @@ export interface Params {
   "analysis.search": { track?: string, kind?: string, filter?: string, uri?: string, cursor?: number }
   "analysis.stats": Record<string, never>
   "analysis.timeline": { track?: string, uri?: string, filter?: string, since?: string, until?: string, cursor?: number }
-  "micro.run": { op: string, value?: string, uri?: string, options?: Record<string, unknown> }
+  "micro.run": { op: string, value?: string, uri?: string, options?: Record<string, unknown>, background?: boolean }
   "tools.native": { cursor?: number, category?: string }
   "tools.launch": { id: string, uri: string, execute?: boolean, prepare?: boolean, background?: boolean }
   "tools.run": { id: string, uri: string, background?: boolean }

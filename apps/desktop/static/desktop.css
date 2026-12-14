@@ -581,3 +581,4 @@ dialog section>footer,.readout+.pathbox{margin-top:18px}
   .time-item aside{display:grid}
   .time-list>header,.time-item{column-gap:7px;grid-template-columns:36% minmax(0,1fr) auto}
 }
+.digest-value{font-size:12px;overflow-wrap:anywhere}

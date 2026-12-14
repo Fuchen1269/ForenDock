@@ -4,13 +4,16 @@ from __future__ import annotations
 import base64
 import binascii
 import codecs
+import ctypes
 import hashlib
 import io
 import json
 import re
+import sys
 import zlib
 from datetime import timedelta, timezone
 from decimal import Decimal, InvalidOperation, localcontext
+from pathlib import Path
 from urllib.parse import quote_from_bytes, unquote_to_bytes
 
 from .native.headers import MAGIC
@@ -40,25 +43,50 @@ def _crc64_byte(value):
 CRC_TABLE = tuple(_crc64_byte(i) for i in range(256))
 
 
+def _accelerator():
+    suffix = {"win32": "fd_crc64.dll", "darwin": "libfd_crc64.dylib"}.get(sys.platform, "libfd_crc64.so")
+    library = Path(__file__).resolve().parent / "native/target" / suffix
+    try:
+        if not library.is_file() or library.resolve() != library:
+            return None
+        update = ctypes.CDLL(str(library)).fd_crc64
+        update.argtypes = [ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t]
+        update.restype = ctypes.c_uint64
+        if update(0, b"123456789", 9) == 0x6c40df5f0b497347:
+            return update
+    except (OSError, AttributeError):
+        pass
+    return None
+
+
+_NATIVE_CRC = _accelerator()
+
+
 def crc64(data, seed=0):
+    if _NATIVE_CRC is not None and type(data) is bytes:
+        return _NATIVE_CRC(seed, data, len(data))
     for byte in data:
         seed = ((seed << 8) & 0xffffffffffffffff) ^ CRC_TABLE[(seed >> 56) ^ byte]
     return seed
 
 
-def checksum(op, stream):
+def checksum(op, stream, progress=None):
     if op not in HASHES:
         raise Fault("未知哈希算法")
-    if op.startswith("crc"):
-        update = crc64 if op == "crc64" else zlib.crc32
-        value = 0
-        while block := stream.read(1024**2):
-            value = update(block, value)
-        return f"{value:016x}" if op == "crc64" else f"{value:08x}"
-    h = hashlib.new(op, usedforsecurity=False)
+    update = {"crc64": crc64, "crc32": zlib.crc32}.get(op)
+    value = total = 0
+    h = None if update else hashlib.new(op, usedforsecurity=False)
     while block := stream.read(1024**2):
-        h.update(block)
-    return h.hexdigest()
+        if update:
+            value = update(block, value)
+        else:
+            h.update(block)
+        if progress:
+            total += len(block)
+            progress(total)
+    if h:
+        return h.hexdigest()
+    return f"{value:016x}" if op == "crc64" else f"{value:08x}"
 
 
 def base58(raw):
@@ -181,16 +209,20 @@ def carve(ws, uri, offset, length):
 
 
 class Microtools:
-    def __init__(self, ws, settings):
-        self.ws, self.settings = ws, settings
+    def __init__(self, ws, settings, file_hash):
+        self.ws, self.settings, self.file_hash = ws, settings, file_hash
 
-    def run(self, op, value="", uri=None, options=None):
+    def run(self, op, value="", uri=None, options=None, background=False):
         opts = options or {}
         try:
+            if background and (not uri or op not in HASHES):
+                raise Fault("后台复算只适用于文件摘要")
             if op in HASHES:
                 if uri:
-                    with reader(self.ws.resolve(uri)) as stream:
-                        text = checksum(op, stream)
+                    data = self.file_hash(op, uri, background=background)
+                    if data.get("queued"):
+                        return result("文件摘要已排队", data, hints=["通过 job.get 检查计算进度和结果"])
+                    return result("文件摘要已核对", data)
                 else:
                     text = checksum(op, io.BytesIO(value.encode()))
             elif op == "scan":

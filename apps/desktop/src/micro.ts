@@ -1,6 +1,6 @@
 import type {Desk,Values} from "./desk.js"
 import type {Dict} from "./api.js"
-import {h,button,ib,submit,options,option,fileOpts,field,pretty} from "./ui.js"
+import {h,button,ib,submit,options,option,fileOpts,field,pretty,stateBadge,size} from "./ui.js"
 
 export const modes={
   hash:["sha256","md5","sha1","sha512","crc32","crc64"],
@@ -19,7 +19,8 @@ export class Micro {
   render(){
     const name=this.group
     const results=this.output
-    const value=results?String(results.value??results.hex??pretty(results)):""
+    const job=typeof results?.job==="string"?this.app.jobs.find(j=>j.id===results.job):undefined
+    const value=results?.queued?job?.value||"":results?String(results.value??results.hex??pretty(results)):""
     const matches=results?.items as {offset:number,kind:string}[]|undefined
     return h`<div class="bench-scroll micro" data-scroll="micro-${name}">
       <h2>内置微工具</h2>
@@ -36,13 +37,20 @@ export class Micro {
           ${field("已知参数 · Hex","key_hex","","",h`required type="password"`)}
           ${this.op.endsWith("cbc")&&field("IV · Hex","iv_hex","","",h`required`)}
           ${this.op.includes("-")&&h`<label class="check"><input type="checkbox" name="unpad"> 校验并移除 PKCS#7 填充</label>`}`}
-        <div class="row">${submit("执行计算","play")}${button("micro-clear","清除结果")}</div>
+        ${name==="hash"&&h`<small>文件摘要可复用登记结果。后台复算会重新读取所选文件，大文件可在处理核心取消。</small>`}
+        <div class="row wrap-row">${submit("执行计算","play")}
+          ${name==="hash"&&h`<button type="submit" data-submit="micro-recompute" class="btn">后台复算文件</button>`}
+          ${button("micro-clear","清除结果")}</div>
       </form>
-      ${results&&h`<div class="finding"><header><h3>本地计算结果</h3>${ib("copy","复制结果","copy",value)}</header>
-        ${matches?matches.map(m=>button("micro-offset",m.kind.toUpperCase()+" · "+m.offset,"target",String(m.offset),"small")):h`<pre class="readout">${value}</pre>`}
+      ${results&&h`<div class="finding"><header><h3>本地计算结果</h3>${value&&ib("copy","复制结果","copy",value)}</header>
+        ${name==="hash"&&typeof results.uri==="string"&&h`<p>${this.app.name(results.uri)} · ${String(results.op).toUpperCase()} ${results.cached===true&&"· 已核对登记状态"}</p>`}
+        ${typeof results.job==="string"&&h`<div class="row wrap-row">${job&&stateBadge(job.state)}
+          <small>${job?.error||size(job?.processed_bytes||0)+" / "+size(job?.bytes||0)}</small>
+          ${button("watch-job","查看任务","process",results.job,"small")}</div>`}
+        ${matches?matches.map(m=>button("micro-offset",m.kind.toUpperCase()+" · "+m.offset,"target",String(m.offset),"small")):value&&h`<pre class="readout">${value}</pre>`}
         ${matches&&!matches.length&&h`<p>未发现匹配签名</p>`}
         ${results.partial===true&&h`<small>达到扫描上限，仅显示部分候选。</small>`}
-        ${typeof results.uri==="string"&&button("open-file","查看切分产物","open",results.uri,"small")}</div>`}
+        ${typeof results.uri==="string"&&button("open-file",name==="hash"?"查看原件":"查看切分产物","open",results.uri,"small")}</div>`}
     </div>`
   }
   private lastSource=""
@@ -57,14 +65,16 @@ export class Micro {
       this.output=undefined
     }
     if(action==="micro-offset"){await this.app.jump({uri:this.lastSource,offset:Number(id),view:"hex"});return}
-    if(action==="micro-run"){
+    if(action==="micro-run"||action==="micro-recompute"){
       let opts:Dict={}
       if(this.group==="codec")opts={decode:v.direction==="decode",alphabet:v.alphabet||undefined}
       if(this.group==="time")opts={source:v.source,target:v.target,zone:v.zone}
       if(this.op==="carve")opts={offset:Number(v.offset),length:Number(v.length)}
       if(this.group==="vector")opts={key_hex:v.key_hex,iv_hex:v.iv_hex||"",unpad:!!v.unpad}
       this.lastSource=v.uri||""
-      this.output=await this.app.api.get("micro.run",{op:this.op,value:v.uri?"":v.value||"",uri:v.uri||undefined,options:opts})
+      this.output=await this.app.api.get("micro.run",{op:this.op,value:v.uri?"":v.value||"",uri:v.uri||undefined,options:opts,
+        background:action==="micro-recompute"})
+      if(this.output.queued)await this.app.load()
       if(this.group==="vector") {
         const key=document.querySelector<HTMLInputElement>("input[name=key_hex]")
         if(key)key.value=""

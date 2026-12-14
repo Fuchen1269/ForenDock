@@ -23,3 +23,5 @@ tools.run 与 tools.launch 可选 background。对大文件自动返回 {queued,
 clue.add 与 agent.task 支持可选 qid、uri、offset、line、table、entity。除题号外的位置参数需要 URI，实体须与原件、偏移及行号匹配。非空位置返回在 location 对象内，证据摘要单列 sha256。clue.list 和 agent.list 可用 qid 筛选。
 
 `analysis.timeline` 支持 `track`、`filter`、`uri`、`since`、`until` 和 `cursor`。范围包含端点，接受带时区的 ISO 8601 或 Unix 时间戳。按 `(秒, 纳秒, id, data.field)` 排序，`id` 为原始解析实体标识，`data.raw`、`utc`、`local`、`zone`、`epoch` 分别给出原字段值、UTC、案件时间、当前显示时区和 Unix 秒。一个实体可以包含多个事件。
+
+`micro.run` 在使用文件哈希时支持 `background=true` 强制后台复算。无缓存的大文件摘要由 `micro.run` 和 `gate.compute` 自动排队，返回 `queued=true`、`job` 和来源。`job.get` 用 `processed_bytes/bytes` 表示读取进度，成功时的 `value` 为完整小写摘要。需要大小写或切片时按相同参数再次调用 `gate.compute`。尚无复算结果时 `answer.verify` 和 `answer.submit` 返回 `accepted=false` 及 `job`，不会提交草稿。
