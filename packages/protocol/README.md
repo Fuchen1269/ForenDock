@@ -29,3 +29,5 @@ clue.add 与 agent.task 支持可选 qid、uri、offset、line、table、entity�
 `answer.submit` 在关联特定解析实体时可返回 `related`，元素包含 `role`、`uri` 和 `sha256`。对应的 DBC 矩阵、iOS 映射文件或派生对象也参与导出复核。
 
 `answer.list` 默认保留完整版本历史，`current=true` 按各题当前提交 ID 过滤后再分页，可与 `qid` 同时使用。证据链视图使用当前提交，历次提交按时间倒序独立翻页。
+
+`project.export` 返回 `id`、`generated` 和 `reports`。若 `reports=true`，索引包按当前提交生成 `answers.csv`、`answers.txt`、`answers.json` 和 `writeup.md`，`total`、`pending` 分别为总题数和未答数。若为假，`reason` 和包内 `report_status.json` 说明无赛题或需复核。`answer.json` 始终代表版本历史。`SHA256SUMS` 覆盖除自身外的全部文件。

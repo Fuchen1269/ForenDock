@@ -126,6 +126,23 @@ class EntityIndex:
             return self.search(uri=uri, cursor=cursor)
         return result("全景索引", self.ws.listing("analysis", cursor), self.path if self.path.exists() else None)
 
+    @staticmethod
+    def write_manifest(db, out):
+        out.write(encode({"version": 2, "generated": now()})[:-1] + b',"items":[')
+        for idx, (uri, summary) in enumerate(db.execute(
+                "SELECT id,body FROM docs JOIN nodes ON docs.id=nodes.uri "
+                "WHERE topic='analysis' AND is_current=1 ORDER BY id")):
+            if idx:
+                out.write(b",")
+            out.write(summary.encode()[:-1] + b',"entities":[')
+            for i, (body,) in enumerate(db.execute(
+                    "SELECT body FROM entities WHERE uri=? ORDER BY rowid", (uri,))):
+                if i:
+                    out.write(b",")
+                out.write(body.encode())
+            out.write(b"]}")
+        out.write(b"]}\n")
+
     def refresh(self):
         """Stream a complete, consistent snapshot via a second read-only connection."""
         import sqlite3
@@ -135,20 +152,7 @@ class EntityIndex:
             with tempfile.NamedTemporaryFile(dir=self.ws.root, delete=False) as out:
                 temp = Path(out.name)
                 try:
-                    out.write(encode({"version": 2, "generated": now()})[:-1] + b',"items":[')
-                    for idx, (uri, summary) in enumerate(db.execute(
-                            "SELECT id,body FROM docs JOIN nodes ON docs.id=nodes.uri "
-                            "WHERE topic='analysis' AND is_current=1 ORDER BY id")):
-                        if idx:
-                            out.write(b",")
-                        out.write(summary.encode()[:-1] + b',"entities":[')
-                        for i, (body,) in enumerate(db.execute(
-                                "SELECT body FROM entities WHERE uri=? ORDER BY rowid", (uri,))):
-                            if i:
-                                out.write(b",")
-                            out.write(body.encode())
-                        out.write(b"]}")
-                    out.write(b"]}\n")
+                    self.write_manifest(db, out)
                     out.flush()
                     os.fsync(out.fileno())
                     out.close()

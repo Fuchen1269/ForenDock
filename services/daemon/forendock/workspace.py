@@ -225,18 +225,30 @@ class CaseWorkspace:
                 self.db.execute("DELETE FROM events WHERE seq<=?", (seq - 10000,))
             return seq
 
-    def audit_snapshot(self):
+    def audit_snapshot(self, copy=None):
         path = self.logs / "audit.jsonl"
         private_dir(self.logs)
         with self.lock, tempfile.NamedTemporaryFile(dir=self.logs, delete=False) as f:
             tmp = Path(f.name)
             try:
                 previous = "0" * 64
-                for row in self.db.execute("SELECT * FROM audit ORDER BY seq"):
-                    if row["previous"] != previous or hashlib.sha256(encode(list(row)[:-1])).hexdigest() != row["checksum"]:
+                # Events have a shorter retention period than the audit chain.
+                # Check every payload that is still available against its commitment.
+                query = """SELECT a.*,e.body,e.kind AS event_kind,e.ts AS event_time
+                           FROM audit a LEFT JOIN events e USING(seq) ORDER BY a.seq"""
+                for seq, row in enumerate(self.db.execute(query), start=1):
+                    if (row["seq"] != seq or row["previous"] != previous or
+                            hashlib.sha256(encode(list(row)[:5])).hexdigest() != row["checksum"]):
                         raise Fault("审计摘要链校验失败")
+                    if row["body"] is not None and (row["event_kind"] != row["kind"] or
+                            row["event_time"] != row["ts"] or
+                            hashlib.sha256(row["body"].encode()).hexdigest() != row["payload_sha256"]):
+                        raise Fault("审计摘要与事件内容不匹配")
                     previous = row["checksum"]
-                    f.write(encode(dict(row)) + b"\n")
+                    line = encode({name: row[name] for name in row.keys()[:6]}) + b"\n"
+                    f.write(line)
+                    if copy is not None:
+                        copy.write(line)
                 f.close()
                 os.replace(tmp, path)
             finally:

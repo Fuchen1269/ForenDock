@@ -1,9 +1,11 @@
+import hashlib
 import json
 import tempfile
 import threading
 import time
 import unittest
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -173,6 +175,78 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(audit[0]["checksum"], audit[1]["previous"])
             for name in ("case.db", DESCRIPTOR, "ledger.sqlite"):
                 self.assertNotIn(name, z.namelist())
+
+    def test_export_uses_current_case_snapshot_instead_of_old_files(self):
+        label = self.base/"view.jpg"
+        label.write_bytes((self.source/"label.jpg").read_bytes())
+        self.query("case.import", path=str(label), wait=True)
+        uri = self.query("vfs.list", filter=label.name)["items"][0]["uri"]
+        self.query("questions.import", text="Q1 [鉴伪] 图片编号")
+        self.query("answer.submit", qid="Q1", value="A11", command="初查", uri=uri)
+        self.query("report.export", format="json")
+        self.query("answer.submit", qid="Q1", value="A17", command="复查", uri=uri)
+        root = self.s.ws.root
+        (root/"writeup.md").write_text("上一次导出")
+        (root/"case_manifest.json").write_text("{}")
+        data = self.hub.call("project.export", {"id": self.first})
+        self.assertTrue(data["data"]["reports"])
+        with zipfile.ZipFile(data["artifact_path"]) as z:
+            self.assertEqual(json.loads(z.read("answers.json")), {"Q1": "A17"})
+            self.assertIn("A17", z.read("writeup.md").decode())
+            self.assertEqual(len(json.loads(z.read("answer.json"))), 2)
+            manifest = json.loads(z.read("case_manifest.json"))
+            self.assertEqual(manifest["items"][0]["uri"], uri)
+            self.assertEqual(z.read("audit.jsonl"), (root/"logs/audit.jsonl").read_bytes())
+            sums = dict(line.split("  ")[::-1] for line in z.read("SHA256SUMS").decode().splitlines())
+            self.assertEqual(set(sums), set(z.namelist()) - {"SHA256SUMS"})
+            for name, checksum in sums.items():
+                self.assertEqual(hashlib.sha256(z.read(name)).hexdigest(), checksum)
+        self.assertEqual(json.loads((root/"answers.json").read_bytes()), {"Q1": "A11"})
+        self.assertEqual((root/"writeup.md").read_text(), "上一次导出")
+
+        label.write_bytes(b"changed")
+        invalid = self.hub.call("project.export", {"id": self.first})
+        self.assertFalse(invalid["data"]["reports"])
+        self.assertIn("复核", invalid["hints"][-1])
+        with zipfile.ZipFile(invalid["artifact_path"]) as z:
+            self.assertFalse(json.loads(z.read("report_status.json"))["reports"])
+            self.assertEqual(len(json.loads(z.read("answer.json"))), 2)
+            self.assertFalse(any(name.startswith(("answers.", "writeup.")) for name in z.namelist()))
+
+    def test_export_refuses_damaged_audit_and_never_publishes_partial_zip(self):
+        self.query("clue.add", text="演示线索")
+        self.s.ws.db.execute("UPDATE events SET body='{}' WHERE kind='CLUE_ADDED'")
+        with self.assertRaisesRegex(Fault, "事件内容"):
+            self.hub.call("project.export", {"id": self.first})
+        self.s.ws.db.execute("UPDATE audit SET previous='bad' WHERE seq=1")
+        with self.assertRaisesRegex(Fault, "审计摘要"):
+            self.hub.call("project.export", {"id": self.first})
+        self.assertEqual(list((self.root/"exports").iterdir()), [])
+
+    def test_export_keeps_original_case_pinned_without_blocking_other_cases(self):
+        self.query("clue.add", text="第一案")
+        entered, release = threading.Event(), threading.Event()
+        write = self.s.engine.index.write_manifest
+
+        def pause(db, stream):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            write(db, stream)
+
+        with patch.object(self.s.engine.index, "write_manifest", pause), ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(self.hub.call, "project.export", {"id": self.first})
+            try:
+                self.assertTrue(entered.wait(2))
+                self.query("project.create", name="另一案")
+                self.query("clue.add", text="只在第二案")
+                self.assertFalse(pending.done())
+                with self.assertRaisesRegex(Fault, "活动请求"):
+                    self.query("project.archive", id=self.first)
+            finally:
+                release.set()
+            with zipfile.ZipFile(pending.result(timeout=2)["artifact_path"]) as z:
+                self.assertEqual([r["text"] for r in json.loads(z.read("clue.json"))], ["第一案"])
+        self.query("project.archive", id=self.first)
 
     def test_job_state_and_retry(self):
         empty = self.base/"empty"

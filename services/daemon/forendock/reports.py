@@ -115,13 +115,11 @@ class Reports:
         return result("解题记录预览", preview(self.markdown(pairs), cursor, total=len(pairs),
                                            completed=sum(bool(a) for _, a in pairs)))
 
-    def export(self, format):
+    def render(self, pairs, format):
         if format not in ("md", "json", "csv", "txt"):
             raise Fault("导出格式应为 md、csv、txt 或 json")
-        pairs = self.snapshot(strict=True)
         answers = [(q["qid"], a["value"] if a else "") for q, a in pairs]
         name = "writeup.md" if format == "md" else "answers."+format
-        path = self.ws.root / name
         hints = []
         pending = sum(not a for _, a in pairs)
         if pending:
@@ -140,7 +138,14 @@ class Reports:
             if any(safe_cell(value) != value for _, value in answers):
                 hints.append("CSV 已转义公式前缀，原样提交请使用 JSON 或 TXT")
             content = buffer.getvalue().encode("utf-8-sig")
+        return name, content, hints
+
+    def export(self, format):
         with self.ws.transaction():
+            pairs = self.snapshot(strict=True)
+            name, content, hints = self.render(pairs, format)
+            path = self.ws.root / name
+            pending = sum(not a for _, a in pairs)
             atomic_write(path, content)
             self.ws.emit("REPORT_EXPORTED", {"name": name, "pending": pending})
         return result("导出完成", {"file": name, "total": len(pairs), "pending": pending}, path, hints)

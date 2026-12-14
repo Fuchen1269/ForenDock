@@ -2,16 +2,14 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import secrets
-import tempfile
 import threading
-import zipfile
 from collections import Counter
 from pathlib import Path
 
 from .board import clean_note
+from .case_package import export_case
 from .engine import demo_catalog
 from .questions import DEMO_QUESTIONS
 from .ipc import DESCRIPTOR
@@ -45,7 +43,7 @@ class ProjectHub:
         self.management = {"project.list": self.list, "project.create": self.create,
                            "project.open": self.open, "project.edit": self.edit,
                            "project.archive": self.archive, "project.delete": self.delete,
-                           "project.export": self.export, "project.demo": self.demo}
+                           "project.export": export_case, "project.demo": self.demo}
         if not self.records:
             self.create("本地案件")
         else:
@@ -119,7 +117,10 @@ class ProjectHub:
                     raise Fault("案件授权不允许此操作", -32003)
             if project is not None and project != case_id:
                 raise Fault("案件已切换，请刷新后重试", -32005)
-            if method in self.management:
+            if method == "project.export":
+                # Pin only the selected service for this potentially large snapshot.
+                case_id = params["id"]
+            elif method in self.management:
                 return self.management[method](**params)
             service = self._service(case_id)
             if capability is not None and method == "case.import":
@@ -137,6 +138,8 @@ class ProjectHub:
             record = self.records[case_id].copy()
             self.connections[case_id] += 1
         try:
+            if method == "project.export":
+                return self.management[method](self.root, service, record)
             reply = service.call(method, params)
             if method == "case.status":
                 reply["data"].update(project=case_id, name=record["name"])
@@ -204,31 +207,6 @@ class ProjectHub:
             self.records[id] = record
             raise
         return result("已移入回收目录，原件未改动", {"id": id}, dest)
-
-    def export(self, id):
-        ws = self._service(id).ws
-        folder = private_dir(self.root / "exports")
-        path = folder / f"{id}-{key()}.zip"
-        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
-            tmp = Path(f.name)
-            try:
-                with ws.lock, zipfile.ZipFile(f, "w", compression=zipfile.ZIP_DEFLATED) as package:
-                    package.writestr("project.json", encode(self.records[id]))
-                    package.write(ws.audit_snapshot(), "audit.jsonl")
-                    for topic in ("clue", "review", "question", "answer", "human", "calculation"):
-                        package.writestr(topic + ".json", encode(ws.docs(topic)))
-                    with package.open("evidence.jsonl", "w") as index:
-                        for node in ws.db.execute("SELECT uri,name,size,kind,sha256,source,is_current FROM nodes"):
-                            index.write(encode(dict(node)) + b"\n")
-                    for name in ("case_manifest.json", "writeup.md", "answers.csv", "answers.json", "answers.txt"):
-                        source = ws.root / name
-                        if source.is_file() and not source.is_symlink() and source.stat().st_nlink == 1:
-                            package.write(source, name)
-                f.close()
-                os.replace(tmp, path)
-            finally:
-                tmp.unlink(missing_ok=True)
-        return result("案件索引包已导出", {"id": id}, path, ["不含原件、会话授权和外部软件配置"])
 
     def demo(self):
         source = ROOT / "tests/fixtures/sample"
