@@ -171,10 +171,10 @@ def checksum(data):
     return 65535 - total
 
 
-def tcp_frame(body, seq, reply=False):
+def tcp_frame(body, seq, reply=False, source=43100, destination=80):
     a, b = bytes([192, 0, 2, 10]), bytes([198, 51, 100, 2])
     pair = b + a if reply else a + b
-    ports = (80, 43100) if reply else (43100, 80)
+    ports = (destination, source) if reply else (source, destination)
     tcp = pack(">HHIIBBHHH", *ports, seq, 1, 80, 24, 32768, 0, 0) + body
     check = checksum(pair + pack(">HH", 6, len(tcp)) + tcp)
     ip = pack(">BBHHHBBH", 69, 0, len(tcp) + 20, 1, 0x4000, 64, 6, 0) + pair
@@ -208,6 +208,49 @@ def captures():
     return classic, ng
 
 
+def network_sample():
+    """Inert offline PCAPNG bytes. No socket, live traffic, commands or executable payloads."""
+    def block(typ, data):
+        padded = data + bytes(-len(data) % 4)
+        return pack("<II", typ, len(padded)+12) + padded + pack("<I", len(padded)+12)
+
+    def tls(name):
+        ext = pack(">HHHBH", 0, 5+len(name), 3+len(name), 0, len(name)) + name
+        hello = b"\x03\x03" + bytes(32) + b"\0\0\2\x13\x01\1\0" + pack(">H", len(ext)) + ext
+        hs = b"\1"+len(hello).to_bytes(3, "big")+hello
+        return b"\x16\x03\x01"+pack(">H", len(hs))+hs
+
+    def dns():
+        body = (pack(">6H", 11, 256, 1, 0, 0, 0) +
+                b"\x07archive\x07example\x04test\0\0\1\0\1")
+        udp = pack(">4H", 52001, 53, 8+len(body), 0) + body
+        ip = (pack(">BBHHHBBH", 69, 0, len(udp)+20, 22, 0, 64, 17, 0)
+              + bytes([192, 0, 2, 10, 198, 51, 100, 2]))
+        return bytes.fromhex("0200000000010200000000020800") + ip[:10] + pack(">H", checksum(ip)) + ip[12:] + udp
+
+    capture = block(0x0a0d0d0a, pack("<IHHq", 0x1a2b3c4d, 1, 0, -1))
+    capture += block(1, pack("<HHI", 1, 0, 65535))
+    parts = (b'--fd\r\nContent-Disposition: form-data; name="document"; filename="fixture.png"\r\n'
+             b"Content-Type: image/png\r\n\r\n" + png() + b"\r\n--fd--\r\n")
+    header = (b"POST /upload HTTP/1.1\r\nHost: archive.example.test\r\n"
+              b"Content-Type: multipart/form-data; boundary=fd\r\nContent-Length: "
+              + str(len(parts)).encode() + b"\r\n\r\n")
+    upload = header+parts
+    packets = [dns(), tcp_frame(tls(b"archive.example.test"), 1, destination=443),
+               tcp_frame(upload[:60], 1), tcp_frame(upload[60:230], 61), tcp_frame(upload[230:], 231)]
+    for i, section in enumerate((b"east", b"west", b"north", b"south")):
+        packets += [tcp_frame(b"GET /"+section+b" HTTP/1.1\r\nHost: example.test\r\n\r\n", 1, source=43101+i),
+                    tcp_frame(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", 1, True, source=43101+i)]
+    packets.append(tcp_frame(b"POST /sync HTTP/1.1\r\nContent-Length: 100\r\n\r\n" + b"Z"*100, 1, source=43201))
+    packets.append(tcp_frame(b"Demo transcript: uid=fixture gid=fixture", 1, destination=62010))
+    for i in range(8):
+        packets.append(tcp_frame(b"", 1, destination=62020+i))
+    for i, frame in enumerate(packets):
+        ts = (EPOCH+i)*10**6
+        capture += block(6, pack("<IIIII", 0, ts >> 32, ts & 0xffffffff, len(frame), len(frame)) + frame)
+    return capture
+
+
 def disk():
     mbr = bytearray(512 * 4096)
     mbr[446:462] = pack("<B3sB3sII", 0, b"", 0x83, b"", 2048, 2048)
@@ -235,6 +278,7 @@ def generate(root=OUTPUT):
              "server.tar": server_tar(), "trace.pcap": classic, "trace.pcapng": ng,
              "mobile.apk": apk(), "disk.raw": disk()}
     files.update(tracks(EPOCH, png()))
+    files["network/events.pcapng"] = network_sample()
     expected = {"label": "A17", "gps": [30.25, 120.15], "duration": "2.75",
                 "posted": "101.25", "epoch": EPOCH, "beijing": "2024-01-01 08:00:00",
                 "png_sha256": hashlib.sha256(png()).hexdigest(),

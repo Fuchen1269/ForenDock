@@ -62,6 +62,7 @@ class Flow:
     retained: int = 0
     duplicates: int = 0
     truncated: bool = False
+    limit: int = PREFIX
 
     def add(self, seq, data):
         self.packets += 1
@@ -74,15 +75,15 @@ class Flow:
             if len(previous) >= len(data):
                 return
             self.retained -= len(previous)
-        if self.retained >= PREFIX or len(self.segments) >= 128:
+        if self.retained >= self.limit or len(self.segments) >= 128:
             self.truncated = True
             return
-        chunk = data[:PREFIX - self.retained]
+        chunk = data[:self.limit - self.retained]
         self.truncated |= len(data) > len(chunk)
         self.retained += len(chunk)
         self.segments[seq] = chunk
 
-    def summarize(self, addresses):
+    def contiguous(self):
         payload = bytearray()
         gap = False
         if self.segments:
@@ -97,6 +98,10 @@ class Flow:
                     gap = True
                     break
                 payload.extend(data[overlap:])
+        return bytes(payload), gap
+
+    def summarize(self, addresses):
+        payload, gap = self.contiguous()
         http = []
         for match in HTTP.finditer(payload):
             method, target, status = match.groups()
@@ -123,7 +128,8 @@ class Flow:
 
 
 class Capture:
-    def __init__(self):
+    def __init__(self, observer=None):
+        self.observer = observer
         self.count = self.octets = self.skipped = 0
         self.start = self.end = None
         self.counters = Counter()
@@ -183,6 +189,8 @@ class Capture:
         else:
             self.counters["ARP" if typ == 0x806 else "other_network"] += 1
             return
+        if self.observer is not None and proto in (6, 17):
+            self.observer.packet(bytes(src), bytes(dst), proto, trans, self.count, offset)
         if proto != 6:
             self.counters[{1: "ICMP", 17: "UDP", 58: "ICMPv6"}.get(proto, "other_ip")] += 1
             return
@@ -320,8 +328,8 @@ def pcapng(stream, cap):
             cap.packet(link, body[4:4+n], None, offset)
 
 
-def analyze(stream):
-    cap = Capture()
+def analyze(stream, observer=None):
+    cap = Capture(observer)
     signature = exact(stream, 4)
     if signature in PCAP:
         classic(stream, signature, cap)

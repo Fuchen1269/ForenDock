@@ -1,13 +1,13 @@
 """Offline analysis operators. Facts are stored locally and paged as bounded entities."""
 from __future__ import annotations
 
-from ..native import archives, configs, database, headers, media, pcap
+from ..native import archives, configs, database, headers, media
 from ..workspace import reader
 
-from . import binary_program, computer, mobile, server
+from . import binary_program, computer, mobile, network_pcap, server
 
 OPERATORS = (computer, mobile, server, binary_program)
-VERSION = "2.4"
+VERSION = "2.5"
 DISKS = {"raw", "qcow2", "vmdk", "vhd", "vhdx", "ewf"}
 
 
@@ -40,12 +40,7 @@ def analyze(ctx):
     if kind == "sqlite":
         ctx.add("server", "database", database.schema(path))
     if kind in ("pcap", "pcapng"):
-        with reader(path) as f:
-            summary = pcap.analyze(f)
-        flows = summary.pop("tcp_flows")
-        ctx.add("network_pcap", "capture", summary)
-        for flow in flows:
-            ctx.add("network_pcap", "tcp", flow, offset=flow["offset"])
+        network_pcap.analyze(ctx, path)
     if kind in ("zip", "apk", "tar") or (kind == "gzip" and path.name.lower().endswith((".tar.gz", ".tgz"))):
         with reader(path) as f:
             data = archives.Archive().scan(f, kind)
