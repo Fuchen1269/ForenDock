@@ -65,3 +65,6 @@
 - 流量赛道按 [DNS](https://www.rfc-editor.org/rfc/rfc1035.html)、[TLS SNI](https://www.rfc-editor.org/rfc/rfc6066.html) 和 [HTTP/1.1](https://www.rfc-editor.org/rfc/rfc9112.html) 的消息结构做被动离线分析。对象恢复预算每方向 1 MiB、总共 16 MiB，每方向只处理首个边界明确的 HTTP 对象。仅读取支持的图片、PDF 和短文本，不采用远端文件名。重组文件记录首包与文件偏移。多端口活动、重复失败、交互式输出或不透明请求只是复核信号。
 
 - 车联网仅处理已有离线文本。VIN 按 [49 CFR 565.15](https://www.law.cornell.edu/cfr/text/49/565.15) 的校验位规则检查，不能据此认定车辆身份。按 DBC 定义的符号、位序、比例和偏移解析物理量，支持简单多路复用。若有显式碰撞标志，则按日志时间生成前后五秒的抽样状态，完整解码时间线另存 JSONL，溯源单同时记录日志与 DBC 摘要。无对应矩阵时不猜测信号，频率变化等仅作为复核线索。
+
+- AI 鉴伪按 [PNG 规范](https://www.w3.org/TR/png-3/) 读取文本、校验块与压缩上限，按 [C2PA 2.2](https://spec.c2pa.org/specifications/specifications/2.2/specs/C2PA_Specification.html) 读取 JUMBF 层次、CBOR 声明及动作。未验证签名、证书或内容绑定。PNG、BMP 的局部差分与基线 JPEG 的 AC 系数网格仅用于预筛。EXIF 无偏移时单列设备本地时间，不直接认定时间被篡改。
+- 七赛道联合回归在一案中核验每条实体的可达性、分页去重、原件摘要与文件身份、派生来源记录及二次导入缓存。样本使用保留地址、无执行入口的二进制结构和静态捕获字节，不包含可用凭据或可执行攻击载荷。

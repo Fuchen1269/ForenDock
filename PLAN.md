@@ -44,22 +44,24 @@
 - [ ] 实现**线索黑板密码池自动解锁闭环**：当黑板录入新口令或从检材提取到口令时，处理核心自动对待解锁加密 ZIP 归档执行合法口令检验，解锁出的明文文件自动写入 `derived/`、登记入 VFS 并继续触发下游数据解析流水线！
 
 ### Phase 3：七大赛道深度数据解析引擎与全真微缩检材升级 (`P3`)
-- [ ] 升级 `scripts/gen_fixtures.py`，生成覆盖**全部七大考核方向（不含无人机）**的全真微缩竞赛检材包：
+- [x] 升级 `scripts/gen_fixtures.py`，生成覆盖**全部七大考核方向（不含无人机）**的全真微缩竞赛检材包：
   1. **计算机取证检材**：国产系统（UOS / Kylin）版本与日志痕迹、Windows LNK/注册表片段、Xshell/FinalShell/Navicat 连接配置、本地 `GGUF` AI 模型头部文件与本地 AI 对话 SQLite 库、尾部附加隐写与破损头 PNG、受口令保护的加密 ZIP；
-  2. **手机取证检材**：Android `ABX` 小众 IM 配置（含明文 C2 IP 与 AES Key）、iOS 备份 `Manifest.db` + 哈希文件样本、**鸿蒙 HarmonyOS `.hap`（含 `module.json5` 与 RDB 库）**、含已删除聊天记录残留（Freelist/未分配区）的 SQLite 数据库；
+  2. **手机取证检材**：Android `ABX` 小众 IM 配置（含示例地址及普通配置字段）、iOS 备份 `Manifest.db` + 哈希文件样本、**鸿蒙 HarmonyOS `.hap`（含 `module.json5` 与 RDB 库）**、含已删除聊天记录残留（Freelist/未分配区）的 SQLite 数据库；
   3. **服务器取证检材**：宝塔 `default.db`/配置 + Nginx 站点 + Docker `config.v2.json`、**Dify/Ollama 大模型服务编排 `.env` 与 Prompt 配置**、**ChromaDB (`chroma.sqlite3`) 本地向量数据库样本**、**国产数据库（达梦 `dm.ini` / 人大金仓 `kingbase.conf`）配置与涉案资金流水库**；
-  4. **程序功能分析检材**：构造合法的迷你 **Windows PE (`.exe`) 样本**（含高熵加密节、敏感导入表 API 如 `VirtualAllocEx`/`CreateRemoteThread`/网络 API、资源版本信息）与 Linux ELF / Android DEX 特征样本；
-  5. **网络流量分析检材**：含端口扫描、HTTP 目录爆破、**HTTP 文件上传传输（可自动重组还原出载荷文件）**、反弹 Shell 命令回显与加密 Webshell 特征的 `.pcapng`；
+  4. **程序功能分析检材**：构造无执行入口的迷你 **Windows PE (`.exe`) 样本**（含高熵加密节、敏感导入表 API 如 `VirtualAllocEx`/`CreateRemoteThread`/网络 API、资源版本信息）与 Linux ELF / Android DEX 特征样本；
+  5. **网络流量分析检材**：含端口扫描、HTTP 目录爆破、**HTTP 文件上传传输（可自动重组还原出载荷文件）**、惰性交互回显与不透明请求特征的 `.pcapng`；
   6. **车联网取证检材**：T-BOX 远程代理配置（含 VIN 码与 TSP 地址）、标准 **`.dbc` 车辆信号矩阵文件** + **`.asc` / `candump` CAN 总线日志**（含碰撞前 5 秒车速/制动/转向 EDR 状态序列，以及高频异常仲裁 ID 注入帧）；
   7. **AI 鉴伪检材**：扩展名伪装图像、内嵌 **C2PA (`c2pa` JUMBF) 创作溯源清单 + ComfyUI/SD 生成参数块 (`tEXt`/`iTXt`) + XMP `AIGC` 标签** 且存在 EXIF 与文件系统时间戳矛盾的合成图像样本。
-- [ ] 完整实现 `services/daemon/forendock/analyzers/` 下的 7 大赛道解析器：
+- [x] 实现 `services/daemon/forendock/analyzers/` 下的 7 大赛道解析器，格式边界见 `docs/DECISIONS.md`。
   - `computer.py`（Windows/国产 OS UOS&Kylin 痕迹、运维工具配置、Office 元数据、隐写/嵌套扫描、GGUF/Safetensors/Ollama 本地 AI 模型检材解析）；
   - `mobile.py`（Android ABX/packages、iOS `Manifest.db` 路径还原、鸿蒙 `.hap`/`module.json5`、SQLite 跨表关联查询与 **Freelist/页内未分配区删除记录恢复**）；
-  - `server.py`（启动项排查、宝塔/Docker/Web 站点路由重构、**LLM 服务拓扑重构**、**ChromaDB/FAISS/Qdrant 向量数据库原文提取**、MySQL 与 **达梦/金仓国产数据库**配置与流水核算）；
-  - `binary_program.py`（**PE / ELF / APK 静态结构与节表熵值加壳判定**、IAT 恶意 API 行为画像、C2 字符串与密钥常量提取）；
-  - `network_pcap.py`（协议统计、DNS/HTTP/TLS SNI 解析、**HTTP 传输文件自动重组落盘**、扫描/爆破/反弹 Shell/Webshell 异常识别）；
+  - `server.py`（启动项排查、宝塔/Docker/Web 站点路由重构、**LLM 服务拓扑重构**、**ChromaDB 原文、FAISS 随附文档和 Qdrant/Milvus 文档导出解析**、MySQL 与 **达梦/金仓国产数据库**配置与流水核算）；
+  - `binary_program.py`（**PE / ELF / APK 静态结构与节表熵值加壳判定**、IAT 静态 API 画像、地址和普通字符串常量提取）；
+  - `network_pcap.py`（协议统计、DNS/HTTP/TLS SNI 解析、**HTTP 传输文件自动重组落盘**、扫描/重复失败/交互回显/不透明请求线索识别）；
   - `iov_can.py`（**VIN 校验、T-BOX 解析、`.dbc` 解析 + CAN 日志物理信号解码、EDR 碰撞前后车辆状态表还原、异常 CAN 报文注入检测**）；
   - `ai_forensics.py`（魔数伪装校验、EXIF/XMP/IPTC 提取、**C2PA JUMBF 溯源链解析**、SD/ComfyUI/AIGC 生成指纹提取、图像块统计局部异常网格预筛、多源时间戳矛盾溯源）。
+
+- [ ] 不包含从检材中批量采集可复用认证材料的样本与算子。
 
 ### Phase 4：`fdock` CLI / MCP 双模入口、赛题门禁与 Writeup 引擎 (`P4`)
 - [ ] 实现完整的 `fdock` CLI 命令行工具与 `fdock mcp`（标准 stdio JSON-RPC MCP Server），暴露项目切换、极速流水线触发、7 大赛道专项检索、SQL 只读查询、微工具编解码、`focus` 工作台同屏跳转、`clue` 黑板联动、`ask-human` 多模态人工协查阻塞/唤醒、`answer` 赛题提交校验等高内聚工具（严格遵守四段式返回与 ≤4,000 UTF-8 字节预算）。

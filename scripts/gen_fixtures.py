@@ -15,9 +15,9 @@ from pathlib import Path
 from struct import pack
 
 if __package__:
-    from .fixture_tracks import tracks
+    from .fixture_tracks import media_samples, tracks
 else:
-    from fixture_tracks import tracks
+    from fixture_tracks import media_samples, tracks
 
 OUTPUT = Path(__file__).resolve().parents[1] / "tests/fixtures"
 EPOCH = 1_704_067_200
@@ -278,6 +278,7 @@ def generate(root=OUTPUT):
              "server.tar": server_tar(), "trace.pcap": classic, "trace.pcapng": ng,
              "mobile.apk": apk(), "disk.raw": disk()}
     files.update(tracks(EPOCH, png()))
+    files.update(media_samples(exif(), jpeg()))
     files["network/events.pcapng"] = network_sample()
     expected = {"label": "A17", "gps": [30.25, 120.15], "duration": "2.75",
                 "posted": "101.25", "epoch": EPOCH, "beijing": "2024-01-01 08:00:00",

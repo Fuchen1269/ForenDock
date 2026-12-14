@@ -252,3 +252,60 @@ BO_ 256 Motion: 8 Lab
                                             "proxy": "http://relay.example.test:8080"}),
             "vehicle/lab.dbc": matrix, "vehicle/drive.asc": "\n".join(asc)+"\n",
             "vehicle/drive.candump": "\n".join(dump)+"\n", "vehicle/drive.csv": "\n".join(csv)+"\n"}
+
+
+def c2pa_sample():
+    """Unsigned, structural JUMBF with claim and action data. Never a trust fixture."""
+    def box(typ, body):
+        return pack(">I", len(body)+8)+typ+body
+
+    def superbox(code, label, content):
+        uid = code + bytes.fromhex("00110010800000aa00389b71")
+        return box(b"jumb", box(b"jumd", uid + b"\x03" + label.encode() + b"\0") + content)
+
+    def cbor_text(value):
+        data = value.encode()
+        return (bytes([0x60+len(data)]) if len(data) < 24 else bytes([0x78, len(data)])) + data
+
+    claim = (b"\xa2" + cbor_text("claim_generator")+cbor_text("ForenDock Fixture")
+             + cbor_text("dc:title")+cbor_text("Unsigned sample"))
+    actions = {"actions": [{"action": "c2pa.created", "softwareAgent": "ComfyUI",
+                            "digitalSourceType": "trainedAlgorithmicMedia", "when": "2099-01-01T00:00:00Z"},
+                           {"action": "c2pa.edited", "softwareAgent": "Local fixture writer"}]}
+    assertions = superbox(b"c2as", "c2pa.assertions",
+                          superbox(b"json", "c2pa.actions", box(b"json", json.dumps(actions).encode())))
+    content = assertions + superbox(b"c2cl", "c2pa.claim", box(b"cbor", claim))
+    return superbox(b"c2pa", "c2pa", superbox(b"c2ma", "urn:uuid:00000000-0000-4000-8000-000000000017", content))
+
+
+def media_samples(exif, jpeg):
+    import zlib
+
+    def chunk(typ, data):
+        return pack(">I", len(data))+typ+data+pack(">I", zlib.crc32(typ+data))
+
+    xmp = (b'<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" '
+           b'xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:demo="urn:fd:demo">'
+           b'<rdf:RDF><rdf:Description xmp:CreatorTool="ComfyUI" xmp:CreateDate="2099-01-01T00:00:00Z" '
+           b'demo:AIGC="synthetic"/></rdf:RDF></x:xmpmeta>')
+    pixels = bytearray()
+    for y in range(64):
+        pixels.append(0)
+        for x in range(64):
+            special = 32 <= x < 40 and 24 <= y < 32
+            pixels.append((255 if (x+y)%2 else 0) if special else (x+y)//2)
+    workflow = json.dumps({"7": {"class_type": "KSampler", "inputs": {"steps": 18}}}).encode()
+    tagged = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", pack(">IIBBBBB", 64, 64, 8, 0, 0, 0, 0))
+              + chunk(b"eXIf", exif[6:].replace(b"2024:01:01", b"2099:01:01"))
+              + chunk(b"iTXt", b"XML:com.adobe.xmp" + bytes(5) + xmp)
+              + chunk(b"tEXt", b"parameters\0Fixture\nSteps: 18, Sampler: Euler, CFG scale: 6, Seed: 17")
+              + chunk(b"iTXt", b"workflow\0\x01\0\0\0" + zlib.compress(workflow))
+              + chunk(b"caBX", c2pa_sample()) + chunk(b"IDAT", zlib.compress(pixels))
+              + chunk(b"IEND", b""))
+    iptc = b"Photoshop 3.0\0" + b"8BIM\x04\x04\0\0" + pack(">I", 10) + b"\x1c\x02\x50\0\x05FDLab"
+    labeled = jpeg[:2] + b"\xff\xed" + pack(">H", len(iptc)+2) + iptc + jpeg[2:]
+    pcm = b"".join(pack("<h", (i%32-16)*700) for i in range(8000))
+    body = (b"WAVEfmt " + pack("<IHHIIHH", 16, 1, 1, 8000, 16000, 2, 16)
+            + b"data" + pack("<I", len(pcm))+pcm)
+    return {"media/declared-photo.jpg": tagged, "media/iptc.jpg": labeled,
+            "media/voice.wav": b"RIFF" + pack("<I", len(body)) + body + b"NOTE"}
