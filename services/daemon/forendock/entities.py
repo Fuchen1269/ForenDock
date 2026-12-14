@@ -98,16 +98,16 @@ class EntityIndex:
             raise Fault("未知赛道")
         if uri:
             uri = self.ws.node(uri)["uri"]
-        sql = """SELECT e.id,e.uri,e.body,n.name FROM entities e JOIN nodes n USING(uri)
+        sql = """SELECT e.id,e.uri,e.body,n.name,n.relative FROM entities e JOIN nodes n USING(uri)
                  WHERE n.is_current=1 AND (? IS NULL OR e.track=?) AND (? IS NULL OR e.uri=?) AND (? IS NULL OR e.kind=?)
-                   AND (?='' OR instr(lower(e.body),lower(?)) OR instr(lower(n.name),lower(?)))
+                   AND (?='' OR instr(lower(e.body),lower(?)) OR instr(lower(n.relative),lower(?)))
                  ORDER BY e.rowid LIMIT 51 OFFSET ?"""
         with self.ws.lock:
             rows = self.ws.db.execute(sql, (track, track, uri, uri, kind, kind, filter, filter, filter, cursor)).fetchall()
 
         def expose(row):
             fact = json.loads(row["body"])
-            return dict(fact, id=row["id"], uri=row["uri"], name=row["name"][:120],
+            return dict(fact, id=row["id"], uri=row["uri"], name=row["name"][:120], relative=row["relative"][-120:],
                         data=compact(fact["data"]))
 
         return result("赛道解析结果", page((expose(row) for row in rows), cursor),

@@ -10,7 +10,7 @@ export interface Job {
   cached:number, warnings:number, stages:Record<string,number>, error?:string, elapsed_ms?:number, created:string
 }
 export interface Entity {
-  id:string, name:string, uri:string, track:Track, type:string, offset:number, line?:number, data:Dict
+  id:string, name:string, relative?:string, uri:string, track:Track, type:string, offset:number, line?:number, data:Dict
 }
 export interface Settings {
   agent:string, endpoint:string, model:string, watch_imports:boolean, follow_agent:boolean,

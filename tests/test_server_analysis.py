@@ -3,12 +3,49 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from forendock.analyzers.server import db_config, service_env
+from forendock.analyzers.server import compose, db_config, service_env, service_links
 from forendock.service import Service
 from scripts.gen_fixtures import OUTPUT
 
 
 class ServiceAnalysis(unittest.TestCase):
+    def test_compose_dependencies_are_file_local(self):
+        rows = compose("""services:
+    api:
+        image: sample/api:1
+        networks:
+            backend:
+                aliases: [gateway]
+        depends_on:
+            model:
+                condition: service_healthy
+            db:
+                condition: service_started
+    model:
+        networks: [backend]
+        depends_on:
+            - api
+    worker:
+        depends_on: [cache]
+    cache:
+        image: cache:one
+    cache:
+        image: cache:two
+networks:
+    outside:
+""")
+        deps = dict(service_links(rows))
+        self.assertEqual(len(deps), 4)
+        self.assertEqual(deps[8]["state"], "cycle")
+        self.assertEqual(deps[8]["condition"], "service_healthy")
+        self.assertEqual(deps[8]["dependency_line"], 12)
+        self.assertEqual(deps[8]["shared_networks"], ["backend"])
+        self.assertEqual(deps[10]["state"], "unresolved")
+        self.assertEqual(deps[15]["state"], "cycle")
+        self.assertEqual(deps[17]["state"], "ambiguous")
+        self.assertNotIn("dependency_image", deps[17])
+        self.assertEqual(list(service_links(compose("services:\n  db:\n    image: local/db\n"))), [])
+
     def test_topology(self):
         with tempfile.TemporaryDirectory() as tmp:
             s = Service(tmp)
@@ -23,6 +60,10 @@ class ServiceAnalysis(unittest.TestCase):
                 self.assertEqual(facts("panel_site")[0]["domain"], "shop.example.test")
                 self.assertEqual(len(facts("compose_service")), 3)
                 self.assertEqual(facts("compose_service")[0]["depends_on"], ["vectors", "model"])
+                links = facts("service_link")
+                self.assertEqual([r["dependency"] for r in links], ["vectors", "model"])
+                self.assertEqual([r["dependency_line"] for r in links], [11, 8])
+                self.assertTrue(all(r["state"] == "declared" and r["service_line"] == 2 for r in links))
                 hosts = {v for doc in facts("llm_service") for v in doc["services"]}
                 self.assertTrue({"ollama", "qdrant", "dify", "vllm", "fastgpt"} <= hosts)
                 self.assertIn("设备编号", facts("prompt")[0]["text"])

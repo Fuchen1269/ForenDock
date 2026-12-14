@@ -51,7 +51,7 @@ export class Timeline {
       <button type="button" data-act="time-pick" data-id="${id}" title="选取时间计算秒差" aria-pressed="${String(!!selected)}">
         <b>${stamp(data.local)}</b><small>${stamp(data.utc)} UTC</small></button>
       <div><strong>${data.label}</strong>${badge(trackName[item.track],"blue")}
-        <p>${item.name}</p><code>${data.field} = ${data.raw}</code></div>
+        <p>${item.relative||item.name}</p><code>${data.field} = ${data.raw}</code></div>
       <aside>${ib("time-source","定位来源","target",id)}${ib("time-bind","绑定到赛题","evidence",id)}</aside>
     </article>`
   }

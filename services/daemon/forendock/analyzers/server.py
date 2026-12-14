@@ -66,36 +66,121 @@ def service_env(text, path):
 
 
 def compose(text):
-    """Read the services/image/ports/networks subset. Never expand host environment variables."""
+    """Read a bounded Compose subset without executing YAML tags or expanding variables."""
     entries = []
-    active, block, entry = False, "", None
-    for line in text.splitlines()[:10000]:
+    active, block, entry, dependency = False, "", None, None
+    service_depth = prop_depth = item_depth = None
+
+    def add(value, number):
+        pattern = r"[\w.:-]{1,160}(?:/(?:tcp|udp))?" if block == "ports" else r"[\w.-]{1,100}"
+        item = safe_name(value.strip().strip("'\""), pattern)
+        if not item or len(entry[block]) >= 20:
+            entry["partial"] = True
+            return None
+        if item not in entry[block]:
+            entry[block].append(item)
+            if block == "depends_on":
+                entry["dependency_lines"][item] = number
+        return item
+
+    for number, line in enumerate(text.splitlines()[:10000], 1):
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         depth = len(line) - len(line.lstrip())
         value = line.strip().split("#", 1)[0].strip()
         if depth == 0:
             active = value == "services:"
+            service_depth, entry = None, None
             continue
         if not active:
             continue
-        if depth == 2 and re.fullmatch(r"[\w.-]{1,100}:", value):
-            entry = {"name": value[:-1], "ports": [], "networks": [], "depends_on": []}
-            entries.append(entry)
+        if service_depth is None:
+            service_depth = depth
+        if depth == service_depth:
             if len(entries) >= 100:
+                entries[-1]["partial"] = True
                 break
-        elif entry is not None and depth == 4:
-            block, _, data = value.partition(":")
+            prop_depth, entry = None, None
+            if not re.fullmatch(r"[\w.-]{1,100}:", value):
+                continue
+            entry = {"name": value[:-1], "ports": [], "networks": [], "depends_on": [],
+                     "line": number, "dependency_lines": {}, "conditions": {}}
+            entries.append(entry)
+            continue
+        if entry is None or depth < service_depth:
+            continue
+        if prop_depth is None:
+            prop_depth = depth
+        if depth == prop_depth:
+            block, sep, data = value.partition(":")
+            item_depth, dependency = None, None
+            if not sep:
+                block = ""
+                continue
             if block == "image" and (image := safe_name(data.strip().strip("\"'"))):
                 entry["image"] = image
-            elif block in ("networks", "depends_on"):
-                entry[block] = [item for v in data.strip().strip("[]").split(",")
-                                if (item := safe_name(v.strip().strip("'\"")))][:20]
-        elif entry is not None and block in ("ports", "networks", "depends_on") and value.startswith("- "):
-            item = safe_name(value[2:].strip().strip("'\""))
-            if item and len(entry[block]) < 20:
-                entry[block].append(item)
+            elif block in ("networks", "depends_on", "ports") and data.strip():
+                if data.strip().startswith("[") and data.strip().endswith("]"):
+                    for value in data.strip()[1:-1].split(",")[:21]:
+                        if value.strip():
+                            add(value, number)
+                else:
+                    entry["partial"] = True
+            continue
+        if depth < prop_depth or block not in ("ports", "networks", "depends_on"):
+            continue
+        if item_depth is None:
+            item_depth = depth
+        if depth == item_depth:
+            dependency = None
+            if value.startswith("- "):
+                add(value[2:], number)
+            elif block in ("depends_on", "networks") and value.endswith(":"):
+                dependency = add(value[:-1], number)
+            else:
+                entry["partial"] = True
+        elif block == "depends_on" and dependency and value.startswith("condition:"):
+            condition = value.split(":", 1)[1].strip().strip("\"'")
+            if condition in ("service_started", "service_healthy", "service_completed_successfully"):
+                entry["conditions"][dependency] = condition
+            else:
+                entry["partial"] = True
     return entries
+
+
+def service_links(entries):
+    """Only resolve explicit dependencies in this file. Equal port numbers prove no relationship."""
+    services, duplicates = {}, set()
+    for row in entries:
+        name = row["name"]
+        if name in services:
+            duplicates.add(name)
+        services[name] = row
+
+    def cyclic(source, target):
+        pending, seen = [target], set()
+        while pending:
+            name = pending.pop()
+            if name == source:
+                return True
+            if name not in seen and name in services and name not in duplicates:
+                seen.add(name)
+                pending.extend(services[name]["depends_on"])
+        return False
+
+    for row in entries:
+        name = row["name"]
+        for target in row["depends_on"]:
+            ref = services.get(target)
+            ambiguous = name in duplicates or target in duplicates
+            state = ("ambiguous" if ambiguous else "unresolved" if not ref else
+                     "cycle" if cyclic(name, target) else "declared")
+            link = {"service": name, "dependency": target, "state": state, "image": row.get("image"),
+                    "condition": row["conditions"].get(target), "service_line": row["line"]}
+            if ref and not ambiguous:
+                link.update(dependency_image=ref.get("image"), dependency_line=ref["line"],
+                            shared_networks=sorted(set(row["networks"]).intersection(ref["networks"])))
+            yield row["dependency_lines"][target], link
 
 
 def document_rows(name, raw):
@@ -191,8 +276,11 @@ def analyze(ctx):
     if name == ".env" or name.endswith(".env"):
         ctx.add(TRACK, "llm_service", service_env(text, rel))
     if name in ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"):
-        for item in compose(ctx.read(2**20).decode("utf8", "replace")):
-            ctx.add(TRACK, "compose_service", item)
+        entries = compose(ctx.read(2**20).decode("utf-8-sig", "replace"))
+        for item in entries:
+            ctx.add(TRACK, "compose_service", item, line=item["line"])
+        for line, item in service_links(entries):
+            ctx.add(TRACK, "service_link", item, line=line)
     if name in ("prompt.txt", "system_prompt.txt", "prompt.md") and not SENSITIVE.search(text):
         ctx.add(TRACK, "prompt", {"text": text[:600], "partial": ctx.node["size"] > len(text[:600].encode())})
     if name.endswith((".service", ".timer")):

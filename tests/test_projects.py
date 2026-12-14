@@ -231,6 +231,8 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(self.wait_job(job)["state"], "SUCCEEDED")
         rows = self.query("vfs.list")["items"]
         self.assertEqual({r["relative"] for r in rows}, {"one/etc/os-release", "two/etc/os-release"})
+        os_fact, = self.query("analysis.search", kind="os", filter="two/etc")["items"]
+        self.assertEqual(os_fact["relative"], "two/etc/os-release")
         retry = self.query("job.retry", id=ids[0])
         self.assertEqual(self.wait_job(retry["id"])["origin"], "imports")
 

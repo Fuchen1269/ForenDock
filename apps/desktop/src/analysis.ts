@@ -10,7 +10,7 @@ const labels:Record<string,string>={
   registry:"注册表",shortcut:"Windows 快捷方式",pdf:"PDF 元数据",office:"文档属性与批注",trailing_data:"尾部附加数据",
   abx:"Android ABX",android_boot:"启动时间",android_build:"系统属性",android_package:"应用包",ios_file:"iOS 路径还原",ios_backup:"iOS 备份",
   harmony_module:"鸿蒙模块",harmony_preferences:"鸿蒙首选项",arkdata:"鸿蒙 ArkData",sqlite_pages:"SQLite 页结构",residual:"删除残留候选",
-  llm_service:"模型服务",compose_service:"服务编排",prompt:"提示词配置",document:"向量库文档",vector_store:"向量存储",vector_index:"向量索引",
+  llm_service:"模型服务",compose_service:"服务编排",service_link:"服务依赖",prompt:"提示词配置",document:"向量库文档",vector_store:"向量存储",vector_index:"向量索引",
   rdbms:"数据库实例",database:"SQLite 表",sql_dump:"SQL 结构",ledger:"资金流水",startup:"启动项",web:"站点配置",proxy:"反向代理",panel:"宝塔面板",
   panel_site:"建站记录",docker:"Docker 容器",cron:"定时计划",timezone:"系统时区",history:"操作统计",
   pe:"PE 文件画像",imports:"导入表",section:"节表熵值",elf:"ELF 文件画像",apk:"APK 包结构",dex:"DEX 常量与校验",network_literals:"网络常量",
@@ -22,7 +22,7 @@ const labels:Record<string,string>={
 const kinds:Record<Track,string[]>={
   computer:["model","model_manifest","ollama","local_chat","os","boot_log","connection","shortcut","registry","office","pdf","disk","embedded_signature","review"],
   mobile:["abx","ios_file","ios_backup","harmony_module","arkdata","residual","sqlite_pages","android_build","android_package","android_boot"],
-  server:["llm_service","compose_service","prompt","document","vector_store","vector_index","rdbms","ledger","panel_site","web","proxy","docker","startup","database","cron","history"],
+  server:["service_link","llm_service","compose_service","prompt","document","vector_store","vector_index","rdbms","ledger","panel_site","web","proxy","docker","startup","database","cron","history"],
   binary_program:["pe","section","imports","elf","apk","dex","network_literals"],
   network_pcap:["capture","traffic_review","http_file","dns","tls_sni","tcp"],
   iov_can:["edr","can_summary","can_review","can_pending","can_frame","tbox","dbc"],
@@ -48,6 +48,9 @@ const fields:Record<string,string>={
   dtypes:"数据类型",metadata_count:"元数据项",units:"单位",first_booked:"最早记录",last_booked:"最晚记录",
   frames:"有效帧",invalid:"无效帧",window_frames:"窗口内帧数",displayed_frames:"抽样帧数",trigger:"触发时刻",
   channel:"通道",reasons:"复核原因",matrix:"信号矩阵",mux:"多路复用",
+  services:"服务组件",networks:"网络",depends_on:"声明依赖",ports:"端口映射",endpoints:"服务参数",
+  conditions:"依赖条件",dependency_lines:"依赖声明行",image:"镜像",line:"定义行",hosts:"站点域名",
+  roots:"文档根目录",route:"路由",upstream:"反向代理目标",documents:"文档数",
 }
 const flags:Record<string,string>={rate_change:"频率突变",jump:"信号跳变",range:"超出量程",unknown_id:"未知帧 ID",out_of_order:"时间倒序"}
 const frameGroup=(e:Entity)=>JSON.stringify([e.uri,e.data.channel,e.data.id])
@@ -124,6 +127,38 @@ export class Analysis {
     const group=rows.some(e=>frameGroup(e)===this.matrixUri)?this.matrixUri:rows.length?frameGroup(rows[0]):""
     return rows.filter(e=>frameGroup(e)===group).sort((a,b)=>Number(a.data.relative_seconds)-Number(b.data.relative_seconds))
   }
+  deployments(){
+    const links=this.entries.filter(e=>e.type==="service_link")
+    const byFile=new Map<string,Entity[]>()
+    for(const e of links){
+      if(!byFile.has(e.uri))byFile.set(e.uri,[])
+      byFile.get(e.uri)!.push(e)
+    }
+    const states:Record<string,string>={unresolved:"本文件未定义",cycle:"循环依赖",ambiguous:"服务重名",declared:"已声明"}
+    const conditions:Record<string,string>={service_started:"已启动",service_healthy:"健康检查通过",service_completed_successfully:"成功退出"}
+    function endpoint(e:Entity,target=false){
+      const data=e.data
+      const name=target?data.dependency:data.service
+      const image=target?data.dependency_image:data.image
+      const line=target?data.dependency_line:data.service_line
+      const node=h`${icon(target?"layers":"server",16)}<span><strong>${name}</strong><small>${image||"未指定镜像"}</small></span>
+        ${line&&h`<code>L${line}</code>`}`
+      return line?h`<button class="deploy-node" data-act="fact-${target?"target":"origin"}" data-id="${e.id}" title="定位服务定义">${node}</button>`:
+        h`<div class="deploy-node missing">${node}</div>`
+    }
+    return Array.from(byFile.values()).map(group=>h`<article class="finding deploy">
+      <header><h3>服务依赖</h3><small class="clip">${group[0].relative||group[0].name}</small><span class="spacer"></span>${badge(group.length+" 条声明","blue")}</header>
+      ${group.map(e=>h`<section class="deploy-row" data-row="entity" data-index="${this.entries.indexOf(e)}">
+        <div>${endpoint(e)}<span class="deploy-arrow">依赖${icon("arrow",19)}</span>${endpoint(e,true)}</div>
+        <footer>${badge(states[String(e.data.state)]||"待核对",e.data.state==="declared"?"green":"amber")}
+          <button class="source" data-act="fact-source" data-id="${e.id}">第 ${e.line} 行</button>
+          ${Array.isArray(e.data.shared_networks)&&e.data.shared_networks.map(n=>badge(n,"blue"))}
+          ${e.data.condition&&h`<small>条件 · ${conditions[String(e.data.condition)]}</small>`}
+          <span class="spacer"></span>${ib("fact-pin","钉入黑板","pin",e.id)}${ib("fact-bind","绑定到赛题","evidence",e.id)}${ib("fact-view","查看依赖证据","more",e.id)}
+        </footer></section>`)}
+      <small>按单份 Compose 文件关联。点选节点查看定义，点行号查看依赖声明。实际运行状态待核对。</small>
+    </article>`)
+  }
   chart(){
     const points=this.series
     if(!points.length)return h``
@@ -169,7 +204,7 @@ export class Analysis {
     </article>`
   }
   render() {
-    const sorted=this.entries.filter(e=>e.type!=="edr").sort((a,b)=>this.priority(a)-this.priority(b))
+    const sorted=this.entries.filter(e=>e.type!=="edr"&&e.type!=="service_link").sort((a,b)=>this.priority(a)-this.priority(b))
     const types=Array.from(new Set([...kinds[this.track],...this.entries.map(e=>e.type),"signature","warning"]))
     return h`<div class="bench-section">
       <div class="bench-filters">
@@ -184,7 +219,7 @@ export class Analysis {
         ${this.uri&&button("clear-facts",this.app.name(this.uri),"close","","small subtle")}
       </div>
       <div class="bench-scroll" data-scroll="results-${this.track}-${this.kind}-${this.term}">
-        ${this.chart()}${sorted.map(e=>this.card(e))}
+        ${this.chart()}${this.deployments()}${sorted.map(e=>this.card(e))}
         ${this.entries.length===0&&empty(this.app.busy.length?"正在生成赛道索引":"此范围暂无解析结果",this.app.totalFiles?"选择其他类型或清除筛选":button("import","导入检材","upload"),"search")}
         ${this.next!==null&&button("analysis-more","加载更多","down","","full")}
       </div>
@@ -195,7 +230,7 @@ export class Analysis {
     const warn=["warning","traffic_review","extension_mismatch","review","can_review","can_pending"].includes(e.type)
     return h`<article class="finding ${warn?"hint":""}" data-row="entity" data-index="${this.entries.indexOf(e)}">
       <header><div class="grow"><h3>${warn&&icon("warn",15)}${labels[e.type]||e.type}</h3>
-        <button class="source" data-act="fact-source" data-id="${e.id}" title="${e.uri}">${e.name} · ${e.line?"行 "+e.line:"0x"+e.offset.toString(16)}</button></div>
+        <button class="source" data-act="fact-source" data-id="${e.id}" title="${e.uri}">${e.relative||e.name} · ${e.line?"行 "+e.line:"0x"+e.offset.toString(16)}</button></div>
         ${ib("fact-pin","钉入黑板","pin",e.id)}${ib("fact-bind","绑定到赛题","evidence",e.id)}${ib("fact-view","查看完整摘要","more",e.id)}</header>
       ${details(e)}
       ${typeof derived==="string"&&h`<div class="row">${button("open-file",e.data.mapped_uri?"打开映射原件":"查看派生件","open",derived,"small subtle")}</div>`}
@@ -214,6 +249,11 @@ export class Analysis {
         const e=this.entries.find(f=>f.id===id)
         if(e){
           const ref=this.app.ref(e)
+          if(action==="fact-target"||action==="fact-origin"){
+            const line=Number(action==="fact-target"?e.data.dependency_line:e.data.service_line)
+            if(e.type==="service_link"&&line>0)await this.app.jump({uri:e.uri,view:"text",line})
+            return
+          }
           if(action==="fact-source")await this.app.jump(ref)
           if(action==="fact-view")modal(labels[e.type]||e.type,h`<pre class="readout">${pretty(e)}</pre><footer>${button("fact-agent","@ 发给 Agent","send",id)}${button("fact-bind","绑定到赛题","evidence",id,"primary")}</footer>`,true)
           if(action==="fact-bind"){document.querySelector<HTMLDialogElement>("dialog[open]")?.close();await this.app.bind(ref)}

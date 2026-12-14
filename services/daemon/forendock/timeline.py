@@ -98,7 +98,7 @@ class Timeline:
             conditions.append("t.uri=?")
             args.append(self.ws.node(uri)["uri"])
         if filter:
-            conditions.append("(instr(lower(n.name),lower(?)) OR instr(lower(t.label),lower(?)) "
+            conditions.append("(instr(lower(n.relative),lower(?)) OR instr(lower(t.label),lower(?)) "
                               "OR instr(lower(t.field),lower(?)) OR instr(t.raw,?))")
             args.extend([filter]*4)
         if since:
@@ -111,7 +111,7 @@ class Timeline:
                 raise Fault("起始时间晚于截止时间")
             conditions.append("(t.sec,t.nano)<=(?,?)")
             args.extend(end)
-        sql = """SELECT t.*,n.name,e.kind,json_extract(e.body,'$.offset') AS offset,
+        sql = """SELECT t.*,n.name,n.relative,e.kind,json_extract(e.body,'$.offset') AS offset,
                  json_extract(e.body,'$.line') AS line
                  FROM clock_events t JOIN nodes n ON t.uri=n.uri JOIN entities e ON e.id=t.entity WHERE """
         sql += " AND ".join(conditions) + " ORDER BY t.sec,t.nano,t.entity,t.field LIMIT 51 OFFSET ?"
@@ -127,7 +127,7 @@ class Timeline:
             except (OverflowError, ValueError):
                 local = None
             row = {"id": r["entity"], "uri": r["uri"], "name": r["name"][:120],
-                   "track": r["track"], "type": "timeline", "offset": r["offset"],
+                   "track": r["track"], "type": "timeline", "offset": r["offset"], "relative": r["relative"][-120:],
                    "data": {"kind": r["kind"], "field": r["field"], "label": r["label"],
                             "raw": r["raw"], "utc": utc, "local": local, "zone": zone, "epoch": value}}
             if r["line"] is not None:
