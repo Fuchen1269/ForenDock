@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::{
     env, fs,
     io::{self, Read, Write},
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
     path::PathBuf,
     sync::Arc,
     thread,
@@ -175,7 +175,15 @@ X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nCross-Origin-Resourc
 Content-Security-Policy: {CSP}\r\n\r\n",
             data.len()
         )?;
-        stream.write_all(&data)
+        stream.write_all(&data)?;
+        // An early rejection can race a body sent in a separate TCP segment.
+        // Finish the response first and drain a bounded tail without interpreting it.
+        if code != 200 {
+            stream.shutdown(Shutdown::Write)?;
+            stream.set_read_timeout(Some(Duration::from_millis(150)))?;
+            let _ = io::copy(&mut stream.take(12288), &mut io::sink());
+        }
+        Ok(())
     }
 }
 

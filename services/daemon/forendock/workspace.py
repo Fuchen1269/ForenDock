@@ -35,13 +35,15 @@ def private_dir(path: Path) -> Path:
     return path
 
 
-def atomic_write(path: Path, content: bytes):
+def atomic_write(path: Path, content: bytes, *, executable=False):
     """Replace only a managed workspace entry. Never follow a previous destination."""
     private_dir(path.parent)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         src = Path(f.name)
         try:
             f.write(content)
+            if executable:
+                os.fchmod(f.fileno(), 0o700)
             f.flush()
             os.fsync(f.fileno())
             f.close()

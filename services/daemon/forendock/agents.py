@@ -1,6 +1,7 @@
 """Local CLI agent adapters. No model process, uploaded evidence or shell evaluation."""
 from __future__ import annotations
 
+import os
 import re
 import shlex
 import sys
@@ -72,6 +73,9 @@ class AgentBridge:
         # Emit a ready-to-copy command string only. Never run the host implicitly.
         command = f"cd {shlex.quote(str(folder))} && {shlex.quote(entry or executable)}"
         atomic_write(path, config(host, argv))
+        if os.name == "posix":
+            launcher = '#!/bin/sh\nexec ' + shlex.join(prefix) + ' "$@"\n'
+            atomic_write(folder / "fdock", launcher.encode(), executable=True)
         copied = []
         for meta, _, text in local_skills():
             dest = folder / local / "skills" / meta["id"] / "SKILL.md"
@@ -80,8 +84,9 @@ class AgentBridge:
         instructions = f"""# 证枢 · 案件 {self.ws.root.name}
 
 从此目录使用当前案件的 forendock MCP。需要先按宿主规则信任本地项目。
-如宿主未启用 MCP，用下面的等价命令查看任务。
+下列命令前缀已绑定本案。技能中的 ./fdock 在 macOS 和 Linux 可直接在当前目录执行，其他平台使用下方 Python 命令替换 ./fdock。
 
+    {shlex.join(prefix)} case status
     {shlex.join(prefix + ["agent", "list", "--host", host])}
 
 1. 调用 fdock_agent 的 list 操作，按 {host} 过滤。仅处理本案 QUEUED 项，领取时置为 RUNNING。

@@ -42,7 +42,8 @@ def abx() -> bytes:
             + b"\x24" + utf("西湖 & 西溪") + b"\x33\x00\x01"
             + b"\x32" + intern("int") + b"\x2f\x00\x02" + utf("count")
             + b"\x6f" + intern("value") + pack(">i", 17)
-            + b"\x33\x00\x03\x33\x00\x00\x11")
+            + b"\x33\x00\x03\x32\x00\x01\x2f\x00\x02" + utf("server_ip")
+            + b"\x24" + utf("192.0.2.17") + b"\x33\x00\x01\x33\x00\x00\x11")
 
 
 def exif() -> bytes:
@@ -281,7 +282,7 @@ def generate(root=OUTPUT):
     files.update(media_samples(exif(), jpeg()))
     files["network/events.pcapng"] = network_sample()
     expected = {"label": "A17", "gps": [30.25, 120.15], "duration": "2.75",
-                "posted": "101.25", "epoch": EPOCH, "beijing": "2024-01-01 08:00:00",
+                "server_ip": "192.0.2.17", "posted": "101.25", "epoch": EPOCH, "beijing": "2024-01-01 08:00:00",
                 "png_sha256": hashlib.sha256(png()).hexdigest(),
                 "sha256": {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}}
     for name, body in files.items():

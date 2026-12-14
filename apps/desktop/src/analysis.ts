@@ -30,7 +30,7 @@ const kinds:Record<Track,string[]>={
 }
 const fields:Record<string,string>={
   method:"算法",format:"格式",utc:"UTC",duration:"持续秒数",packets:"包数",protocols:"协议",flags:"标志位",
-  address:"地址",host:"主机",port:"端口",name:"名称",type:"类型",source:"源地址",destination:"目的地址",http:"HTTP",signals:"信号",
+  address:"地址",addresses:"网络地址",redactions:"受保护字段",host:"主机",port:"端口",name:"名称",type:"类型",source:"源地址",destination:"目的地址",http:"HTTP",signals:"信号",
   model:"设备型号",gps:"纬度 / 经度",local_time:"设备本地时间",actual:"实际格式",extension:"扩展名",architecture:"架构",
   entropy:"熵值",table_count:"数据表数",tables:"数据表",text:"原文",engine:"引擎",family:"系统",offset:"字节偏移",
   metadata:"元数据",parameters:"参数",properties:"属性",tensors:"张量数",version:"版本",conclusive:"可单独定性",

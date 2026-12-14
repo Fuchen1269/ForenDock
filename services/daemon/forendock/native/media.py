@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import io
+import ipaddress
 import re
 import struct
 from fractions import Fraction
@@ -36,6 +37,7 @@ class Abx:
         self.pool = []
         self.count = 0
         self.masked = 0
+        self.addresses = []
 
     def number(self, fmt):
         size = struct.calcsize(">" + fmt)
@@ -145,6 +147,14 @@ class Abx:
                 if token == 6:
                     value = {"lt": "<", "gt": ">", "amp": "&", "quot": '"', "apos": "'"}.get(
                         value, "&" + value + ";")
+                if len(self.addresses) < 16 and 2 <= len(value) <= 45 and "%" not in value:
+                    try:
+                        ipaddress.ip_address(value)
+                    except ValueError:
+                        pass
+                    else:
+                        if value not in self.addresses:
+                            self.addresses.append(value)
                 emit(escape(value))
             else:
                 raise Fault("ABX 结构或事件无效")
@@ -163,7 +173,7 @@ def translate_abx(ws, uri):
             info.update(translator.translate(out))
 
         derived = ws.derive(uri, "decoded.xml", write, "xml")
-        return dict(info, derived=derived["uri"])
+        return dict(info, derived=derived["uri"], addresses=translator.addresses)
 
 
 class Tiff:

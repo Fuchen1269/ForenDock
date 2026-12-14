@@ -66,8 +66,8 @@ class DesktopNative(unittest.TestCase):
                        "Content-Type": "application/json", **(headers or {})}
             conn.request("POST" if data is not None else "GET", path, encode(data) if data is not None else None,
                          headers=options)
-            response = conn.getresponse()
-            raw = response.read()
+            with conn.getresponse() as response:
+                raw = response.read()
             self.assertEqual(response.status, status, raw[:240])
             self.assertIn("frame-ancestors 'none'", response.getheader("Content-Security-Policy"))
             self.assertEqual(response.getheader("Cache-Control"), "no-store")
@@ -87,6 +87,12 @@ class DesktopNative(unittest.TestCase):
         self.request("/rpc", {"method": "project.create", "params": {"name": "未绑定"}}, 400)
         self.hub.create("第二案")
         self.request("/rpc", {**req, "project": self.project}, 400)
+
+    def test_rejected_requests_keep_response(self):
+        data = {"method": "case.status", "params": {"note": "x"*8192}}
+        for _ in range(16):
+            reply = self.request("/rpc", data, 403, {"X-ForenDock": "invalid"})
+            self.assertIn("本机工作台连接无效", reply["message"])
 
     def test_locate_line(self):
         path = self.tmp/"rows.txt"

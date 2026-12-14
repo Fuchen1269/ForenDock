@@ -84,6 +84,6 @@
 - [x] 提供 `./scripts/start_dev.sh` 一键本地启动脚本（自动拉起 `forendock-daemon` 与桌面工作台本地访问入口，开箱即看全部真实功能）。
 
 ### Phase 6：竞赛 `SKILL.md` 技能库体系与全栈端到端验收 (`P6`)
-- [ ] 在 `skills/` 下补齐面向 **七大考核方向 + 人工多模态协查 + 机评答案门禁** 的 9 套中文竞赛 SOP `SKILL.md` 技能包（`case-bootstrap`、`computer-domestic-ai`、`mobile-tri-os`、`server-llm-vectordb`、`binary-reverse-crypto`、`network-pcap-ir`、`iov-can-edr`、`ai-forgery-c2pa`、`multimodal-answer-gate`）。
-- [ ] 扩充 `tests/` 自动化测试套件与 `./scripts/verify.sh`（覆盖多项目强隔离防越权测试、异步处理核心 DAG 测试、7 大赛道解析器精确断言、黑板密码自动解锁 ZIP 闭环测试、`fdock` CLI/MCP stdio 协议往返测试、设置持久化测试、前端 TypeScript 严格检查与构建产物完整性校验）。
+- [x] 在 `skills/` 下补齐面向 **七大考核方向 + 人工多模态协查 + 机评答案门禁** 的 9 套中文竞赛 SOP `SKILL.md` 技能包（`case-bootstrap`、`computer-domestic-ai`、`mobile-tri-os`、`server-llm-vectordb`、`binary-reverse-crypto`、`network-pcap-ir`、`iov-can-edr`、`ai-forgery-c2pa`、`multimodal-answer-gate`）。
+- [x] 扩充 `tests/` 自动化测试套件与 `./scripts/verify.sh`（覆盖多项目强隔离防越权测试、异步处理核心 DAG 测试、7 大赛道解析器精确断言、密封 ZIP 复核与独立明文回流闭环测试（自动试密见 P2 未实施项）、`fdock` CLI/MCP stdio 协议往返测试、设置持久化测试、前端 TypeScript 严格检查与构建产物完整性校验）。
 - [ ] 更新 `README.md` 与 `docs/DECISIONS.md`，运行 `./scripts/verify.sh --clean` 确保全部测试 100% 通过且 Git 仅保留干净的 `main` 分支。

@@ -53,7 +53,8 @@ class FileTest(unittest.TestCase):
                 self.assertEqual(fixed["sha256"], hashlib.sha256(png()).hexdigest())
                 self.assertEqual(digest(path), sha)
                 xml = translate_abx(ws, ws.register(OUTPUT / "sample/settings.abx")["uri"])
-                self.assertEqual(xml["elements"], 3)
+                self.assertEqual(xml["elements"], 4)
+                self.assertEqual(xml["addresses"], ["192.0.2.17"])
                 self.assertEqual(ET.parse(ws.resolve(xml["derived"])).getroot()[1].get("value"), "17")
             finally:
                 ws.close()
@@ -77,8 +78,9 @@ class FileTest(unittest.TestCase):
 class MediaTest(unittest.TestCase):
     def test_abx_escaping_mutf_and_types(self):
         info, root = translate(abx())
-        self.assertEqual(info, {"elements": 3, "redactions": 0})
+        self.assertEqual(info, {"elements": 4, "redactions": 0})
         self.assertEqual(root[0].text, "西湖 & 西溪")
+        self.assertEqual(root.find("./string[@name='server_ip']").text, "192.0.2.17")
         self.assertEqual(android_utf(bytes.fromhex("eda0bdedb880")), "😀")
         for typ, data, expected in [
             (3, b"\0\0", "r"), (4, b"\0\1\xef", "ef"), (5, b"\0\1a", "YQ=="),
