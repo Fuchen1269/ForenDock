@@ -82,3 +82,14 @@ class CaptureTests(unittest.TestCase):
         frame[23] = 17
         cap.packet(1, frame[:12]+b"\x81\x00\0\0"+frame[12:], 0, 0)
         self.assertEqual(cap.counters["UDP"], 1)
+
+    def test_partial_overlap_verification(self):
+        flow = Flow(2, 100)
+        flow.add(5, b"efghi", 2, 100)
+        flow.add(1, b"abcdef", 3, 170)
+        self.assertEqual(flow.contiguous(), (b"abcdefghi", False))
+        self.assertEqual(flow.source_at(0), (3, 170))
+        self.assertEqual(flow.source_at(6), (2, 100))
+        flow.add(3, b"ded", 4, 290)
+        self.assertTrue(flow.contiguous()[1])
+        self.assertTrue(flow.conflict)

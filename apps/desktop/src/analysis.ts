@@ -30,6 +30,10 @@ const kinds:Record<Track,string[]>={
 }
 const fields:Record<string,string>={
   method:"算法",format:"格式",utc:"UTC",duration:"持续秒数",packets:"包数",protocols:"协议",flags:"标志位",
+  applications:"应用层记录",packet:"消息首包",body_packet:"消息体首包",bytes:"字节数",coding:"内容编码",mime:"MIME",
+  stream_offset:"方向内偏移",message:"消息序号",sport:"源端口",dport:"目的端口",direction:"流量方向",
+  first_packet:"首包编号",payload_bytes:"载荷字节",duplicate_sequences:"重传序列",conflicting_overlap:"片段冲突",
+  incomplete:"不完整",start_epoch:"最早时间戳",end_epoch:"最晚时间戳",
   address:"地址",addresses:"网络地址",redactions:"受保护字段",host:"主机",port:"端口",name:"名称",type:"类型",source:"源地址",destination:"目的地址",http:"HTTP",signals:"信号",
   model:"设备型号",gps:"纬度 / 经度",local_time:"设备本地时间",actual:"实际格式",extension:"扩展名",architecture:"架构",
   entropy:"熵值",table_count:"数据表数",tables:"数据表",text:"原文",engine:"引擎",family:"系统",offset:"字节偏移",
@@ -68,7 +72,15 @@ function details(fact:Entity) {
   if(fact.type==="c2pa") return h`<div class="claim">${Array.isArray(d.actions)&&d.actions.map(a=>h`${badge(a,"green")}${icon("chevron",12)}`)}${badge("签名未验证","amber")}</div>${keyValues({claims:d.claims,sha256:d.sha256})}`
   if(fact.type==="section") return h`<div class="entropy"><b>${d.name}</b><div class="progress"><i style="width:${Number(d.entropy)*12.5}%"></i></div>${d.entropy} / 8</div>${keyValues({offset:d.offset,size:d.size})}`
   if(fact.type==="document"||fact.type==="prompt") return h`<blockquote>${d.text}</blockquote><small>${d.engine} ${d.id}</small>`
-  if(fact.type==="capture")return keyValues({format:d.format,packets:d.packets,duration:d.duration,protocols:d.protocols,start_utc:d.start_utc,end_utc:d.end_utc,first_epoch:d.first_epoch,last_epoch:d.last_epoch})
+  if(fact.type==="capture")return keyValues({format:d.format,packets:d.packets,duration:d.duration,protocols:d.protocols,
+    applications:d.applications,start_utc:d.start_utc,end_utc:d.end_utc,first_epoch:d.first_epoch,last_epoch:d.last_epoch},9)
+  if(fact.type==="http_file"||fact.type==="tcp"){
+    const direction=String(d.source)+" · "+d.sport+"  →  "+d.destination+" · "+d.dport
+    if(fact.type==="http_file")return keyValues({direction,mime:d.mime,coding:d.coding,bytes:d.bytes,packet:d.packet,
+      body_packet:d.body_packet,message:d.message,stream_offset:d.stream_offset,sha256:d.sha256},9)
+    return keyValues({direction,duration:d.duration,packets:d.packets,payload_bytes:d.payload_bytes,
+      http:d.http,duplicate_sequences:d.duplicate_sequences,incomplete:d.incomplete,conflicting_overlap:d.conflicting_overlap})
+  }
   if(fact.type==="pe")return keyValues({architecture:d.architecture,bits:d.bits,packing_candidate:d.packing_candidate,api_groups:d.api_groups,resources:d.resources,linker_utc:d.linker_utc})
   return keyValues(d)
 }

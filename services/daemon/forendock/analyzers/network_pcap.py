@@ -1,9 +1,12 @@
 """Passive offline protocol facts, conservative HTTP object recovery and anomaly triage."""
 from __future__ import annotations
 
+import ipaddress
 import re
 import struct
+import zlib
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from email import policy
 from email.parser import BytesParser
 
@@ -76,8 +79,8 @@ def tls_name(data):
     return None
 
 
-def dechunk(data):
-    out, pos = bytearray(), 0
+def chunked(data, pos):
+    out = bytearray()
     for _ in range(4096):
         end = data.find(b"\r\n", pos, pos+80)
         if end < 0:
@@ -88,53 +91,136 @@ def dechunk(data):
         n = int(token, 16)
         pos = end+2
         if n == 0:
-            return bytes(out) if data[pos:pos+2] == b"\r\n" else None
-        if pos+n+2 > len(data) or data[pos+n:pos+n+2] != b"\r\n":
+            # Trailer values are deliberately ignored. Consume their boundary only.
+            limit = pos+16384
+            while pos < limit:
+                end = data.find(b"\r\n", pos, limit)
+                if end < 0:
+                    return None
+                if end == pos:
+                    return bytes(out), pos+2
+                if b":" not in data[pos:end]:
+                    return None
+                pos = end+2
+            return None
+        if n > MAX_STREAM-len(out) or pos+n+2 > len(data) or data[pos+n:pos+n+2] != b"\r\n":
             return None
         out.extend(data[pos:pos+n])
         pos += n+2
     return None
 
 
-def http_body(payload):
-    """Only accept one complete, explicitly framed HTTP/1 object per direction."""
-    if not pcap.HTTP.match(payload):
+def dechunk(data):
+    part = chunked(data, 0)
+    return part[0] if part else None
+
+
+def http_frame(payload, pos):
+    """Return explicit wire boundaries. Never resynchronize by searching through bodies."""
+    line = pcap.HTTP.match(payload[pos:pos+4096])
+    if not line:
         return None
-    header, sep, body = payload.partition(b"\r\n\r\n")
-    if not sep or len(header) > 16384:
+    end = payload.find(b"\r\n\r\n", pos, pos+16388)
+    if end < 0:
         return None
+    header = payload[pos:end]
+    body_start = end+4
     fields = {}
     for row in header.split(b"\r\n")[1:]:
         k, colon, value = row.partition(b":")
         if not colon:
             return None
-        key = k.strip().lower()
-        if key in (b"content-length", b"transfer-encoding") and key in fields:
+        key = k.lower()
+        if not re.fullmatch(rb"[a-z0-9!#$%&'*+.^_\x60|~-]+", key):
+            return None
+        if key in (b"content-length", b"transfer-encoding", b"content-encoding", b"content-type") and key in fields:
             return None
         fields[key] = value.strip()
-    if b"content-encoding" in fields and fields[b"content-encoding"].lower() != b"identity":
+    status = int(line[3]) if line[3] else None
+    if status == 101:
         return None
-    if b"transfer-encoding" in fields:
+    if status and (status < 200 or status in (204, 304)):
+        body, after = b"", body_start
+    elif b"transfer-encoding" in fields:
         if b"content-length" in fields or fields[b"transfer-encoding"].lower() != b"chunked":
             return None
-        body = dechunk(body)
-    else:
-        count = fields.get(b"content-length", b"")
-        if not re.fullmatch(rb"\d{1,9}", count) or int(count) > len(body):
+        framed = chunked(payload, body_start)
+        if not framed:
             return None
-        body = body[:int(count)]
-    if not body:
+        body, after = framed
+    else:
+        count = fields.get(b"content-length", b"" if status else b"0")
+        if not re.fullmatch(rb"[0-9]{1,9}", count) or int(count) > min(len(payload)-body_start, MAX_STREAM):
+            return None
+        after = body_start+int(count)
+        body = payload[body_start:after]
+    return line, fields, body, body_start, after
+
+
+def decompress(body, coding, limit):
+    if coding == b"identity":
+        return body if len(body) <= limit else None
+    if coding not in (b"gzip", b"deflate") or not limit:
         return None
-    return fields.get(b"content-type", b"application/octet-stream"), body
+    inflater = zlib.decompressobj(31 if coding == b"gzip" else 15)
+    try:
+        expanded = inflater.decompress(body, limit+1)
+    except zlib.error:
+        return None
+    if inflater.eof and len(expanded) <= limit and not inflater.unused_data:
+        return expanded
+    return None
+
+
+@dataclass
+class DecodeBudget:
+    available: int = MAX_BYTES
+
+
+@dataclass
+class Message:
+    number: int
+    start: int
+    body_start: int
+    method: bytes | None
+    target: bytes | None
+    status: bytes | None
+    mime: bytes
+    content: bytes | None
+    coding: str
+
+
+def messages(payload, budget):
+    pos = 0
+    for index in range(1, 65):
+        if pos >= len(payload) or budget.available <= 0:
+            return
+        frame = http_frame(payload, pos)
+        if not frame:
+            return
+        line, fields, body, body_start, after = frame
+        coding = fields.get(b"content-encoding", b"identity").lower()
+        mime = fields.get(b"content-type", b"application/octet-stream")
+        decoded = None
+        if body:
+            limit = min(MAX_STREAM, budget.available)
+            decoded = decompress(body, coding, limit)
+            budget.available -= len(decoded) if decoded is not None else limit
+        yield Message(index, pos, body_start, *line.groups(), mime, decoded, coding.decode("ascii", "replace"))
+        pos = after
+
+
+def http_body(payload):
+    return next(((m.mime, m.content) for m in messages(payload, DecodeBudget(MAX_STREAM)) if m.content), None)
 
 
 def objects(content_type, body):
     if content_type.lower().startswith(b"multipart/form-data"):
-        if len(content_type) > 256 or body.count(b"Content-Disposition") > 32:
+        if len(content_type) > 256 or body.lower().count(b"content-disposition:") > 32:
             return
         envelope = b"Content-Type: " + content_type + b"\r\nMIME-Version: 1.0\r\n\r\n"
         doc = BytesParser(policy=policy.default).parsebytes(envelope+body)
-        if doc.defects:
+        if doc.defects or not doc.is_multipart() or len(doc.get_payload()) > 32:
             return
         for part in doc.iter_parts():
             if part.get_filename() and not part.is_multipart():
@@ -191,16 +277,18 @@ class Observer:
         if k not in self.flows:
             if len(self.flows) >= 128:
                 return
-            self.flows[k] = pcap.Flow(number, offset, limit=MAX_STREAM)
+            self.flows[k] = pcap.Flow(number, offset, limit=MAX_STREAM, max_segments=1024)
         flow = self.flows[k]
         seq = (struct.unpack_from(">I", block, 4)[0] + bool(block[13] & 2)) % 2**32
         before = flow.retained
-        flow.add(seq, bytes(block[start:start+min(MAX_STREAM, MAX_BYTES-self.spent)]))
+        flow.add(seq, bytes(block[start:start+min(MAX_STREAM, MAX_BYTES-self.spent)]), number, offset)
         self.spent += flow.retained-before
 
     def publish(self):
         ctx = self.ctx
+        applications = Counter()
         for q in self.dns:
+            applications["DNS"] += 1
             ctx.add(TRACK, "dns", q, offset=q["offset"])
         findings = Counter()
         if self.destinations:
@@ -208,44 +296,52 @@ class Observer:
             if fanout >= 8:
                 findings["multi_port_fanout"] = fanout
         failed, routes, extracted = 0, set(), 0
-        for stream in self.flows.values():
+        budget = DecodeBudget()
+        for (src, sport, dst, dport), stream in self.flows.items():
+            ctx.check()
             payload, gap = stream.contiguous()
+            if gap:
+                findings["conflicting_overlap" if stream.conflict else "segment_gap"] += 1
+                continue
             if domain := tls_name(payload):
-                ctx.add(TRACK, "tls_sni", {"name": domain, "packet": stream.first_packet}, offset=stream.offset)
+                applications["TLS SNI"] += 1
+                packet, offset = stream.source_at(0)
+                ctx.add(TRACK, "tls_sni", {"name": domain, "packet": packet}, offset=offset)
             if (b"uid=" in payload and b"gid=" in payload) or b"Microsoft Windows [Version" in payload:
                 findings["interactive_output_candidate"] += 1
-            for match in pcap.HTTP.finditer(payload):
-                if match[3] in (b"403", b"404", b"401"):
+            for message in messages(payload, budget):
+                applications["HTTP"] += 1
+                if message.status in (b"403", b"404", b"401"):
                     failed += 1
-                elif match[2]:
-                    routes.add(pcap.route(match[2]))
-            if gap:
-                continue
-            message = http_body(payload)
-            if not message:
-                continue
-            mime, content = message
-            if payload.startswith(b"POST ") and len(content) >= 96 and re.fullmatch(
-                    rb"[A-Za-z0-9+/]{96,}={0,2}", content):
-                findings["opaque_post_candidate"] += 1
-            for typ, data in objects(mime, content):
-                kind = recoverable(data, typ)
-                if not kind or extracted >= 24:
+                elif message.target:
+                    routes.add(pcap.route(message.target))
+                if not message.content:
                     continue
-                extracted += 1
-                meta = {"packet": stream.first_packet, "offset": stream.offset, "mime": typ[:100],
-                        "bytes": len(data), "operation": "http-object"}
-                item = ctx.ws.derive(ctx.node["uri"], f"http-{stream.first_packet}-{extracted}.{kind}",
-                                     lambda out: out.write(data), kind, metadata=meta)
-                ctx.add(TRACK, "http_file", dict(meta, derived=item["uri"], sha256=item["sha256"]),
-                        offset=stream.offset)
+                if message.method == b"POST" and re.fullmatch(rb"[A-Za-z0-9+/]{96,}={0,2}", message.content):
+                    findings["opaque_post_candidate"] += 1
+                packet, offset = stream.source_at(message.start)
+                body_packet, _ = stream.source_at(message.body_start)
+                for typ, data in objects(message.mime, message.content):
+                    kind = recoverable(data, typ)
+                    if not kind or extracted >= 24:
+                        continue
+                    extracted += 1
+                    meta = {"packet": packet, "offset": offset, "mime": typ[:100], "coding": message.coding,
+                            "message": message.number, "body_packet": body_packet, "stream_offset": message.start,
+                            "bytes": len(data), "operation": "http-object", "source": str(ipaddress.ip_address(src)),
+                            "sport": sport, "destination": str(ipaddress.ip_address(dst)), "dport": dport}
+                    item = ctx.ws.derive(ctx.node["uri"], f"http-{packet}-{extracted}.{kind}",
+                                         lambda out: out.write(data), kind, metadata=meta)
+                    ctx.add(TRACK, "http_file", dict(meta, derived=item["uri"], sha256=item["sha256"]), offset=offset)
         if failed >= 4 and len(routes) >= 4:
             findings["repeated_http_errors"] = failed
         if findings:
             ctx.add(TRACK, "traffic_review", {"signals": dict(findings), "conclusive": False,
                                               "note": "需结合时间线和业务语义复核，不能单凭这些信号定性"})
-        if self.spent >= MAX_BYTES:
-            ctx.add(TRACK, "stream_limit", {"bytes": self.spent, "partial": True})
+        if self.spent >= MAX_BYTES or not budget.available or any(f.truncated for f in self.flows.values()):
+            ctx.add(TRACK, "stream_limit", {"bytes": self.spent, "decoded_budget": MAX_BYTES-budget.available,
+                                            "partial": True})
+        return dict(applications)
 
 
 def analyze(ctx, path):
@@ -253,7 +349,7 @@ def analyze(ctx, path):
     with reader(path) as f:
         summary = pcap.analyze(f, inspector)
     flows = summary.pop("tcp_flows")
+    summary["applications"] = inspector.publish()
     ctx.add(TRACK, "capture", summary, offset=summary.get("first_offset", 0))
     for flow in flows:
         ctx.add(TRACK, "tcp", flow, offset=flow["offset"])
-    inspector.publish()

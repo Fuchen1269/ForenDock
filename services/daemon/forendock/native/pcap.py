@@ -63,42 +63,66 @@ class Flow:
     duplicates: int = 0
     truncated: bool = False
     limit: int = PREFIX
+    max_segments: int = 128
+    conflict: bool = False
+    start_ns: int | None = None
+    end_ns: int | None = None
+    origins: dict[int, tuple[int, int]] = field(default_factory=dict)
+    ranges: list[tuple[int, int, int, int]] = field(default_factory=list)
 
-    def add(self, seq, data):
+    def add(self, seq, data, packet=None, offset=None, *, ns=None):
         self.packets += 1
+        if ns is not None:
+            self.start_ns = ns if self.start_ns is None else min(self.start_ns, ns)
+            self.end_ns = ns if self.end_ns is None else max(self.end_ns, ns)
         self.payload_bytes += len(data)
         if not data:
             return
         previous = self.segments.get(seq)
         if previous is not None:
             self.duplicates += 1
+            if previous[:len(data)] != data[:len(previous)]:
+                self.conflict = True
             if len(previous) >= len(data):
                 return
             self.retained -= len(previous)
-        if self.retained >= self.limit or len(self.segments) >= 128:
+        if self.retained >= self.limit or (previous is None and len(self.segments) >= self.max_segments):
             self.truncated = True
             return
         chunk = data[:self.limit - self.retained]
         self.truncated |= len(data) > len(chunk)
         self.retained += len(chunk)
         self.segments[seq] = chunk
+        if packet is not None and offset is not None:
+            self.origins[seq] = (packet, offset)
 
     def contiguous(self):
         payload = bytearray()
+        self.ranges.clear()
         gap = False
         if self.segments:
             anchor = next(iter(self.segments))
             # Sort modulo 2^32 around the first seen sequence, including wrap-around.
-            parts = sorted((((s-anchor+2**31) % 2**32 - 2**31), data)
+            parts = sorted((((s-anchor+2**31) % 2**32 - 2**31), s, data)
                            for s, data in self.segments.items())
             base = parts[0][0]
-            for pos, data in parts:
+            for pos, seq, data in parts:
                 overlap = len(payload) - (pos-base)
                 if overlap < 0:
                     gap = True
                     break
+                if overlap and payload[pos-base:pos-base+len(data)] != data[:overlap]:
+                    self.conflict = True
+                if len(data) > overlap and seq in self.origins:
+                    self.ranges.append((len(payload), pos-base+len(data), *self.origins[seq]))
                 payload.extend(data[overlap:])
-        return bytes(payload), gap
+        return bytes(payload), gap or self.conflict
+
+    def source_at(self, position):
+        for start, end, packet, offset in self.ranges:
+            if start <= position < end:
+                return packet, offset
+        return self.first_packet, self.offset
 
     def summarize(self, addresses):
         payload, gap = self.contiguous()
@@ -119,7 +143,10 @@ class Flow:
         info = {"source": src, "sport": sport, "destination": dst, "dport": dport,
                 "first_packet": self.first_packet, "offset": self.offset, "packets": self.packets,
                 "payload_bytes": self.payload_bytes, "duplicate_sequences": self.duplicates,
-                "incomplete": gap or self.truncated, "http": http}
+                "incomplete": gap or self.truncated, "conflicting_overlap": self.conflict, "http": http}
+        if self.start_ns is not None:
+            info.update(start_epoch=seconds(self.start_ns), end_epoch=seconds(self.end_ns),
+                        duration=seconds(self.end_ns-self.start_ns))
         if payload and not http:
             token = bytes(payload[:16]).split(b" ", 1)[0].split(b"\r", 1)[0]
             if token in (b"EHLO", b"HELO", b"QUIT", b"NOOP", b"PING", b"PONG", b"OPTIONS"):
@@ -153,17 +180,19 @@ class Capture:
             if self.end is None or ns > self.end:
                 self.end = ns
         try:
-            self.protocol(link, frame, offset)
+            self.protocol(link, frame, offset, ns)
         except (IndexError, ValueError, struct.error):
             self.skipped += 1
 
-    def protocol(self, link, frame, offset):
+    def protocol(self, link, frame, offset, ns=None):
         if link == 1:  # Ethernet, up to two VLAN tags
+            self.counters["Ethernet"] += 1
             pos = 14
             typ = struct.unpack_from(">H", frame, 12)[0]
             for _ in range(2):
                 if typ not in (0x8100, 0x88a8):
                     break
+                self.counters["VLAN"] += 1
                 typ = struct.unpack_from(">H", frame, pos+2)[0]
                 pos += 4
         elif link in (101, 228, 229):
@@ -210,7 +239,7 @@ class Capture:
                 self.dropped += 1
                 return
             self.flows[addresses] = Flow(self.count, offset)
-        self.flows[addresses].add((seq + bool(trans[13] & 2)) % 2**32, bytes(trans[start:]))
+        self.flows[addresses].add((seq + bool(trans[13] & 2)) % 2**32, bytes(trans[start:]), ns=ns)
 
     def summary(self, kind):
         flows = [flow.summarize((str(ipaddress.ip_address(a)), b, str(ipaddress.ip_address(c)), d))

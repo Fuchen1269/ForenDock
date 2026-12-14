@@ -33,8 +33,8 @@ class SkillWorkflows(LiveSession):
         variables = {"$DISK_URI": files["disk.raw"], "$XML_URI": files["decoded.xml"],
                      "$CHAT_URI": files["chat.sqlite"], "$LEDGER_URI": files["ledger.sqlite"],
                      "$CAN_URI": fact["uri"], "$CAN_LINE": str(fact["line"]),
-                     "$CAPTURE_URI": times["uri"], "$FIRST_EPOCH": times["data"]["start_epoch"],
-                     "$LAST_EPOCH": times["data"]["end_epoch"], "$VISION_QID": "Q7",
+                     "$CAPTURE_URI": times["uri"], "$FIRST_EPOCH": times["data"]["first_epoch"],
+                     "$LAST_EPOCH": times["data"]["last_epoch"], "$VISION_QID": "Q7",
                      "$IMAGE_URI": files["label.jpg"]}
         examples, tracks, totals = 0, set(), []
         for meta, path, body in local_skills():

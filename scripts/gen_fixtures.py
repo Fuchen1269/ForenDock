@@ -252,6 +252,22 @@ def network_sample():
     return capture
 
 
+def keepalive(conflict=False):
+    """Two responses in one TCP direction, out-of-order delivery and a retransmission."""
+    first = (b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n"
+             b"4\r\nDesk\r\n3;id=1\r\n-17\r\n0\r\nX-Note: synthetic\r\n\r\n")
+    compressed = zlib.compress(b"category,count\nsample,2\n", wbits=31)
+    second = (b"HTTP/1.1 200 OK\r\nContent-Type: text/csv\r\nContent-Encoding: gzip\r\n"
+              b"Content-Length: "+str(len(compressed)).encode()+b"\r\n\r\n")
+    sequence = [(len(first), second), (0, first[:50]), (50, first[50:]),
+                (0, (b"X" if conflict else first[:1])+first[1:50]), (len(first+second), compressed)]
+    output = bytearray(pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
+    for tick, (offset, data) in enumerate(sequence):
+        frame = tcp_frame(data, offset+1, reply=True)
+        output += pack("<IIII", EPOCH, tick*2000, len(frame), len(frame)) + frame
+    return bytes(output)
+
+
 def disk():
     mbr = bytearray(512 * 4096)
     mbr[446:462] = pack("<B3sB3sII", 0, b"", 0x83, b"", 2048, 2048)
@@ -281,6 +297,7 @@ def generate(root=OUTPUT):
     files.update(tracks(EPOCH, png()))
     files.update(media_samples(exif(), jpeg()))
     files["network/events.pcapng"] = network_sample()
+    files["network/keepalive.pcap"] = keepalive()
     expected = {"label": "A17", "gps": [30.25, 120.15], "duration": "2.75",
                 "server_ip": "192.0.2.17", "posted": "101.25", "epoch": EPOCH, "beijing": "2024-01-01 08:00:00",
                 "png_sha256": hashlib.sha256(png()).hexdigest(),
