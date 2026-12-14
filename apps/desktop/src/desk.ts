@@ -173,7 +173,7 @@ export class Desk {
       api.get("settings.get",{}),api.get("analysis.stats",{}),
       api.page("vfs.list",{},Math.max(180,this.moreFiles??this.files.length)),api.page("job.list",{},80),
       api.page("clue.list",{},60),api.page("review.list",{},60),
-      api.page("questions.list",{},500),api.page("human.list",{},Math.max(status.pending+20,60)),api.page("agent.list",{},60)])
+      api.page("questions.list",{},Infinity),api.page("human.list",{},Math.max(status.pending+20,60)),api.page("agent.list",{},60)])
     if(revision!==this.revision) return
     if(files.next!==null) this.addFiles(files.items,[...this.pinned.values()])
     Object.assign(this,{status,prefs,stats,files:files.items,moreFiles:files.next,jobs:jobs.items,

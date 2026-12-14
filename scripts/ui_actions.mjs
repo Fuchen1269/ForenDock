@@ -197,6 +197,9 @@ export async function exercise({page,el,nav,act,shot,wait}) {
   await text(".paper","对照图 1")
   await text(".chain","派生结果")
   await text(".paper","decoded.xml")
+  await act("chain-history","Q2")
+  await text("#modal .readout","decoded.xml")
+  await act("close-modal")
   await shot("19-evidence")
   for(const fmt of ["md","csv","json","txt"]){
     await act("export",fmt)

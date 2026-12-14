@@ -37,6 +37,18 @@ class Competition(unittest.TestCase):
         self.assertEqual(constraints("CRC64 第 2 至 7 位")["length"], 6)
         self.assertEqual(constraints("保留两位小数")["precision"], 2)
 
+    def test_current_submissions_do_not_disappear_behind_history(self):
+        first = self.s.questions.submit("Q7", "A17", self.pic, "标签")["data"]
+        for i in range(305):
+            last = self.s.questions.submit("Q4", str(i), self.pic, "版本模拟")["data"]
+        def submissions(**params):
+            return self.s.call("answer.list", params)["data"]
+        self.assertIsNotNone(submissions()["next"])
+        self.assertEqual(submissions(current=True)["items"], [last, first])
+        self.assertEqual(submissions(current=True, qid="Q7")["items"], [first])
+        self.assertEqual(submissions(current=True, cursor=1), {"items": [first], "next": None})
+        self.assertEqual(submissions(qid="Q4", cursor=304)["items"][0]["value"], "0")
+
     def test_matrix_proof_rechecked_even_if_decoded_values_are_equal(self):
         self.s.questions.ingest("Q9 [车联网] 碰撞前五秒车速")
         matrix = self.ws.imports/"lab.dbc"

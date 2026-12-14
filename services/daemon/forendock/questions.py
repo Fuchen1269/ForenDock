@@ -123,8 +123,9 @@ class Questions:
             raise Fault("未知赛道")
         return result("赛题看板", self.ws.listing("question", cursor, track=track, state=state))
 
-    def answers(self, cursor=0, qid=None):
-        return result("答案版本记录", self.ws.listing("answer", cursor, qid=qid, newest=True))
+    def answers(self, cursor=0, qid=None, current=False):
+        return result("当前提交" if current else "答案版本记录",
+                      self.ws.listing("answer", cursor, qid=qid, newest=True, current=current))
 
     def check(self, qid, value, rule=None, uri=None):
         q = self.ws.require("question", qid)

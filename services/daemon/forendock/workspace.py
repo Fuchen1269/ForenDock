@@ -182,8 +182,12 @@ class CaseWorkspace:
                 raise Fault("记录不存在")
 
     def docs(self, topic, *, cursor=0, state=None, host=None, qid=None, text=None,
-             track=None, limit=None, newest=False):
+             track=None, limit=None, newest=False, current=False):
         sql, args = "SELECT body FROM docs WHERE topic=?", [topic]
+        if topic == "answer" and current:
+            # Filter before paginating. One frequently corrected question must not
+            # push unrelated submissions off the evidence screen.
+            sql += " AND id IN (SELECT json_extract(q.body,'$.answer_id') FROM docs AS q WHERE q.topic='question')"
         if topic in ("analysis", "review"):
             ref = "docs.id" if topic == "analysis" else "json_extract(docs.body,'$.uri')"
             sql += f" AND EXISTS(SELECT 1 FROM nodes WHERE uri={ref} AND is_current=1)"

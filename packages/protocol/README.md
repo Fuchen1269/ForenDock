@@ -27,3 +27,5 @@ clue.add 与 agent.task 支持可选 qid、uri、offset、line、table、entity�
 `micro.run` 在使用文件哈希时支持 `background=true` 强制后台复算。无缓存的大文件摘要由 `micro.run` 和 `gate.compute` 自动排队，返回 `queued=true`、`job` 和来源。`job.get` 用 `processed_bytes/bytes` 表示读取进度，成功时的 `value` 为完整小写摘要。需要大小写或切片时按相同参数再次调用 `gate.compute`。尚无复算结果时 `answer.verify` 和 `answer.submit` 返回 `accepted=false` 及 `job`，不会提交草稿。
 
 `answer.submit` 在关联特定解析实体时可返回 `related`，元素包含 `role`、`uri` 和 `sha256`。对应的 DBC 矩阵、iOS 映射文件或派生对象也参与导出复核。
+
+`answer.list` 默认保留完整版本历史，`current=true` 按各题当前提交 ID 过滤后再分页，可与 `qid` 同时使用。证据链视图使用当前提交，历次提交按时间倒序独立翻页。

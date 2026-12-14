@@ -57,7 +57,7 @@
     "gate.compute": {"kind": "string", "uri?": "string", "value?": "string", "end?": "string", "start?": "integer", "length?": "integer", "uppercase?": "boolean"},
     "answer.verify": {"qid": "string", "value": "string", "rule?": "object"},
     "answer.submit": {"qid": "string", "value": "string", "uri": "string", "command": "string", "offset?": "integer", "line?": "integer", "rule?": "object", "table?": "string", "entity?": "string"},
-    "answer.list": {"cursor?": "integer", "qid?": "string"},
+    "answer.list": {"cursor?": "integer", "qid?": "string", "current?": "boolean"},
     "sql.schema": {"uri": "string", "table?": "string", "cursor?": "integer"},
     "sql.query": {"uri": "string", "sql": "string", "params?": "array", "attachments?": "object"},
     "sql.finance": {"uri": "string", "table": "string", "column": "string", "status?": "string", "unit?": "string"},

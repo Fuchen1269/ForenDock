@@ -186,7 +186,7 @@ export class Evidence implements Panel {
   constructor(app:Desk){this.app=app}
   async refresh() {
     const rev=++this.revision
-    const [answers,wp]=await Promise.all([this.app.api.page("answer.list",{},300),
+    const [answers,wp]=await Promise.all([this.app.api.page("answer.list",{current:true},Infinity),
       this.app.api.get("report.preview",{})])
     if(rev!==this.revision)return
     this.items=answers.items
@@ -245,15 +245,22 @@ export class Evidence implements Panel {
     return h`<div><small>${label}</small><button class="filelink" data-act="open-file" data-id="${uri}">${this.app.name(uri)}</button>
       <div class="pathline row"><code title="${sha}">${sha}</code>${ib("copy","复制 SHA-256","copy",sha)}</div></div>`
   }
-  async act(a:string,id:string){
+  async act(a:string,id:string,_values:Values,el:HTMLElement){
     if(a==="chain-locate"){
       const item=this.items.find(x=>x.id===id)
       if(item)await this.app.jump({uri:item.uri,...item.location})
       return
     }
     if(a==="chain-history"){
-      const data=await this.app.api.page("answer.list",{qid:id})
-      modal(id+" · 历次提交",h`<div class="stack">${data.items.map(item=>h`<pre class="readout">${pretty(item)}</pre>`)}</div>`,true)
+      const cursor=Number(el.dataset.cursor||0)
+      const data=await this.app.api.page("answer.list",{qid:id,cursor},16)
+      modal(id+" · 历次提交",h`<div class="stack">
+        <div class="row"><span>最近第 ${cursor+1} 至 ${cursor+data.items.length} 次提交</span>
+          ${cursor>0&&button("chain-history","返回最新","refresh",id,"small")}
+          ${data.next!==null&&h`<button class="btn small" data-act="chain-history" data-id="${id}" data-cursor="${data.next}">更早版本</button>`}
+        </div>
+        ${data.items.map(item=>h`<pre class="readout">${pretty(item)}</pre>`)}
+      </div>`,true)
       return
     }
     if(a==="wp-mode")this.mode=id
