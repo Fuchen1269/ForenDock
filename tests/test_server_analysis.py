@@ -1,0 +1,50 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from forendock.analyzers.server import db_config, service_env
+from forendock.service import Service
+from scripts.gen_fixtures import OUTPUT
+
+
+class ServiceAnalysis(unittest.TestCase):
+    def test_topology(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Service(tmp)
+            try:
+                job = s.engine.submit(OUTPUT/"sample/server", wait=True)
+                self.assertEqual(job["data"]["warnings"], 0)
+                items = json.loads(Path(job["artifact_path"]).read_bytes())["items"]
+                def facts(kind):
+                    return [f["data"] for item in items for f in item["entities"] if f["type"] == kind]
+                self.assertEqual(facts("startup")[0]["executable"], "/srv/apps/run-model")
+                self.assertEqual(facts("proxy")[0]["upstream"]["port"], 8001)
+                self.assertEqual(facts("panel_site")[0]["domain"], "shop.example.test")
+                self.assertEqual(len(facts("compose_service")), 3)
+                self.assertEqual(facts("compose_service")[0]["depends_on"], ["vectors", "model"])
+                hosts = {v for doc in facts("llm_service") for v in doc["services"]}
+                self.assertTrue({"ollama", "qdrant", "dify", "vllm", "fastgpt"} <= hosts)
+                self.assertIn("设备编号", facts("prompt")[0]["text"])
+                engines = {r["engine"]: r["properties"] for r in facts("rdbms")}
+                self.assertEqual(engines["DM"]["port_num"], 5236)
+                self.assertEqual(engines["KingbaseES"]["port"], 54321)
+                self.assertEqual(engines["OceanBase"]["rpc_port"], 2882)
+                self.assertEqual(engines["MySQL"]["port"], 3306)
+                self.assertEqual(facts("sql_dump")[0]["tables"], ["orders"])
+                self.assertEqual(facts("vector_index")[0]["dimensions"], 2)
+                stores = {d["engine"]: d for d in facts("vector_store")}
+                self.assertEqual(set(stores), {"ChromaDB", "FAISS", "QDRANT", "MILVUS"})
+                texts = [entry["text"] for entry in facts("document")]
+                self.assertEqual(len(texts), 5)
+                self.assertIn("设备 A17", texts)
+                path = s.ws.resolve(stores["ChromaDB"]["derived"])
+                self.assertEqual(json.loads(path.read_text().splitlines()[0])["text"], "仓库 A17 在西侧。")
+            finally:
+                s.close()
+
+    def test_no_credentials_in_environment(self):
+        values = service_env("API_BASE_URL=http://a:x@demo.test:3322/view?ignored=yes\nPRIVATE=unused", "demo")
+        self.assertEqual(values["endpoints"]["API_BASE_URL"], {"host": "demo.test", "port": 3322,
+                                                               "scheme": "http"})
+        self.assertEqual(db_config("my.cnf", "port=3306\nOTHER=unused")["properties"], {"port": 3306})

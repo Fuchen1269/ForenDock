@@ -81,7 +81,8 @@ def computers(epoch, png):
 
 
 def tracks(epoch, png):
-    return {**computers(epoch, png), **mobile_files()}
+    items = {**computers(epoch, png), **mobile_files(), **servers()}
+    return {name: data.encode() if isinstance(data, str) else data for name, data in items.items()}
 
 
 def mobile_files():
@@ -116,4 +117,35 @@ def mobile_files():
             "el1/base/preferences/main.xml": '<preferences><string name="theme">light</string></preferences>',
             "el2/database/ArkData.rdb": rdb,
         }),
+    }
+
+
+def servers():
+    return {
+        "server/www/server/panel/data/default.db": sqlite("""
+           CREATE TABLE sites(id INTEGER PRIMARY KEY, name TEXT, path TEXT);
+           INSERT INTO sites VALUES(1, 'shop.example.test','/srv/shop');
+        """),
+        "server/etc/nginx/conf.d/inference.conf": b"server {\n listen 8088;\n server_name lab.example.test;\n location /chat { proxy_pass http://api.example.test:8001/v1; }\n}",
+        "server/etc/systemd/system/inference.service": b"[Service]\nExecStart=/srv/apps/run-model --offline\nRestart=always\n[Install]\nWantedBy=multi-user.target\n",
+        "server/dify/.env": b"VECTOR_STORE=qdrant\nQDRANT_URL=http://vectors.example.test:6333\nOLLAMA_BASE_URL=http://models.example.test:11434\nMODEL_NAME=westlake-mini\n",
+        "server/dify/docker-compose.yml": b"services:\n  api:\n    image: lab/dify:1\n    depends_on: [vectors, model]\n    networks: [backend]\n    ports:\n      - '8001:5001'\n  model:\n    image: ollama/ollama:latest\n    networks: [backend]\n  vectors:\n    image: qdrant/qdrant:latest\n    networks: [backend]\n",
+        "server/dify/prompt.txt": "只回答演示手册中的设备编号。".encode(),
+        "server/vLLM/.env": b"SERVED_MODEL_NAME=westlake-mini\nPORT=8000\n",
+        "server/FastGPT/.env": b"API_BASE_URL=http://models.example.test:8000/v1\nDB_HOST=data.example.test\n",
+        "server/chroma/chroma.sqlite3": sqlite("""
+            CREATE TABLE embedding_metadata(id INTEGER, key TEXT, string_value TEXT,
+                                         int_value INTEGER, float_value REAL, PRIMARY KEY(id,key));
+            INSERT INTO embedding_metadata VALUES(1,'chroma:document','仓库 A17 在西侧。',NULL,NULL),
+                   (1,'source','manual.pdf',NULL,NULL),(2,'chroma:document','出库需要双人复核。',NULL,NULL);
+        """),
+        "server/faiss/index.faiss": pack("<4siqqq?i", b"IxF2", 2, 1, 1<<20, 1<<20, True, 1) + pack("<Qff", 2, 0.25, 0.75),
+        "server/faiss/docstore.json": json.dumps({"doc-a": {"page_content": "设备 A17"}}),
+        "server/qdrant/payload.jsonl": '{"id":7,"payload":{"text":"西门取件"}}\n',
+        "server/milvus/documents.jsonl": '{"id":"d1","document":"库存记录"}\n',
+        "server/database/dm.ini": b"INSTANCE_NAME = DMDEMO\nPORT_NUM = 5236\n",
+        "server/database/kingbase.conf": b"port=54321\ndata_directory='/srv/kingbase'\n",
+        "server/database/observer.conf": b"mysql_port=2881\nrpc_port=2882\n",
+        "server/database/my.cnf": b"[mysqld]\nport=3306\ndatadir=/srv/mysql",
+        "server/database/data.sql": b"-- PostgreSQL database dump\nCREATE TABLE orders(id INT);\nINSERT INTO orders VALUES(1);\n",
     }

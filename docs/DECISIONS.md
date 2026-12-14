@@ -57,3 +57,5 @@
 - 计算机赛道按 [Shell Link 结构](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-shllink/16cb4ca1-9339-4d0c-a68d-bf1d6cc0f943) 处理路径与 FILETIME。文档解析禁用 DTD，仅读取限定大小的元数据和内嵌媒体。GGUF 与 Safetensors 参考 [GGUF 规范](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md) 和 [Safetensors 格式说明](https://github.com/huggingface/safetensors)，只读模型头。Windows 注册表支持导出文本和 hive 基本头，未实现通用 hive 子键遍历。
 
 - 手机赛道支持 Android 版本、包、开机事件、iOS 备份元数据与 SHA-1 文件名映射、鸿蒙包内 JSON5 常用子集及 RDB 派生件。SQLite 页结构按 [SQLite 数据库格式](https://www.sqlite.org/fileformat2.html) 解码。自由页记录、未分配碎片与 WAL 历史帧只作候选，记录来源页与字节偏移，不断言其已删除或已提交。每个样本最多检查 2,048 页与 100 条残留。关联查询允许在 authorizer 启用前由服务端预挂同案最多三个只读 URI，SQL 文本仍禁止自行 ATTACH。
+
+- 服务器赛道的部署配置为静态分析，Compose 支持常见缩进的 services、ports、depends_on、networks 子集，不运行或插值任何配置。[Chroma 文档](https://cookbook.chromadb.dev/core/storage-layout/)对应的 SQLite 文档值可直接提取。FAISS 提供索引头与随附 docstore，Qdrant / Milvus 处理文档导出，未加载 pickle、原生引擎或尝试从向量推断原文。原文 JSONL 的来源通过派生单与行号关联。
