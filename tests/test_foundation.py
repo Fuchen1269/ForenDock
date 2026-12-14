@@ -12,6 +12,30 @@ from scripts.gen_fixtures import OUTPUT, generate
 
 
 class Fixtures(unittest.TestCase):
+    def test_preserve_conflicts_and_reject_links(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            target = root/"sample"
+            target.mkdir()
+            changed = target/"ledger.sqlite"
+            changed.write_bytes(b"unrelated file")
+            with self.assertRaises(ValueError):
+                generate(root)
+            self.assertEqual(changed.read_bytes(), b"unrelated file")
+            self.assertEqual(list(target.iterdir()), [changed])
+            changed.rename(target/"unrelated.bin")
+            generate(root)
+            self.assertEqual((target/"unrelated.bin").read_bytes(), b"unrelated file")
+            changed.write_bytes(b"modified sample")
+            with self.assertRaises(ValueError):
+                generate(root)
+            self.assertEqual(changed.read_bytes(), b"modified sample")
+            changed.unlink()
+            changed.symlink_to(target/"unrelated.bin")
+            with self.assertRaises(ValueError):
+                generate(root)
+            self.assertEqual((target/"unrelated.bin").read_bytes(), b"unrelated file")
+
     def test_reproducible_and_well_formed(self):
         expected = json.loads((OUTPUT / "expected.json").read_text())
         with tempfile.TemporaryDirectory() as temp:

@@ -12,6 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 from .board import clean_note
+from .engine import demo_catalog
 from .questions import DEMO_QUESTIONS
 from .ipc import DESCRIPTOR
 from .protocol import ROOT, Fault, encode, page, result, validate
@@ -231,8 +232,7 @@ class ProjectHub:
 
     def demo(self):
         source = ROOT / "tests/fixtures/sample"
-        if not source.is_dir():
-            raise Fault("请先运行 scripts/gen_fixtures.py")
+        catalog = demo_catalog(source)
         demo = next((r for r in self.records.values() if r.get("demo") and not r["archived"]), None)
         if demo:
             self.open(demo["id"])
@@ -243,5 +243,5 @@ class ProjectHub:
         service = self._service(self.active)
         if not service.ws.docs("question", limit=1):
             service.questions.ingest(DEMO_QUESTIONS)
-        job = service.call("case.import", {"path": str(source)})
+        job = service.engine.submit(str(source), origin="demo", catalog=catalog)
         return result("已打开演示案件", {"project": self.active, "job": job["data"]})

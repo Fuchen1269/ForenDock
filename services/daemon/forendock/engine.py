@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
 import threading
 import time
 import traceback
@@ -16,7 +18,7 @@ from .entities import AnalysisContext, EntityIndex
 from .native.headers import examine
 from .native.database import check_sidecars
 from .protocol import Fault, encode, result
-from .workspace import atomic_write, fingerprint, key, now, reader
+from .workspace import atomic_write, digest, fingerprint, key, now, reader
 
 ACTIVE = {"RUNNING", "QUEUED"}
 TERMINAL = {"SUCCEEDED", "CANCELLED", "FAILED"}
@@ -28,13 +30,41 @@ class Cancelled(Exception):
     pass
 
 
-def walk(source: Path):
+def demo_catalog(source):
+    """Use only the generated set. Never sweep other files placed beside the samples."""
+    manifest = source.parent / "expected.json"
+    try:
+        if (source.resolve() != source or not source.is_dir() or manifest.is_symlink()
+                or not manifest.is_file() or manifest.stat().st_size > 512*1024):
+            raise Fault("未找到有效的演示清单，请先运行 scripts/gen_fixtures.py")
+        with reader(manifest) as stream:
+            catalog = json.load(stream)["sha256"]
+        if not isinstance(catalog, dict) or not 1 <= len(catalog) <= 1024:
+            raise Fault("演示清单无效")
+        total = 0
+        for name, sha in catalog.items():
+            path = source / name
+            if (not name or "\\" in name or "\0" in name or path.as_posix() != source.as_posix()+"/"+name
+                    or ".." in path.parts or path.resolve() != path or not path.is_file()
+                    or not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{64}", sha)):
+                raise Fault("演示检材清单路径或摘要无效")
+            st = path.lstat()
+            total += st.st_size
+            if st.st_nlink != 1 or total > 64*1024**2 or digest(path) != sha:
+                raise Fault("演示检材与清单不符，请核对样本，原文件已保留")
+        return catalog
+    except (OSError, KeyError, TypeError, json.JSONDecodeError, UnicodeError) as exc:
+        raise Fault("演示检材缺失或清单损坏，请核对 tests/fixtures") from exc
+
+
+def walk(source: Path, *, incoming=False):
     if source.is_file():
         yield source
         return
     for folder, dirs, names in os.walk(source, followlinks=False):
         base = Path(folder)
-        dirs[:] = sorted(d for d in dirs if not (base/d).is_symlink())
+        dirs[:] = sorted(d for d in dirs if not (base/d).is_symlink()
+                         and not (incoming and d.startswith(".")))
         for name in sorted(names):
             path = base / name
             if not path.is_symlink() and path.is_file() and name != ".DS_Store":
@@ -109,8 +139,10 @@ class ProcessingCore:
         data = self.ws.listing("job", cursor, state=state, newest=True)
         return result("处理队列", data)
 
-    def submit(self, path, wait=False, *, retry_of=None, origin="import"):
+    def submit(self, path, wait=False, *, retry_of=None, origin="import", catalog=None):
         source = self.ws.import_root(path)
+        if origin == "demo" and catalog is None:
+            catalog = demo_catalog(source)
         with self.lock:
             if self.shutdown.is_set() or len(self.cancel_flags) >= 128:
                 raise Fault("处理队列暂不可用")
@@ -120,7 +152,7 @@ class ProcessingCore:
             flag = self.cancel_flags[doc["id"]] = threading.Event()
             self.ws.put("job_source", doc["id"], str(source))
             self._update(doc)
-            future = self.scheduler.submit(self._run, doc, flag, source)
+            future = self.scheduler.submit(self._run, doc, flag, source, catalog)
         if wait:
             try:
                 future.result(timeout=20)
@@ -137,7 +169,8 @@ class ProcessingCore:
         return result("已请求取消", {"id": id})
 
     def retry(self, id):
-        if self.ws.require("job", id)["state"] not in TERMINAL:
+        previous = self.ws.require("job", id)
+        if previous["state"] not in TERMINAL:
             raise Fault("仅可重试已结束的导入任务")
         if external := self.ws.get("tool_source", id):
             if external.get("execute"):
@@ -148,7 +181,7 @@ class ProcessingCore:
             return self.get(reply["data"]["job"])
         if not self.ws.get("job_source", id):
             raise Fault("未记录可重试的导入任务")
-        return self.submit(self.ws.require("job_source", id), retry_of=id)
+        return self.submit(self.ws.require("job_source", id), retry_of=id, origin=previous["origin"])
 
     def external(self, operation, id, uri, background=False, *, retry_of=None, **options):
         """Non-blocking large handoffs share queue, cancellation and recovery with ingest."""
@@ -234,14 +267,17 @@ class ProcessingCore:
                 self.cancel_flags.pop(doc["id"], None)
             self.ws.emit("PIPELINE_DONE", {"id": doc["id"], "state": doc["state"]})
 
-    def _fingerprint(self, path, base, check):
-        path = self.ws.import_root(path)
+    def _fingerprint(self, path, base, check, expected=None):
+        if self.ws.import_root(path) != path:
+            raise Fault("导入期间目录发生变化")
         stamp = fingerprint(path.lstat())
         sha = hashlib.sha256()
         with reader(path) as stream:
             while block := stream.read(1024**2):
                 check()
                 sha.update(block)
+        if expected is not None and sha.hexdigest() != expected:
+            raise Fault("演示文件自校验后发生变化")
         match = examine(path)[0]
         check()
         return self.ws.register(path, kind=match.kind, relative=path.relative_to(base).as_posix(),
@@ -296,7 +332,7 @@ class ProcessingCore:
     def _log(self, id):
         atomic_write(self.ws.logs / f"{id}.log", traceback.format_exc(limit=10).encode()[:8192])
 
-    def _run(self, doc, flag, source):
+    def _run(self, doc, flag, source, catalog=None):
         def check():
             if flag.is_set() or self.shutdown.is_set():
                 raise Cancelled
@@ -326,8 +362,11 @@ class ProcessingCore:
             check()
             self._update(doc, state="RUNNING", started=now())
             base = source.parent if source.is_file() else source
+            if source.is_relative_to(self.ws.imports):
+                base = self.ws.imports
             paths = []
-            for path in walk(source):
+            discovered = walk(source) if catalog is None else (source/name for name in sorted(catalog))
+            for path in discovered:
                 check()
                 paths.append(path)
                 if len(paths) % 500 == 0:
@@ -341,7 +380,11 @@ class ProcessingCore:
             with ThreadPoolExecutor(max_workers=count, thread_name_prefix="case-worker") as pool:
                 progress("fingerprint", 0, 2, True)
                 dirty = True
-                for node in bounded_map(pool, count, lambda p: self._fingerprint(p, base, check), paths, check):
+                def register(p):
+                    if catalog is not None:
+                        return self._fingerprint(p, base, check, catalog[p.relative_to(source).as_posix()])
+                    return self._fingerprint(p, base, check)
+                for node in bounded_map(pool, count, register, paths, check):
                     nodes.append(node)
                     progress("fingerprint", len(nodes), 2+int(len(nodes)*46/len(paths)))
                 finish("fingerprint")
@@ -389,13 +432,18 @@ class ProcessingCore:
     def scan(self, *, stability=False):
         queued = []
         with self.lock:
-            for path in walk(self.ws.imports):
-                if path.name.startswith(".") or path.suffix.lower() in (".part", ".tmp", ".crdownload"):
+            for path in walk(self.ws.imports, incoming=True):
+                if ((path.name.startswith(".") and path.name not in (".env", ".bash_history", ".zsh_history"))
+                        or path.suffix.lower() in (".part", ".tmp", ".crdownload")):
                     continue
-                if path.stat().st_nlink != 1:
+                try:
+                    status = path.lstat()
+                except FileNotFoundError:
+                    continue  # An external tool may atomically rename a temporary file at any time.
+                if status.st_nlink != 1:
                     continue
-                stamp = fingerprint(path.lstat())
-                name = str(path.relative_to(self.ws.imports))
+                stamp = fingerprint(status)
+                name = path.relative_to(self.ws.imports).as_posix()
                 if stability and self.observed.get(name) != stamp:
                     self.observed[name] = stamp
                     continue

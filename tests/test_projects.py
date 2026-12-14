@@ -11,7 +11,7 @@ from forendock.engine import DAG, TERMINAL
 from forendock.ipc import DESCRIPTOR, LocalServer, call
 from forendock.project_hub import ProjectHub
 from forendock.protocol import Fault, encode
-from scripts.gen_fixtures import OUTPUT
+from scripts.gen_fixtures import OUTPUT, generate
 
 
 class ProjectTests(unittest.TestCase):
@@ -215,3 +215,41 @@ class ProjectTests(unittest.TestCase):
         self.assertFalse(self.query("imports.scan")["queued"])
         sample.write_text("abc")
         self.assertEqual(len(self.query("imports.scan")["queued"]), 1)
+
+    def test_returned_subdirectories_and_staging(self):
+        inbox = self.s.ws.imports
+        staged = inbox/".pending"/"irrelevant.jpg"
+        staged.parent.mkdir()
+        staged.write_bytes(b"staging")
+        for name in ("one", "two"):
+            config = inbox/name/"etc"/"os-release"
+            config.parent.mkdir(parents=True)
+            config.write_bytes((self.source/"computer/UOS/etc/os-release").read_bytes())
+        ids = self.query("imports.scan")["queued"]
+        self.assertEqual(len(ids), 2)
+        for job in ids:
+            self.assertEqual(self.wait_job(job)["state"], "SUCCEEDED")
+        rows = self.query("vfs.list")["items"]
+        self.assertEqual({r["relative"] for r in rows}, {"one/etc/os-release", "two/etc/os-release"})
+        retry = self.query("job.retry", id=ids[0])
+        self.assertEqual(self.wait_job(retry["id"])["origin"], "imports")
+
+    def test_demo_catalog_only_and_modified_source_refused(self):
+        root = self.base/"demo"
+        fixtures = root/"tests/fixtures"
+        hashes = generate(fixtures)["sha256"]
+        source = fixtures/"sample"
+        (source/"unrelated.dat").write_text("private")
+        with patch("forendock.project_hub.ROOT", root):
+            result = self.query("project.demo")
+            job = self.wait_job(result["job"]["id"])
+            self.assertEqual((job["state"], job["origin"], job["files"]), ("SUCCEEDED", "demo", len(hashes)))
+            self.assertEqual(self.query("vfs.list", filter="unrelated")["items"], [])
+            (source/"disk.raw").write_bytes(b"modified")
+            with self.assertRaises(Fault):
+                self.query("job.retry", id=job["id"])
+            self.query("project.open", id=self.first)
+            with self.assertRaises(Fault):
+                self.query("project.demo")
+            self.assertEqual(self.hub.active, self.first)
+            self.assertFalse(self.query("job.list")["items"])

@@ -276,19 +276,41 @@ def disk():
     return bytes(mbr)
 
 
-def publish(path, body):
-    if path.is_symlink() or path.parent.is_symlink():
+def fixture_hash(path):
+    if path.is_symlink():
         raise ValueError("fixture target must not be a symlink")
-    if path.is_file() and path.stat().st_size == len(body) and path.read_bytes() == body:
+    if not path.exists():
+        return None
+    if not path.is_file() or path.stat().st_nlink != 1 or path.stat().st_size > 64*1024**2:
+        raise ValueError("unexpected fixture target")
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def publish(path, body, previous):
+    if path.is_symlink() or path.parent.is_symlink() or fixture_hash(path) != previous:
+        raise ValueError("fixture changed while generating")
+    if previous == hashlib.sha256(body).hexdigest():
         return
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
         tmp.write(body)
-    os.replace(tmp.name, path)
+    try:
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def generate(root=OUTPUT):
+    if root.is_symlink() or (root/"sample").is_symlink():
+        raise ValueError("fixture directory must not be a symlink")
+    root = root.resolve()
     target = root / "sample"
     target.mkdir(exist_ok=True, parents=True)
+    manifest = root / "expected.json"
+    previous = fixture_hash(manifest)
+    old = json.loads(manifest.read_bytes())["sha256"] if previous else {}
+    if not isinstance(old, dict):
+        raise ValueError("invalid fixture manifest")
     classic, ng = captures()
     files = {"label.jpg": jpeg(), "damaged.dat": b"BROKEN!!" + png()[8:],
              "settings.abx": abx(), "ledger.sqlite": ledger(), "sealed.zip": SEALED,
@@ -302,13 +324,20 @@ def generate(root=OUTPUT):
                 "server_ip": "192.0.2.17", "posted": "101.25", "epoch": EPOCH, "beijing": "2024-01-01 08:00:00",
                 "png_sha256": hashlib.sha256(png()).hexdigest(),
                 "sha256": {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}}
+    # Preflight the full set before publishing. Preserve locally modified or unrelated files.
+    existing = {}
+    for name in files:
+        path = target / name
+        if path.resolve() != path or not path.is_relative_to(target):
+            raise ValueError("fixture path outside sample")
+        existing[name] = fixture_hash(path)
+        if existing[name] not in (None, old.get(name), expected["sha256"][name]):
+            raise ValueError(f"已保留与生成清单不符的文件，请核对 {name}")
     for name, body in files.items():
         path = target / name
-        if not path.resolve().is_relative_to(target.resolve()) or target.is_symlink():
-            raise ValueError("fixture path outside sample")
         path.parent.mkdir(parents=True, exist_ok=True)
-        publish(path, body)
-    publish(root / "expected.json", json.dumps(expected, indent=2).encode() + b"\n")
+        publish(path, body, existing[name])
+    publish(manifest, json.dumps(expected, indent=2).encode() + b"\n", previous)
     return expected
 
 
