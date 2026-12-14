@@ -102,6 +102,12 @@ def publish_build(staged):
 
 
 def smoke_test(app):
+    runtime = app/"Contents/Resources/runtime"
+    assets = json.loads((runtime/"runtime.json").read_bytes())
+    for name, expected in assets.items():
+        if not name.startswith("tests/"):
+            assert digest(ROOT/name) == expected, f"程序包资源与仓库构建不一致 {name}"
+    print(f"macOS .app · {len(assets)} resources, repository inputs and local manifest OK", flush=True)
     with tempfile.TemporaryDirectory(prefix="fd-packed-") as root:
         workspace = Path(root).resolve()/"临时 演示"
         env = {"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "LANG": "en_US.UTF-8",

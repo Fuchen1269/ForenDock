@@ -37,9 +37,14 @@ def build(check=False):
         command(*args, "--test", "-o", str(test))
         command(str(test))
     with tempfile.TemporaryDirectory(dir=destination) as tmp:
-        command(*args, "--crate-type", "cdylib", "--out-dir", tmp)
+        # Darwin otherwise embeds the random staging directory in LC_ID_DYLIB.
+        link = ("-C", "link-arg=-Wl,-install_name,@rpath/libfd_crc64.dylib") if sys.platform == "darwin" else ()
+        command(*args, "--crate-type", "cdylib", *link, "--out-dir", tmp)
         lib = {"win32": "fd_crc64.dll", "darwin": "libfd_crc64.dylib"}.get(sys.platform, "libfd_crc64.so")
         built, target = Path(tmp)/lib, destination/lib
+        if check and sys.platform == "darwin":
+            names = command("otool", "-D", built, capture=True).decode().splitlines()
+            assert names[1:] == ["@rpath/libfd_crc64.dylib"], "CRC64 runtime identifier must be stable"
         if target.is_symlink() or not target.is_file() or built.read_bytes() != target.read_bytes():
             os.replace(built, target)
     if check:
