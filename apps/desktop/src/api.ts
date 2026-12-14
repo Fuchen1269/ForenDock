@@ -44,6 +44,7 @@ export interface Skill { id:string, title:string, description:string }
 export interface TextPage { text:string, next:number|null }
 export interface VM {
   node:string, uri:string, network:string, format:string, vmx:string, plan:string, overlay:string, mode:string,
+  linked?:boolean, plan_sha256?:string, vmx_sha256?:string,
   owner:string, state:string, detected:boolean, revision:number, sha256:string,
   snapshots:{name:string,ts:string,revision:number}[]
 }

@@ -148,6 +148,20 @@ class ToolTests(unittest.TestCase):
         vmx = Path(out["data"]["vmx"]).read_text()
         self.assertIn("independent-nonpersistent", vmx)
         self.assertNotIn(self.raw["path"], vmx)
+        self.assertTrue(out["data"]["linked"])
+        parent, child = Path(plan["vmware_prepare"][-1]), Path(plan["vmware_link"][-1])
+        self.assertEqual(parent.parent, Path(out["artifact_path"]).parent)
+        self.assertEqual(parent.parent, child.parent)
+        self.assertEqual(plan["vmware_prepare"][-2], self.raw["path"])
+        link = plan["vmware_link"]
+        self.assertEqual(link[link.index("-F")+1], "vmdk")
+        self.assertEqual(link[link.index("-b")+1], parent.name)
+        self.assertNotIn(self.raw["path"], link)
+        self.assertNotIn(parent.name, vmx)
+        self.assertIn('fileName = "' + child.name + '"', vmx)
+        self.assertFalse(parent.exists() or child.exists())
+        self.assertEqual(digest(Path(out["artifact_path"])), out["data"]["plan_sha256"])
+        self.assertEqual(digest(Path(out["data"]["vmx"])), out["data"]["vmx_sha256"])
         self.assertEqual(vm.plan(self.raw["uri"], "web-1")["data"]["owner"], "agent")
         vm.control("web-1", "take", "human")
         for action in ("start", "release", "snapshot", "rollback"):
@@ -163,6 +177,29 @@ class ToolTests(unittest.TestCase):
             vm.plan(self.raw["uri"], "../../root")
         with self.assertRaises(Fault):
             vm.plan(self.pcap["uri"], "bad")
+        self.assertFalse(self.runner.calls)
+
+    def test_vm_preview_detects_modified_configuration_and_preserves_existing_files(self):
+        vm = self.service.vm
+        for field in ("plan", "vmx"):
+            entry = vm.plan(self.raw["uri"], field)["data"]
+            vm.control(field, "take", "human")
+            target = Path(entry[field])
+            target.write_bytes(target.read_bytes()+b" ")
+            with self.assertRaisesRegex(Fault, "计划已变化"):
+                vm.detail(field)
+            with self.assertRaisesRegex(Fault, "计划已变化"):
+                vm.control(field, "start", "human")
+            self.assertEqual(vm.control(field, "release", "human")["data"]["owner"], "agent")
+            with self.assertRaises(Fault):
+                vm.plan(self.raw["uri"], field)
+        directory = self.ws.overlays/"unmanaged"
+        directory.mkdir()
+        prior = directory/"protected.vmx"
+        prior.write_bytes(b"keep")
+        with self.assertRaisesRegex(Fault, "已有其他配置"):
+            vm.plan(self.raw["uri"], "unmanaged")
+        self.assertEqual(prior.read_bytes(), b"keep")
         self.assertFalse(self.runner.calls)
 
     def test_cli_never_hands_off_the_original(self):

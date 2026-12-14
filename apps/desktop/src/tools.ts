@@ -63,16 +63,16 @@ export class Lab implements Panel {
       </div>`:this.launcher()}
     </div>`
   }
-  topology(name:string){
+  topology(name:string,linked=true){
     return h`<div class="topology"><div class="source-disk">${icon("locked",22)}<strong>${short(name,28)}</strong><small>只读原件</small></div>
       <span>${icon("arrow",26)}</span><div class="fork"><div>${icon("layers",20)}<strong>QEMU</strong><small>qcow2 写时复制</small></div>
-      <div>${icon("lab",20)}<strong>VMware</strong><small>独立派生盘 · 非持久写入</small></div></div></div>`
+      <div>${icon("lab",20)}<strong>VMware</strong><small>${linked?"派生父盘 → 链接子盘":"独立派生盘"}</small></div></div></div>`
   }
   machine(m:VM){
     const own=m.owner==="human"
     return h`<header><h2>${m.node}</h2>${badge(m.state==="preview"?"预演中":"方案就绪","green")}</header>
-      ${this.topology(this.app.name(m.uri))}
-      <div class="notice">${icon("locked")} 仅预演控制状态。网卡断开，准备派生盘后方可在独立环境使用方案。</div>
+      ${this.topology(this.app.name(m.uri),!!m.linked)}
+      <div class="notice">${icon("locked")} ${m.linked?"仅预演，网卡断开。VMX 仅指向非持久写入的链接子盘。":"旧节点未记录配置摘要，请使用新节点生成方案。"}</div>
       ${keyValues({network:m.network,format:m.format,vmx:m.vmx,overlay:m.overlay,sha256:m.sha256})}
       <div class="row wrap-row">
         ${button("vm-detail","查看启动参数","terminal",m.node,"small")}

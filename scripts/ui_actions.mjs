@@ -218,6 +218,8 @@ export async function exercise({page,el,nav,act,shot,wait}) {
   await act("vm-restore","snap-1")
   await act("vm-detail")
   await text("#modal .readout","qcow2")
+  await text("#modal .readout","vmware_link")
+  await text("#modal .readout","source-copy.vmdk")
   await act("close-modal")
   await act("lab-mode","external")
   await act("lab-tool","wireshark-gui")

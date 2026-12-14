@@ -50,7 +50,7 @@
 3. 至少 64 MiB 的工作副本自动转为后台任务，也可传 `--background`。在处理核心查看复制、校验、调用与回执。GUI 启动回执只说明已投递，结果需另行回流。
 4. 外部结果保存至本案 `imports/` 子目录。等待文件稳定，或在项目中心手动扫描。完成分析后即可在 VFS 和赛道检索中定位新来源。工作副本的修改不会同步到原件。
 
-[仿真方案](../services/daemon/forendock/simulation.py)写入 `overlays/<节点>/`。QEMU 计划只以 qcow2 差分盘启动，VMware 的 `protected.vmx` 引用独立的 `protected.vmdk`，使用非持久写入模式。原盘不作为可写盘。当前仅生成预演配置、人工互斥与快照记录，不启动虚拟机或生成真实快照。
+[仿真方案](../services/daemon/forendock/simulation.py)写入 `overlays/<节点>/`。QEMU 计划只以 qcow2 差分盘启动。VMware 方案先规划从原件转换出 `source-copy.vmdk` 父盘，再创建 `protected.vmdk` 链接子盘。`protected.vmx` 仅引用子盘，使用非持久写入模式。查看参数或操作预演前会核对配置摘要。当前仅生成预演配置、人工互斥与快照记录，不创建磁盘、不启动虚拟机或生成真实快照。
 
 ## 四个 CLI Agent 宿主
 
