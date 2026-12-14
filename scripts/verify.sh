@@ -19,6 +19,9 @@ export PYTHONPATH="$PWD/services/daemon:$PWD"
 "$PYTHON" scripts/build_native.py --check
 "$PYTHON" -c 'from forendock.microtools import _NATIVE_CRC; assert _NATIVE_CRC is not None, "CRC64 native bridge unavailable"'
 "$PYTHON" -m unittest discover -s tests -p 'test_*.py'
+if [ -n "${FDOCK_LARGE_GIB:-}" ]; then
+    "$PYTHON" scripts/verify_large.py --gib "$FDOCK_LARGE_GIB"
+fi
 if [ "${1:-}" = "--clean" ]; then
     "$PYTHON" scripts/ui_test.py
     if [ "$(uname -s)" = "Darwin" ]; then
