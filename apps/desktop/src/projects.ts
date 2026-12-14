@@ -1,7 +1,7 @@
 import type {Desk,Panel,Values} from "./desk.js"
 import {changeCase,trackButtons} from "./desk.js"
 import type {Job,Project} from "./api.js"
-import {h,heading,button,ib,submit,empty,icon,badge,stateBadge,time,field,toast,modal,closeModal,popup,short} from "./ui.js"
+import {h,heading,button,ib,submit,empty,icon,badge,stateBadge,time,field,toast,modal,closeModal,popup,short,size} from "./ui.js"
 
 export class Hub implements Panel {
   app:Desk
@@ -133,6 +133,12 @@ export class Hub implements Panel {
 }
 
 const stages:Record<string,string>={discover:"检材发现",fingerprint:"哈希登记",analyze:"分流解析",publish:"发布索引"}
+const allStages:Record<string,string>={...stages,copy:"复制检材",verify:"核验副本",handoff:"交接清单",invoke:"调用工具",recheck:"复核输入"}
+function sequence(j?:Job) {
+  if(j?.origin!=="tool")return Object.keys(stages)
+  if(j.operation==="run")return ["copy","verify","invoke","recheck"]
+  return ["copy","verify","handoff",...j.interactive?["invoke"]:[]]
+}
 export const progress=(n:number)=>h`<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${n}"><i style="width:${Math.max(0,Math.min(n,100))}%"></i></div>`
 function duration(ms?:number){return ms===undefined?"—":ms<1000?ms.toFixed(1)+" ms":(ms/1000).toFixed(2)+" s"}
 
@@ -145,17 +151,22 @@ export class Processing implements Panel {
     const d=this.app
     const jobs=d.jobs.filter(j=>!this.filter||j.state===this.filter)
     const active=jobs.find(j=>j.id===this.selected)??jobs[0]
+    const steps=sequence(active)
     return h`<div class="wrap">
       ${heading("处理核心","后台执行自动分流，已核验的文件可在任务结束前查看。",button("refresh","刷新","refresh"))}
       <div class="metrics">${[["process","后台任务",d.busy.length],["layers","登记文件",d.totalFiles],["evidence","证据实体",d.stats.total],["eye","等待协查",d.pending.length]].map(([i,l,n])=>h`<div class="panel metric"><span>${icon(String(i),21)}</span><div><b>${n}</b><p>${l}</p></div></div>`)}</div>
       <div class="panel padded"><header><h2>处理流水线</h2>${badge(d.prefs.values.workers+" 并发工作线程","blue")}</header>
-      <div class="dag">${Object.entries(stages).map(([k,name],i)=>{
+      <div class="dag">${steps.map((k,i)=>{
+        const name=allStages[k]
         const job=active?.origin==="human"?undefined:active
         const done=job?.stages[k]!==undefined
         const working=job?.state==="RUNNING"&&job.stage===k
-        return h`<div class="stage ${done?"done":working?"working":""}"><i>${done?icon("check"):String(i+1).padStart(2,"0")}</i><div><strong>${name}</strong><small>${working?"正在运行":duration(job?.stages[k])}</small></div></div>${i<3&&h`<span class="edge">${icon("arrow",16)}</span>`}`
+        return h`<div class="stage ${done?"done":working?"working":""}"><i>${done?icon("check"):String(i+1).padStart(2,"0")}</i><div><strong>${name}</strong><small>${working?"正在运行":duration(job?.stages[k])}</small></div></div>${i<steps.length-1&&h`<span class="edge">${icon("arrow",16)}</span>`}`
       })}</div>
       ${active?.layers!==undefined&&active.layers>0&&h`<small class="muted">并行解析分 ${active.layers} 批 · 文件依赖 ${active.dependencies??0} 项 · 联动复核 ${active.related??0} 份已登记检材</small>`}
+      ${active?.origin==="tool"&&h`<div class="row"><small>${active.name} · ${size(active.bytes||0)} · ${active.message||active.error||allStages[active.stage]}</small>
+        ${active.state==="SUCCEEDED"&&button("job-output","查看交接结果","open",active.id,"small")}
+        ${active.output_uri&&button("open-file","打开派生件","file",active.output_uri,"small")}</div>`}
       </div>
       <div class="panel padded"><header><h2>赛道产出</h2><span class="muted">选择赛道查看证据实体</span></header>${trackButtons(d.stats)}</div>
       <div class="panel">
@@ -164,21 +175,25 @@ export class Processing implements Panel {
         </select></header>${jobs.length?jobs.map(j=>this.row(j,j===active)):empty("没有匹配的任务",button("import","导入本地检材","upload","","small"),"process")}
       </div>
       ${active&&h`<div class="panel padded"><header><h2>阶段事件</h2><code>${active.id}</code></header><div class="event-list">
-        ${d.recent.filter(e=>e.kind==="JOB_PROGRESS"&&e.payload.id===active.id).slice(0,12).map(e=>h`<div>${time(e.ts)} · ${stages[String(e.payload.stage)]||"识图"} · ${e.payload.progress}%</div>`)}
+        ${d.recent.filter(e=>e.kind==="JOB_PROGRESS"&&e.payload.id===active.id).slice(0,12).map(e=>h`<div>${time(e.ts)} · ${allStages[String(e.payload.stage)]||"识图"} · ${e.payload.progress}%</div>`)}
         <div>${time(active.created)} · 已登记任务</div>
       </div></div>`}
     </div>`
   }
   row(j:Job,selected:boolean){
     return h`<div class="job ${selected?"picked":""}">
-      <button class="align-left" data-act="job-select" data-id="${j.id}"><strong title="${j.name}">${short(j.name,28)}</strong><small>${time(j.created)} · ${j.origin==="human"?"人工协查":j.origin==="imports"?"外部回流":"本地导入"}</small></button>
+      <button class="align-left" data-act="job-select" data-id="${j.id}"><strong title="${j.name}">${short(j.name,28)}</strong><small>${time(j.created)} · ${j.origin==="human"?"人工协查":j.origin==="tool"?"工具联动":j.origin==="imports"?"外部回流":"本地导入"}</small></button>
       <div>${stateBadge(j.state)}</div>
-      <div><div class="row"><small>${stages[j.stage]||"识图"} · ${j.done}/${j.files}</small><b>${j.progress}%</b></div>${progress(j.progress)}</div>
-      <div class="job-meta">${duration(j.elapsed_ms)}<small>${j.error||("缓存 "+j.cached+" · 告警 "+j.warnings)}</small></div>
-      ${j.origin==="human"?button("human-inbox","协查","eye",j.id,"small"):["RUNNING","QUEUED"].includes(j.state)?button("job-cancel","取消","stop",j.id,"small"):button("job-retry","重跑","refresh",j.id,"small")}
+      <div><div class="row"><small>${allStages[j.stage]||"识图"} · ${j.done}/${j.files}</small><b>${j.progress}%</b></div>${progress(j.progress)}</div>
+      <div class="job-meta">${duration(j.elapsed_ms)}<small>${j.error||j.message||(j.origin==="tool"?size(j.processed_bytes||0):"缓存 "+j.cached+" · 告警 "+j.warnings)}</small></div>
+      ${j.origin==="human"?button("human-inbox","协查","eye",j.id,"small"):["RUNNING","QUEUED"].includes(j.state)?button("job-cancel","取消","stop",j.id,"small"):j.interactive?button("nav","工具","tools","lab","small"):button("job-retry","重跑","refresh",j.id,"small")}
     </div>`
   }
   async act(action:string,id:string) {
+    if(action==="job-output"){
+      const output=await this.app.api.call("job.get",{id})
+      return this.app.showOutput(output.summary,output.data,output.artifact_path)
+    }
     if(action==="job-filter")this.filter=id
     if(action==="job-select")this.selected=id
     if(action==="job-cancel") await this.app.api.get("job.cancel",{id})

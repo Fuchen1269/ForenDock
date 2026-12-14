@@ -117,6 +117,7 @@ export class Desk {
   readonly lab:Lab
   readonly settings:SettingsPage
   readonly panels:Record<Route,Panel>
+  readonly processing:Processing
   page:Route="projects"
   status!:Status
   prefs!:Preferences
@@ -148,7 +149,8 @@ export class Desk {
     this.questionsPage=new QuestionsPage(this)
     this.lab=new Lab(this)
     this.settings=new SettingsPage(this)
-    this.panels={projects:this.hub,process:new Processing(this),bench:this.work,lab:this.lab,
+    this.processing=new Processing(this)
+    this.panels={projects:this.hub,process:this.processing,bench:this.work,lab:this.lab,
       questions:this.questionsPage,evidence:new Evidence(this),settings:this.settings}
   }
 

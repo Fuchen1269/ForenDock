@@ -103,6 +103,13 @@ class ProjectTests(unittest.TestCase):
                 call(folder, "project.open", {"id": second})
             with self.assertRaises(Fault):
                 call(folder, "settings.reset", {"scope": "global"})
+            raw = self.s.ws.register(self.source/"mobile.apk", kind="apk")
+            job = self.s.call("tools.launch", {"uri": raw["uri"], "id": "android-emulator",
+                                              "prepare": True, "background": True})["data"]["job"]
+            self.s.engine.scheduler.submit(lambda: None).result(timeout=4)
+            self.assertEqual(self.s.engine.get(job)["data"]["state"], "SUCCEEDED")
+            with self.assertRaisesRegex(Fault, "工作台"):
+                call(folder, "job.retry", {"id": job})
             with self.assertRaises(Fault):
                 call(self.root, "case.status", project=self.first)
             self.query("project.archive", id=self.first)

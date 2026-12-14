@@ -13,7 +13,7 @@ const categories:Record<string,string>={
   iov_aigc:"车联网与多媒体",simulation:"仿真环境",agent_host:"CLI Agent 宿主"
 }
 const toolNames:Record<string,string>={
-  "winhex":"WinHex / X-Ways",rstudio:"R-Studio","office-gui":"Office / LibreOffice",
+  "winhex":"WinHex / X-Ways",rstudio:"R-Studio","office-gui":"Office / LibreOffice",tsk:"TSK / mmls",ewfmount:"libewf / ewfinfo",
   "android-emulator":"安卓模拟器","db-gui":"Navicat / SQLite Expert",fqlite:"FQLite",dbeaver:"DBeaver",
   "ida-x64dbg-cff":"IDA / x64dbg / CFF Explorer","jadx-gui":"JADX GUI","veracrypt-passware":"VeraCrypt / Passware",
   "wireshark-gui":"Wireshark","external-iov-audio-gui":"SavvyCAN / Audacity","vmware-workstation":"VMware",
@@ -102,11 +102,13 @@ export class Lab implements Panel {
           ${selected.policy==="vm"?button("lab-mode","前往仿真方案","lab","vm"):
           selected.policy==="review"?button("open-review","查看密封项","eye"):
           h`<label>检材或派生文件<select name="uri" required>${option("","选择文件")}${fileOpts(choices,defaultFile)}</select></label>
+          <label class="row"><input name="background" type="checkbox">后台处理 · 64 MiB 及以上自动排队</label>
           ${selected.mode==="gui"?h`<p class="notice">${icon("shield")} 工作副本仅写入本案派生目录。投递清单包含来源摘要、接收路径和回流箱，不会启动样本。</p>
           <div class="row wrap-row">${submit("预览打开指令","eye","")}
             <button type="submit" data-submit="lab-prepare" class="btn ${selected.policy==="prepare"?"primary":""}">${icon("export")}生成副本与清单</button>
             ${selected.policy==="viewer"&&h`<button type="submit" data-submit="lab-open" class="btn primary">${icon("open")}打开派生副本</button>`}</div>`:
-          h`<p class="notice">固定参数模板，仅传入经校验的临时副本。输出登记为派生件。</p>${submit("运行只读模板","play")}`}`}
+          h`<p class="notice">仅传入经校验的临时副本。模板输出登记为 JSON 派生件。</p>
+          <code class="readout">${selected.template?.join(" ")}</code>${submit("运行只读模板","play")}`}`}
           </form>
           <hr><h3>本机适配</h3><p class="note">${selected.path||"未配置，使用内置功能"} · ${selected.fallback}</p>
           <h3>外部结果回流</h3><p class="note">导出文件放在当前案件的回流箱内，监听器会在两次检查中确认文件已稳定。</p>
@@ -136,9 +138,17 @@ export class Lab implements Panel {
         this.launchUri=v.uri
         const tool=this.tools.find(t=>t.id===this.launchId)
         if(!tool)return
-        const args={uri:v.uri,id:tool.id}
+        const args={uri:v.uri,id:tool.id,background:!!v.background}
         const reply=tool.mode==="gui"?await d.api.call("tools.launch",{...args,execute:a==="lab-open",prepare:a==="lab-prepare"}):
           await d.api.call("tools.run",args)
+        if(reply.data.queued&&typeof reply.data.job==="string"){
+          d.processing.selected=reply.data.job
+          d.processing.filter=""
+          toast(reply.summary)
+          await d.load()
+          await d.go("process")
+          return
+        }
         await d.showOutput(reply.summary,[...reply.hints,pretty(reply.data)].join("\n"),reply.artifact_path);return
       }
     }

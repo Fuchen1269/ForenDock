@@ -1,6 +1,7 @@
 """Eight-domain catalog with fixed CLI templates and disposable GUI working copies."""
 from __future__ import annotations
 
+import hashlib
 import os
 import plistlib
 import re
@@ -12,8 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .protocol import Fault, encode, page, result
-from .tools import Adapter, BY_ID, ToolRegistry, spec
-from .workspace import atomic_write, digest, key, now, private_dir, reader
+from .tools import Adapter, BY_ID, CLI_FORMATS, ToolRegistry, spec
+from .workspace import atomic_write, key, now, private_dir, reader
 
 DOMAINS = {
     "computer_binary": ("tsk", "ewfmount", "7zz", "volatility3", "memprocfs", "yara", "binwalk"),
@@ -127,6 +128,8 @@ class ToolHub(ToolRegistry):
                 info = Adapter(adapter.tool, None, None).probe()
                 if adapter.path:
                     info.update(status="detected", path=adapter.path)
+                    if not adapter.template and info["mode"] == "metadata":
+                        info.update(mode="inventory", kinds=[], template=[])
             return {**info, **extra, "names": list(adapter.tool.names)}
         path = self.gui_path(id, scope)
         version = None
@@ -185,7 +188,17 @@ class ToolHub(ToolRegistry):
             statuses = {r["data"]["id"]: r["data"]["status"] for r in rows}
         return result("本机工具探测完成", {"statuses": statuses})
 
-    def _working_copy(self, node, dest):
+    def _verify_copy(self, node, path, progress, stage):
+        sha = hashlib.sha256()
+        with reader(path) as stream:
+            progress(stage, 0)
+            while block := stream.read(1024**2):
+                sha.update(block)
+                progress(stage, stream.tell())
+        if sha.hexdigest() != node["sha256"]:
+            raise Fault("工作副本校验失败，未采纳输出")
+
+    def _working_copy(self, node, dest, progress):
         uri = node["uri"]
         source = self.ws.resolve(uri)
         folder = private_dir(dest.parent)
@@ -195,12 +208,14 @@ class ToolHub(ToolRegistry):
             path = Path(tmp.name)
             try:
                 with reader(source) as inp:
-                    shutil.copyfileobj(inp, tmp, 1024**2)
+                    progress("copy", 0)
+                    while block := inp.read(1024**2):
+                        tmp.write(block)
+                        progress("copy", inp.tell())
                 tmp.flush()
                 os.fsync(tmp.fileno())
                 tmp.close()
-                if digest(path) != node["sha256"]:
-                    raise Fault("工作副本校验失败")
+                self._verify_copy(node, path, progress, "verify")
                 self.ws.resolve(uri)
                 if dest.exists() or dest.is_symlink():
                     raise Fault("工具副本已存在")
@@ -208,27 +223,32 @@ class ToolHub(ToolRegistry):
             finally:
                 path.unlink(missing_ok=True)
 
-    def run(self, id, uri):
+    def run(self, id, uri, *, progress=lambda stage, n: None):
         path, node = self.ws.resolve(uri), self.ws.node(uri)
         adapter = self.adapter(id)
-        if not adapter.path or not adapter.tool.metadata:
+        if not adapter.path or not adapter.template:
             return adapter.metadata(path)
+        if node["kind"] not in CLI_FORMATS[id]:
+            raise Fault("检材格式与只读模板不匹配")
         # No external tool receives the original path, even for read-only metadata templates.
         with tempfile.TemporaryDirectory(dir=private_dir(self.ws.derived), prefix="cli-") as temp:
             copy = Path(temp) / ("sample" + suffix(path))
-            self._working_copy(node, copy)
-            reply = adapter.metadata(copy)
-            if not copy.is_file() or copy.is_symlink() or digest(copy) != node["sha256"]:
+            self._working_copy(node, copy, progress)
+            progress("invoke", 0)
+            details = {"source": node["uri"], "sha256": node["sha256"]}
+            reply = adapter.metadata(copy, record=details)
+            if not copy.is_file() or copy.is_symlink():
                 raise Fault("外部工具更改了输入副本，输出未采纳")
+            self._verify_copy(node, copy, progress, "recheck")
         self.ws.resolve(uri)
         if reply["data"]["available"]:
             entry = self.ws.derive(uri, f"{id}-{key()}.json",
-                                   lambda out: out.write(encode(reply["data"])), "json",
+                                   lambda out: out.write(encode(details)), "json",
                                    metadata={"operation": "cli-metadata", "tool": id})
             return result(reply["summary"], {"available": True, "uri": entry["uri"]}, entry["path"])
         return reply
 
-    def launch(self, id, uri, execute=False, prepare=False):
+    def launch(self, id, uri, execute=False, prepare=False, *, progress=lambda stage, n: None):
         if id not in GUI:
             raise Fault("请选择图形工具")
         node, src = self.ws.node(uri), self.ws.resolve(uri)
@@ -254,7 +274,8 @@ class ToolHub(ToolRegistry):
                 "imports": str(self.ws.imports), "source_sha256": node["sha256"]}
         if not (execute or prepare):
             return result("仅预览，尚未创建工作副本", data)
-        self._working_copy(node, copy)
+        self._working_copy(node, copy, progress)
+        progress("handoff", 0)
         provenance = {"source": node["uri"], "path": str(src), "source_sha256": node["sha256"],
                       "sha256": node["sha256"], "tool": id, "ts": now(), "operation": "gui-copy"}
         atomic_write(folder/(copy.name+".provenance.json"), encode(provenance))
@@ -264,6 +285,7 @@ class ToolHub(ToolRegistry):
             self.ws.emit("TOOL_LAUNCH", {"id": id, "uri": uri, "executed": False, "prepared": True})
             return result("已生成隔离投递清单与工作副本", dict(data, prepared=True), manifest,
                           hints=["未启动外部程序。结果可通过本案回流箱导入。"])
+        progress("invoke", 0)
         try:
             launch = getattr(self.runner, "open_viewer", self.runner)
             code, _ = launch(args, timeout=15)

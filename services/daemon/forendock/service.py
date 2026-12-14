@@ -22,7 +22,7 @@ class Service:
         self.settings = SettingsCenter(self.ws, shared)
         self.board = Blackboard(self.ws)
         self.tools = ToolHub(self.ws, settings=self.settings, **tool_options)
-        self.engine = ProcessingCore(self.ws, self.board, self.settings, watch)
+        self.engine = ProcessingCore(self.ws, self.board, self.settings, watch, tools=self.tools)
         self.database = DatabaseService(self.ws)
         self.gate = AnswerGate(self.ws)
         self.vm = Simulation(self.ws, self.tools)
@@ -59,8 +59,8 @@ class Service:
             "vm.control": self.vm.control,
             "tools.native": catalog,
             "tools.all": self.tools.probe_all,
-            "tools.run": self.tools.run,
-            "tools.launch": self.tools.launch,
+            "tools.run": lambda **kw: self.engine.external("run", **kw),
+            "tools.launch": lambda **kw: self.engine.external("launch", **kw),
             "settings.get": self.settings.get,
             "settings.update": self.settings.update,
             "settings.reset": self.settings.reset,

@@ -26,8 +26,8 @@ export interface Params {
   "analysis.stats": Record<string, never>
   "micro.run": { op: string, value?: string, uri?: string, options?: Record<string, unknown> }
   "tools.native": { cursor?: number, category?: string }
-  "tools.launch": { id: string, uri: string, execute?: boolean, prepare?: boolean }
-  "tools.run": { id: string, uri: string }
+  "tools.launch": { id: string, uri: string, execute?: boolean, prepare?: boolean, background?: boolean }
+  "tools.run": { id: string, uri: string, background?: boolean }
   "tools.all": { scope?: string }
   "report.preview": { cursor?: number }
   "case.status": Record<string, never>

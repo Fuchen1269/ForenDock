@@ -125,6 +125,14 @@ class ProjectHub:
                 source = service.ws.import_root(params["path"])
                 if not (source.is_relative_to(service.ws.raw) or source.is_relative_to(service.ws.imports)):
                     raise Fault("案件会话仅可导入本案原件或回流目录", -32003)
+            if capability is not None and method == "job.retry":
+                if service.ws.get("tool_source", params["id"]):
+                    raise Fault("外部操作需由工作台发起", -32003)
+                source = service.ws.get("job_source", params["id"])
+                if source:
+                    path = service.ws.import_root(source)
+                    if not (path.is_relative_to(service.ws.raw) or path.is_relative_to(service.ws.imports)):
+                        raise Fault("案件会话不能重试外部路径导入", -32003)
             record = self.records[case_id].copy()
             self.connections[case_id] += 1
         try:

@@ -5,6 +5,7 @@ export interface Project { id:string, name:string, folder:string, created:string
 export interface Job {
   id:string, name:string, state:string, origin:string, stage:string, progress:number, files:number, done:number,
   related?:number, dependencies?:number, layers?:number,
+  message?:string, output_uri?:string, bytes?:number, processed_bytes?:number, interactive?:boolean, operation?:string,
   cached:number, warnings:number, stages:Record<string,number>, error?:string, elapsed_ms?:number, created:string
 }
 export interface Entity {
@@ -30,7 +31,7 @@ export interface Builtin {
 }
 export interface Tool {
   id:string, status:string, names?:string[], tier:number, mode:string, path:string|null, version:string|null,
-  category:string, fallback:string, binding:string,origin:string,policy?:string,kinds?:string[]
+  category:string, fallback:string, binding:string,origin:string,policy?:string,kinds?:string[],template?:string[]
 }
 export interface Task { id:string, state:string, text:string, uri?:string, host:string, ts:string }
 export interface Skill { id:string, title:string, description:string }

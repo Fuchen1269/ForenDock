@@ -21,6 +21,7 @@ from .workspace import atomic_write, fingerprint, key, now, reader
 ACTIVE = {"RUNNING", "QUEUED"}
 TERMINAL = {"SUCCEEDED", "CANCELLED", "FAILED"}
 DAG = {"discover": [], "fingerprint": ["discover"], "analyze": ["fingerprint"], "publish": ["analyze"]}
+ASYNC_COPY_SIZE = 64*1024**2
 
 
 class Cancelled(Exception):
@@ -58,9 +59,10 @@ def bounded_map(pool, count, fn, items, check):
 
 
 class ProcessingCore:
-    def __init__(self, ws, board, settings, watch=False):
+    def __init__(self, ws, board, settings, watch=False, *, tools=None):
         self.ws, self.board, self.settings = ws, board, settings
         self.index = EntityIndex(ws)
+        self.tools = tools
         self.scheduler = ThreadPoolExecutor(max_workers=1, thread_name_prefix="case-dag")
         self.cancel_flags = {}
         self.lock = threading.RLock()
@@ -98,6 +100,9 @@ class ProcessingCore:
 
     def get(self, id):
         doc = self.ws.require("job", id)
+        if doc.get("origin") == "tool":
+            artifact = self.ws.get("tool_artifact", id)
+            return result(doc.get("message", "工具任务"), doc, artifact)
         return result("任务状态", doc, self.index.path if self.index.path.exists() else None)
 
     def list(self, cursor=0, state=None):
@@ -132,9 +137,102 @@ class ProcessingCore:
         return result("已请求取消", {"id": id})
 
     def retry(self, id):
-        if self.ws.require("job", id)["state"] not in TERMINAL or not self.ws.get("job_source", id):
+        if self.ws.require("job", id)["state"] not in TERMINAL:
             raise Fault("仅可重试已结束的导入任务")
+        if external := self.ws.get("tool_source", id):
+            if external.get("execute"):
+                raise Fault("请在工具面板确认后重新打开外部查看器")
+            reply = self.external(**external, background=True, retry_of=id)
+            if not reply["data"].get("job"):
+                raise Fault("工具不可用，未重试。请先检查适配路径")
+            return self.get(reply["data"]["job"])
+        if not self.ws.get("job_source", id):
+            raise Fault("未记录可重试的导入任务")
         return self.submit(self.ws.require("job_source", id), retry_of=id)
+
+    def external(self, operation, id, uri, background=False, *, retry_of=None, **options):
+        """Non-blocking large handoffs share queue, cancellation and recovery with ingest."""
+        if operation not in ("run", "launch") or not self.tools:
+            raise Fault("外部任务不可用")
+        node = self.ws.node(uri)
+        preview = operation == "launch" and not (options.get("execute") or options.get("prepare"))
+        invoke = getattr(self.tools, operation)
+        if preview or (not background and node["size"] < ASYNC_COPY_SIZE):
+            return invoke(id, uri, **options)
+        self.ws.resolve(uri)
+        info = self.tools.describe(id)
+        if ((operation == "launch") != (info["mode"] == "gui") or
+                (info.get("kinds") and node["kind"] not in info["kinds"])):
+            raise Fault("工具模式或检材格式不匹配")
+        if operation == "run" and (not info["path"] or info["mode"] != "metadata"):
+            return invoke(id, uri)
+        if info.get("policy") in ("vm", "review"):
+            return invoke(id, uri, **options)
+        if options.get("execute") and options.get("prepare"):
+            raise Fault("请分别选择投递准备或打开副本")
+        args = {"id": id, "uri": node["uri"], **options}
+        with self.lock:
+            if self.shutdown.is_set() or len(self.cancel_flags) >= 128:
+                raise Fault("处理队列暂不可用")
+            doc = {"id": key(), "name": id+" · "+node["name"][:100], "state": "QUEUED", "origin": "tool",
+                   "stage": "copy", "progress": 0, "created": now(), "files": 1, "done": 0,
+                   "bytes": node["size"], "processed_bytes": 0, "tool": id, "cached": 0, "warnings": 0,
+                   "retry_of": retry_of, "stages": {}, "operation": operation,
+                   "interactive": bool(options.get("execute")) and info.get("policy") == "viewer"}
+            flag = self.cancel_flags[doc["id"]] = threading.Event()
+            self.ws.put("tool_source", doc["id"], dict(args, operation=operation))
+            self._update(doc)
+            self.scheduler.submit(self._run_external, doc, flag, invoke, args)
+        return result("已加入后台工具队列", {"job": doc["id"], "queued": True})
+
+    def _run_external(self, doc, flag, invoke, args):
+        began = stage_start = last = time.monotonic()
+        stage = None
+        spans = {"copy": (0, 40), "verify": (40, 30), "handoff": (75, 0),
+                 "invoke": (90 if doc["operation"] == "launch" else 70, 0), "recheck": (75, 23)}
+
+        def finish(t):
+            if stage:
+                doc["stages"][stage] = round((t-stage_start)*1000, 2)
+
+        def progress(name, n):
+            nonlocal stage, stage_start, last
+            if flag.is_set() or self.shutdown.is_set():
+                raise Cancelled
+            t = time.monotonic()
+            changed = name != stage
+            if changed:
+                finish(t)
+                stage_start, stage = t, name
+            start, width = spans[name]
+            percent = start + int(width*n/max(1, doc["bytes"]))
+            if changed or t-last >= 0.3 or percent >= doc["progress"]+5:
+                self._update(doc, stage=name, progress=percent, processed_bytes=n, elapsed_ms=int((t-began)*1000))
+                last = t
+
+        try:
+            if flag.is_set() or self.shutdown.is_set():
+                raise Cancelled
+            self._update(doc, state="RUNNING", started=now())
+            reply = invoke(**args, progress=progress)
+            data = reply["data"]
+            finish(time.monotonic())
+            if reply["artifact_path"]:
+                self.ws.put("tool_artifact", doc["id"], reply["artifact_path"])
+            if not (data.get("available") or data.get("prepared") or data.get("executed")):
+                raise Fault(reply["summary"])
+            self._update(doc, state="SUCCEEDED", progress=100, done=1, message=reply["summary"],
+                         output_uri=data.get("uri"), elapsed_ms=int((time.monotonic()-began)*1000))
+        except Cancelled:
+            self._update(doc, state="CANCELLED", elapsed_ms=int((time.monotonic()-began)*1000))
+        except Exception as exc:
+            self._log(doc["id"])
+            self._update(doc, state="FAILED", elapsed_ms=int((time.monotonic()-began)*1000),
+                         error=str(exc)[:200] if isinstance(exc, Fault) else "工具任务失败，请查看案件日志")
+        finally:
+            with self.lock:
+                self.cancel_flags.pop(doc["id"], None)
+            self.ws.emit("PIPELINE_DONE", {"id": doc["id"], "state": doc["state"]})
 
     def _fingerprint(self, path, base, check):
         path = self.ws.import_root(path)

@@ -12,6 +12,16 @@ from pathlib import Path
 
 from .protocol import Fault, page, result
 
+# Tool families often share a version query but have different verbs and effects.
+METADATA_BINARY = {"tsk": "mmls", "ewfmount": "ewfinfo"}
+CLI_FORMATS = {
+    "tsk": ("raw", "ewf"), "ewfmount": ("ewf",),
+    "qemu-img": ("raw", "qcow2", "vhd", "vhdx", "vmdk"),
+    "capinfos": ("pcap", "pcapng"), "tshark": ("pcap", "pcapng"),
+    "7zz": ("zip", "apk", "tar", "rar", "7z", "gzip"),
+    "exiftool": ("jpeg", "png", "tiff", "gif", "bmp", "pdf"),
+}
+
 
 @dataclass(frozen=True)
 class Tool:
@@ -32,10 +42,10 @@ def spec(category, id, fallback, version="--version", names="", metadata=None):
 
 
 CATALOG = (
-    spec("disk_fs", "ewfmount", "EWF 头与分段编号", "-V", "ewfmount ewfinfo"),
+    spec("disk_fs", "ewfmount", "EWF 头与分段编号", "-V", "ewfinfo ewfmount", ("-m",)),
     spec("disk_fs", "qemu-img", "虚拟磁盘签名与容量", metadata=("info", "--output=json")),
     spec("disk_fs", "qemu-nbd", "本地只读文件，不映射块设备"),
-    spec("disk_fs", "tsk", "MBR / GPT 与归档目录", "-V", "mmls fls icat fsstat"),
+    spec("disk_fs", "tsk", "MBR / GPT 与归档目录", "-V", "mmls fls icat fsstat", ("-B",)),
     spec("disk_fs", "7zz", "ZIP / TAR 只读目录", "--help", "7zz 7z", ("l", "-slt")),
     spec("memory", "memprocfs", "导入已导出的进程清单", "-version"),
     spec("memory", "volatility3", "离线文件类型与标记统计", "-h", "vol volatility3"),
@@ -97,17 +107,27 @@ class Runner:
             call = subprocess.run(args, shell=False, timeout=timeout, stdin=subprocess.DEVNULL,
                                   stdout=out, stderr=subprocess.STDOUT, cwd=Path(args[0]).parent)
             out.seek(0)
-            return call.returncode, out.read(4096).decode("utf8", "replace")
+            return call.returncode, out.read(65537).decode("utf8", "replace")
 
 
 class Adapter:
     def __init__(self, tool: Tool, executable: str | None, runner):
         self.tool, self.path, self.runner = tool, executable, runner
 
+    @property
+    def template(self):
+        binary = METADATA_BINARY.get(self.tool.id)
+        if binary and self.path and Path(self.path).name.lower().removesuffix(".exe") != binary:
+            return None
+        return self.tool.metadata
+
     def probe(self):
         entry = {"id": self.tool.id, "category": self.tool.category, "tier": self.tool.tier,
                  "path": self.path, "version": None, "fallback": self.tool.fallback,
-                 "status": "missing", "mode": "metadata" if self.tool.metadata else "inventory"}
+                 "status": "missing", "mode": "metadata" if self.template else "inventory"}
+        if self.template:
+            entry["kinds"] = list(CLI_FORMATS[self.tool.id])
+            entry["template"] = [METADATA_BINARY.get(self.tool.id, self.tool.id), *self.template, "<copy>"]
         if self.tool.tier == 2:
             entry["mode"] = "bridge"
         if not self.path:
@@ -125,18 +145,23 @@ class Adapter:
             entry["status"] = "unavailable"
         return entry
 
-    def metadata(self, source: Path):
+    def metadata(self, source: Path, *, record=None):
         """Limited adapter for non-mutating metadata commands. Not an arbitrary CLI tunnel."""
-        if not self.tool.metadata or not self.path:
+        if not self.template or not self.path:
             return result("使用内置解析或人工核查", {"available": False}, hints=[self.tool.fallback])
         if source.is_symlink() or not source.is_file() or not source.is_absolute():
             raise Fault("外部适配器仅支持已登记的本地普通文件")
-        args = [self.path, *self.tool.metadata, str(source)]
+        args = [self.path, *self.template, str(source)]
         try:
             code, text = self.runner(args, timeout=15)
         except (subprocess.TimeoutExpired, OSError):
             return result("外部工具不可用", {"available": False}, hints=[self.tool.fallback])
-        lines = [s[:120] for s in text.splitlines()[:6] if s.strip()] if code == 0 else []
+        body = text.encode("utf-8")
+        rows = body[:65536].decode("utf-8", "replace").splitlines() if code == 0 else []
+        lines = [s[:100] for s in rows[:5] if s.strip()]
+        if code == 0 and record is not None:
+            record.update(tool=self.tool.id, executable=Path(self.path).name, template=list(self.template),
+                          partial=len(body)>65536, lines=rows)
         return result("元数据读取完成" if code == 0 else "读取失败",
                       {"available": code == 0, "lines": lines}, hints=[self.tool.fallback])
 

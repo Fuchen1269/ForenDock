@@ -1,5 +1,6 @@
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -76,6 +77,60 @@ class ToolTests(unittest.TestCase):
         self.assertTrue(Path(out["artifact_path"]).is_relative_to(self.ws.derived))
         self.assertEqual(self.ws.node(out["data"]["uri"])["source"], self.pcap["uri"])
         self.assertFalse(self.tools.run("capinfos", self.pcap["uri"])["data"]["available"])
+
+    def test_fixed_template_per_binary_and_type(self):
+        with patch.object(self.tools, "which", side_effect=lambda name: "/opt/fake/"+name):
+            self.assertEqual(self.tools.describe("tsk")["template"], ["mmls", "-B", "<copy>"])
+            job = self.tools.run("tsk", self.raw["uri"])
+            self.assertTrue(job["data"]["available"])
+            self.assertEqual(self.runner.calls[-1][0][0:2], ["/opt/fake/mmls", "-B"])
+            self.assertNotIn(self.raw["path"], self.runner.calls[-1][0])
+            detail = json.loads(Path(job["artifact_path"]).read_bytes())
+            self.assertEqual(detail["sha256"], self.raw["sha256"])
+            self.assertEqual(detail["lines"], ["Fixture v2.4.0"])
+            with self.assertRaisesRegex(Fault, "格式"):
+                self.tools.run("tsk", self.pcap["uri"])
+            image = self.base/"sample.E01"
+            image.write_bytes(b"EVF\x09\x0d\x0a\xff\x00"+bytes(32))
+            ewf = self.ws.register(image, kind="ewf")
+            self.tools.run("ewfmount", ewf["uri"])
+            self.assertEqual(self.runner.calls[-1][0][0:2], ["/opt/fake/ewfinfo", "-m"])
+        with patch.object(self.tools, "which", side_effect=lambda n: "/opt/fake/"+n if n in ("fls", "ewfmount") else None):
+            for id, node in [("tsk", self.raw), ("ewfmount", ewf)]:
+                self.assertEqual(self.tools.describe(id)["mode"], "inventory")
+                self.assertFalse(self.tools.run(id, node["uri"])["data"]["available"])
+        self.assertEqual(len(self.runner.calls), 2)
+
+    def test_queued_cli_cancellation_retry_and_result(self):
+        engine = self.service.engine
+        started, release = threading.Event(), threading.Event()
+        real = self.tools._working_copy
+        def hold(*args):
+            started.set()
+            release.wait(3)
+            return real(*args)
+        def drain():
+            engine.scheduler.submit(lambda: None).result(timeout=4)
+        request = {"id": "capinfos", "uri": self.pcap["uri"]}
+        with patch.object(self.tools, "which", return_value="/opt/fake/capinfos"), \
+                patch("forendock.engine.ASYNC_COPY_SIZE", 1):
+            with patch.object(self.tools, "_working_copy", side_effect=hold):
+                queued = self.service.call("tools.run", request)["data"]
+                self.assertTrue(queued["queued"])
+                self.assertTrue(started.wait(3))
+                engine.cancel(queued["job"])
+                release.set()
+                drain()
+                self.assertEqual(engine.get(queued["job"])["data"]["state"], "CANCELLED")
+                self.assertFalse(self.runner.calls)
+            retry = engine.retry(queued["job"])["data"]
+            drain()
+            done = engine.get(retry["id"])
+            self.assertEqual(done["data"]["state"], "SUCCEEDED", done)
+            self.assertEqual(set(done["data"]["stages"]), {"copy", "verify", "invoke", "recheck"})
+            self.assertEqual(done["data"]["retry_of"], queued["job"])
+            self.assertEqual(self.ws.resolve(done["data"]["output_uri"]), Path(done["artifact_path"]))
+        self.assertFalse(list(self.ws.derived.glob("cli-*")))
 
     def test_vm(self):
         vm = self.service.vm
