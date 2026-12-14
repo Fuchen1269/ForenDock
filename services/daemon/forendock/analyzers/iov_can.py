@@ -159,10 +159,6 @@ def frame(line, *, csv_format=False):
 
 def find_matrix(ctx):
     nearby = [n for n in ctx.files if n["name"].lower().endswith(".dbc")]
-    if not nearby:
-        with ctx.ws.lock:
-            nearby = [dict(row) for row in ctx.ws.db.execute(
-                "SELECT * FROM nodes WHERE lower(name) LIKE '%.dbc' ORDER BY rowid DESC LIMIT 100")]
     named = [n for n in nearby if Path(n["path"]).stem == ctx.path.stem]
     siblings = [n for n in nearby if Path(n["path"]).parent == ctx.path.parent]
     choices = named or siblings or nearby
@@ -176,7 +172,7 @@ def find_matrix(ctx):
 def decode_log(ctx):
     matrix, messages = find_matrix(ctx)
     if not messages:
-        ctx.add(TRACK, "can_pending", {"reason": "需要同名或唯一 DBC 矩阵，请登记后重试"})
+        ctx.add(TRACK, "can_pending", {"reason": "请导入同目录同名或唯一的 DBC 矩阵，将自动重新解析"})
         return
     statistics_by_id, counts = defaultdict(lambda: deque(maxlen=12)), Counter()
     last, previous = {}, {}

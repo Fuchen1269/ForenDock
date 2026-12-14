@@ -7,7 +7,7 @@ import plistlib
 import re
 import struct
 import zipfile
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 from ..board import SENSITIVE
 from ..native.archives import safe_path, zip_preflight
@@ -249,8 +249,7 @@ def harmony(ctx):
 
 
 def ios(ctx):
-    lookup = {n["name"]: n["uri"] for n in ctx.files
-              if Path(n["path"]).parent.parent == ctx.path.parent}
+    lookup = {n["name"].lower(): n["uri"] for n in ctx.files}
     with database(ctx.path) as (db, tables, _):
         if "Files" not in tables:
             return
@@ -263,7 +262,7 @@ def ios(ctx):
             match = hashlib.sha1(f"{domain}-{relative}".encode(), usedforsecurity=False).hexdigest()
             ctx.add(TRACK, "ios_file", {"file_id": id, "domain": domain[:240], "path": relative[:400],
                                         "flags": flags, "name_verified": match == id.lower(),
-                                        "mapped_uri": lookup.get(id)}, line=line)
+                                        "mapped_uri": lookup.get(id.lower())}, line=line)
 
 
 def analyze(ctx):

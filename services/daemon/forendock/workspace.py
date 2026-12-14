@@ -114,6 +114,8 @@ class CaseWorkspace:
                 area TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
                 stamp TEXT NOT NULL, kind TEXT NOT NULL, source TEXT, relative TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS node_area ON nodes(area);
+            CREATE INDEX IF NOT EXISTS node_path ON nodes(path);
+            CREATE INDEX IF NOT EXISTS node_source ON nodes(source);
             CREATE TABLE IF NOT EXISTS docs(
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT, id TEXT, body TEXT,
                 UNIQUE(topic,id));
@@ -126,6 +128,14 @@ class CaseWorkspace:
         """)
 
         with self.transaction():
+            if "is_current" not in {r[1] for r in self.db.execute("PRAGMA table_info(nodes)")}:
+                self.db.execute("ALTER TABLE nodes ADD COLUMN is_current INTEGER NOT NULL DEFAULT 1")
+                self.db.execute("""UPDATE nodes SET is_current=0 WHERE rowid NOT IN
+                                (SELECT max(rowid) FROM nodes GROUP BY path)""")
+                self.db.execute("""WITH RECURSIVE stale(uri) AS (
+                    SELECT uri FROM nodes WHERE is_current=0
+                    UNION SELECT n.uri FROM nodes n JOIN stale ON n.source=stale.uri
+                ) UPDATE nodes SET is_current=0 WHERE uri IN stale""")
             self.identity = self.get("case", "identity") or key()
             self.put("case", "identity", self.identity)
 
@@ -174,6 +184,9 @@ class CaseWorkspace:
     def docs(self, topic, *, cursor=0, state=None, host=None, qid=None, text=None,
              track=None, limit=None, newest=False):
         sql, args = "SELECT body FROM docs WHERE topic=?", [topic]
+        if topic in ("analysis", "review"):
+            ref = "docs.id" if topic == "analysis" else "json_extract(docs.body,'$.uri')"
+            sql += f" AND EXISTS(SELECT 1 FROM nodes WHERE uri={ref} AND is_current=1)"
         for field, value in (("state", state), ("host", host), ("qid", qid), ("track", track)):
             if value is not None:
                 sql += f" AND json_extract(body,'$.{field}')=?"
@@ -238,14 +251,14 @@ class CaseWorkspace:
         return result("案件事件", {"items": events, "after": events[-1]["seq"] if events else after,
                                "gap": bool(events and events[0]["seq"] != after + 1)})
 
-    def status(self):
+    def status(self, timezone="UTC+08:00"):
         with self.lock:
-            counts = {r[0]: r[1] for r in self.db.execute("SELECT area,count(*) FROM nodes GROUP BY area")}
+            counts = {r[0]: r[1] for r in self.db.execute("SELECT area,count(*) FROM nodes WHERE is_current=1 GROUP BY area")}
             seq = self.db.execute("SELECT coalesce(max(seq),0) FROM events").fetchone()[0]
             pending = self.db.execute("SELECT count(*) FROM docs WHERE topic='human' "
                                       "AND json_extract(body,'$.state')='WAITING_HUMAN'").fetchone()[0]
         return result("案件已连接", {"name": self.root.name, "counts": counts, "seq": seq,
-                                   "pending": pending, "timezone": "UTC+08:00", "protocol": SPEC["version"]})
+                                   "pending": pending, "timezone": timezone, "protocol": SPEC["version"]})
 
     def import_root(self, path: str | Path) -> Path:
         source = Path(path).expanduser()
@@ -260,6 +273,12 @@ class CaseWorkspace:
         if not (source.is_file() or source.is_dir()):
             raise Fault("请选择文件或目录")
         return source
+
+    def retire(self, uri):
+        """Call within a transaction. Historical rows remain available for past submissions."""
+        self.db.execute("""WITH RECURSIVE prior(uri) AS (
+            SELECT ? UNION SELECT nodes.uri FROM nodes JOIN prior ON nodes.source=prior.uri
+        ) UPDATE nodes SET is_current=0 WHERE uri IN prior""", (uri,))
 
     def register(self, path: Path, *, kind="unknown", source=None, relative=None, sha=None,
                  expected_stamp=None) -> dict:
@@ -283,13 +302,20 @@ class CaseWorkspace:
         if len(uri) > 500:
             uri = f"vfs://{area}/{identifier}/file"
         with self.transaction():
+            # Keep old evidence identities for writeup history, including every derived descendant.
+            old = self.db.execute("SELECT uri FROM nodes WHERE path=? AND uri<>? AND is_current=1",
+                                  (str(path), uri)).fetchone()
+            if old:
+                self.retire(old[0])
             self.db.execute("""
-                INSERT INTO nodes VALUES(?,?,?,?,?,?,?,?,?,?)
+                INSERT INTO nodes(uri,name,path,area,size,sha256,stamp,kind,source,relative)
+                VALUES(?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(uri) DO UPDATE SET stamp=excluded.stamp,kind=excluded.kind,
-                    relative=excluded.relative""",
+                    relative=excluded.relative,is_current=1""",
                             (uri, name, str(path), area, before.st_size, sha, stamp, kind, source,
                              relative or name))
-            self.emit("VFS_SYNC", {"uri": uri, "area": area, "kind": kind})
+            self.emit("VFS_SYNC", {"uri": uri, "area": area, "kind": kind,
+                                   "superseded": old[0] if old else None})
         return self.node(uri)
 
     def node(self, uri: str) -> dict:
@@ -302,7 +328,7 @@ class CaseWorkspace:
     def resolve(self, uri: str) -> Path:
         row = self.node(uri)
         path = Path(row["path"])
-        if (path.resolve() != path or path.is_symlink() or not path.is_file()
+        if (not row["is_current"] or path.resolve() != path or path.is_symlink() or not path.is_file()
                 or fingerprint(path.lstat()) != row["stamp"]):
             raise Fault("检材已变化或不可用，请重新导入")
         return path
@@ -317,7 +343,7 @@ class CaseWorkspace:
 
     def nodes(self, cursor=0, filter="", area=None):
         sql = ("SELECT uri,name,size,area,kind,sha256,source,relative FROM nodes "
-               "WHERE (instr(lower(relative),lower(?))>0 OR instr(lower(kind),lower(?))>0) "
+               "WHERE is_current=1 AND (instr(lower(relative),lower(?))>0 OR instr(lower(kind),lower(?))>0) "
                "AND (? IS NULL OR area=?) "
                "ORDER BY rowid LIMIT 51 OFFSET ?")
         with self.lock:

@@ -7,11 +7,14 @@ import threading
 import time
 import traceback
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from graphlib import TopologicalSorter
 from pathlib import Path
 
 from . import analyzers
+from .dependencies import AnalysisGraph
 from .entities import AnalysisContext, EntityIndex
 from .native.headers import examine
+from .native.database import check_sidecars
 from .protocol import Fault, encode, result
 from .workspace import atomic_write, fingerprint, key, now, reader
 
@@ -91,7 +94,7 @@ class ProcessingCore:
             doc["ended"] = now()
         with self.ws.transaction():
             self.ws.put("job", doc["id"], doc)
-            self.ws.emit("JOB_PROGRESS", {k: v for k, v in doc.items() if k not in ("stages", "name")})
+            self.ws.emit("JOB_PROGRESS", {k: v for k, v in doc.items() if k != "name"})
 
     def get(self, id):
         doc = self.ws.require("job", id)
@@ -152,19 +155,18 @@ class ProcessingCore:
         path = self.ws.resolve(uri)
         # URI-dependent outputs must retain their own provenance even for identical input bytes.
         key_parts = [analyzers.VERSION, node["sha256"], node["kind"], node["relative"], uri]
-        if path.suffix.lower() in {".asc", ".log", ".csv", ".candump"}:
-            key_parts.extend(x["sha256"] for x in files if x["name"].lower().endswith(".dbc"))
-        if node["name"].lower() == "manifest.db":
-            key_parts.extend(x["uri"] for x in files if len(x["name"]) == 40)
+        key_parts.extend([x["uri"], x["sha256"]] for x in files)
         cache_key = hashlib.sha256(encode(key_parts)).hexdigest()
         cache = self.ws.get("cache", cache_key) if not refresh else None
         if cache and cache["stamp"] == node["stamp"]:
             try:
+                if node["kind"] == "sqlite":
+                    check_sidecars(path)
                 for output in cache["outputs"]:
                     self.ws.resolve(output)
-                if self.ws.get("analysis", uri):
+                if self.ws.get("analysis", uri, {}).get("revision") == cache_key:
                     return True, False
-            except Fault:
+            except (OSError, Fault):
                 pass
         ctx = AnalysisContext(self.ws, node, files, check)
         warning = False
@@ -179,13 +181,17 @@ class ProcessingCore:
             if not isinstance(exc, (Fault, OSError, ValueError, EOFError)):
                 self._log("analysis-" + node["sha256"][:16])
         self.ws.resolve(uri)
+        for ref in files:
+            self.ws.resolve(ref["uri"])
         check()
         with self.ws.transaction():
             for reason in ctx.flags:
                 self.board.flag(uri, reason)
-            self.index.publish(node, {"facts": ctx.facts, "flags": ctx.flags})
+            self.index.publish(node, {"facts": ctx.facts, "flags": ctx.flags,
+                                      "revision": None if warning else cache_key})
             if not warning:
-                outputs = [r[0] for r in self.ws.db.execute("SELECT uri FROM nodes WHERE source=?", (uri,))]
+                outputs = [r[0] for r in self.ws.db.execute(
+                    "SELECT uri FROM nodes WHERE source=? AND is_current=1", (uri,))]
                 self.ws.put("cache", cache_key, {"stamp": node["stamp"], "outputs": outputs})
         return False, warning
 
@@ -207,11 +213,17 @@ class ProcessingCore:
 
         def finish(stage):
             nonlocal entered
+            if stage not in stages.get_ready():
+                raise RuntimeError("invalid DAG transition")
+            stages.done(stage)
             current = time.monotonic()
             doc["stages"][stage] = round((current-entered)*1000, 2)
             entered = current
 
+        stages = TopologicalSorter(DAG)
+        stages.prepare()
         start = last = entered = time.monotonic()
+        dirty = False
         try:
             check()
             self._update(doc, state="RUNNING", started=now())
@@ -230,31 +242,47 @@ class ProcessingCore:
             nodes = []
             with ThreadPoolExecutor(max_workers=count, thread_name_prefix="case-worker") as pool:
                 progress("fingerprint", 0, 2, True)
+                dirty = True
                 for node in bounded_map(pool, count, lambda p: self._fingerprint(p, base, check), paths, check):
                     nodes.append(node)
                     progress("fingerprint", len(nodes), 2+int(len(nodes)*46/len(paths)))
                 finish("fingerprint")
                 nodes.sort(key=lambda n: n["relative"])
+                graph = AnalysisGraph(self.ws, nodes, check)
+                total = len(graph.nodes)
+                doc.update(files=total, related=total-len(paths), dependencies=graph.edges, layers=0)
                 progress("analyze", 0, 49, True)
-                parsed = bounded_map(pool, count, lambda n: self._parse(n, nodes, check, bool(doc["retry_of"])),
-                                     nodes, check)
-                for i, (cached, warning) in enumerate(parsed, 1):
-                    doc["cached"] += int(cached)
-                    doc["warnings"] += int(warning)
-                    progress("analyze", i, 49+int(i*48/len(nodes)))
+                def parse(n):
+                    return self._parse(n, graph.inputs[n["uri"]], check, bool(doc["retry_of"]))
+                done = 0
+                for layer in graph.layers():
+                    doc["layers"] += 1
+                    for cached, warning in bounded_map(pool, count, parse, layer, check):
+                        done += 1
+                        doc["cached"] += int(cached)
+                        doc["warnings"] += int(warning)
+                        progress("analyze", done, 49+int(done*48/total))
             finish("analyze")
             check()
-            progress("publish", len(nodes), 98, True)
+            progress("publish", total, 98, True)
             self.index.refresh()
+            dirty = False
             finish("publish")
-            self._update(doc, state="SUCCEEDED", progress=100, done=len(nodes),
+            self._update(doc, state="SUCCEEDED", progress=100, done=total,
                          elapsed_ms=int((time.monotonic()-start)*1000))
-        except Cancelled:
-            self._update(doc, state="CANCELLED")
         except Exception as exc:
-            self._log(doc["id"])
-            self._update(doc, state="FAILED", error=str(exc)[:200] if isinstance(exc, Fault)
-                         else f"{type(exc).__name__}，请查看案件日志")
+            if dirty:
+                try:
+                    self.index.refresh()
+                except Exception:
+                    self._log(doc["id"] + "-manifest")
+            elapsed = int((time.monotonic()-start)*1000)
+            if isinstance(exc, Cancelled):
+                self._update(doc, state="CANCELLED", elapsed_ms=elapsed)
+            else:
+                self._log(doc["id"])
+                self._update(doc, state="FAILED", elapsed_ms=elapsed, error=str(exc)[:200]
+                             if isinstance(exc, Fault) else f"{type(exc).__name__}，请查看案件日志")
         finally:
             with self.lock:
                 self.cancel_flags.pop(doc["id"], None)

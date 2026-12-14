@@ -77,7 +77,7 @@ class Service:
             "sql.query": self.database.query,
             "sql.finance": self.database.finance,
             "gate.compute": self.gate.compute,
-            "case.status": self.ws.status,
+            "case.status": lambda: self.ws.status(self.settings.current()["timezone"]),
             "vfs.list": self.ws.nodes,
             "vfs.resolve": self.ws.resolve_rpc,
             "events.poll": self.ws.poll,

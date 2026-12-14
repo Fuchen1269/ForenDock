@@ -154,7 +154,9 @@ export class Processing implements Panel {
         const done=job?.stages[k]!==undefined
         const working=job?.state==="RUNNING"&&job.stage===k
         return h`<div class="stage ${done?"done":working?"working":""}"><i>${done?icon("check"):String(i+1).padStart(2,"0")}</i><div><strong>${name}</strong><small>${working?"正在运行":duration(job?.stages[k])}</small></div></div>${i<3&&h`<span class="edge">${icon("arrow",16)}</span>`}`
-      })}</div></div>
+      })}</div>
+      ${active?.layers!==undefined&&active.layers>0&&h`<small class="muted">并行解析分 ${active.layers} 批 · 文件依赖 ${active.dependencies??0} 项 · 联动复核 ${active.related??0} 份已登记检材</small>`}
+      </div>
       <div class="panel padded"><header><h2>赛道产出</h2><span class="muted">选择赛道查看证据实体</span></header>${trackButtons(d.stats)}</div>
       <div class="panel">
         <header class="section-head"><h2>任务队列</h2><select data-change="job-filter" class="fit" aria-label="任务状态">

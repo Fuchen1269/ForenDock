@@ -71,16 +71,23 @@ class EntityIndex:
         uri = node["uri"]
         rows = []
         for i, fact in enumerate(doc["facts"]):
-            id = hashlib.sha256(encode([uri, fact["track"], fact["type"], i])).hexdigest()[:20]
+            id = hashlib.sha256(encode([uri, i, fact])).hexdigest()[:20]
             rows.append((id, uri, fact["track"], fact["type"], encode(fact).decode()))
         with self.ws.transaction():
+            # Replacing a DBC invalidates the old timeline even if the log is unchanged.
+            timeline = self.ws.db.execute(
+                "SELECT json_extract(body,'$.data.derived') FROM entities WHERE uri=? AND kind='can_summary'",
+                (uri,)).fetchone()
+            if timeline and not any(f["type"] == "can_summary" and f["data"]["derived"] == timeline[0]
+                                    for f in doc["facts"]):
+                self.ws.retire(timeline[0])
             self.ws.db.execute("DELETE FROM entities WHERE uri=?", (uri,))
             self.ws.db.executemany("INSERT INTO entities VALUES(?,?,?,?,?)", rows)
             badges = sorted({f["type"] for f in doc["facts"] if f["type"] in
                              {"repair", "extension_mismatch", "warning", "review", "trailing_data"}})
             self.ws.put("analysis", uri, {"badges": badges, "name": node["name"], "kind": node["kind"],
                                          "uri": uri, "sha256": node["sha256"], "size": node["size"],
-                                         "facts": len(rows), "flags": doc["flags"],
+                                         "facts": len(rows), "flags": doc["flags"], "revision": doc.get("revision"),
                                          "tracks": sorted({r[2] for r in rows})})
 
     def search(self, track=None, filter="", uri=None, cursor=0, kind=None):
@@ -89,7 +96,7 @@ class EntityIndex:
         if uri:
             uri = self.ws.node(uri)["uri"]
         sql = """SELECT e.id,e.uri,e.body,n.name FROM entities e JOIN nodes n USING(uri)
-                 WHERE (? IS NULL OR e.track=?) AND (? IS NULL OR e.uri=?) AND (? IS NULL OR e.kind=?)
+                 WHERE n.is_current=1 AND (? IS NULL OR e.track=?) AND (? IS NULL OR e.uri=?) AND (? IS NULL OR e.kind=?)
                    AND (?='' OR instr(lower(e.body),lower(?)) OR instr(lower(n.name),lower(?)))
                  ORDER BY e.rowid LIMIT 51 OFFSET ?"""
         with self.ws.lock:
@@ -105,8 +112,9 @@ class EntityIndex:
 
     def stats(self):
         with self.ws.lock:
-            counts = dict(self.ws.db.execute("SELECT track,count(*) FROM entities GROUP BY track"))
-            files = dict(self.ws.db.execute("SELECT area,count(*) FROM nodes GROUP BY area"))
+            counts = dict(self.ws.db.execute("SELECT track,count(*) FROM entities JOIN nodes USING(uri) "
+                                              "WHERE is_current=1 GROUP BY track"))
+            files = dict(self.ws.db.execute("SELECT area,count(*) FROM nodes WHERE is_current=1 GROUP BY area"))
         return result("案件全景", {"tracks": {k: counts.get(k, 0) for k in TRACKS},
                                 "files": files, "total": sum(counts.values())})
 
@@ -126,7 +134,8 @@ class EntityIndex:
                 try:
                     out.write(encode({"version": 2, "generated": now()})[:-1] + b',"items":[')
                     for idx, (uri, summary) in enumerate(db.execute(
-                            "SELECT id,body FROM docs WHERE topic='analysis' ORDER BY id")):
+                            "SELECT id,body FROM docs JOIN nodes ON docs.id=nodes.uri "
+                            "WHERE topic='analysis' AND is_current=1 ORDER BY id")):
                         if idx:
                             out.write(b",")
                         out.write(summary.encode()[:-1] + b',"entities":[')

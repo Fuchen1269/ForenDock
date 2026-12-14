@@ -4,6 +4,7 @@ export type Dict = Record<string, unknown>
 export interface Project { id:string, name:string, folder:string, created:string, description:string, archived:boolean, demo?:boolean }
 export interface Job {
   id:string, name:string, state:string, origin:string, stage:string, progress:number, files:number, done:number,
+  related?:number, dependencies?:number, layers?:number,
   cached:number, warnings:number, stages:Record<string,number>, error?:string, elapsed_ms?:number, created:string
 }
 export interface Entity {

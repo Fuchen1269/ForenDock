@@ -209,7 +209,7 @@ class ProjectHub:
                     for topic in ("clue", "review", "question", "answer", "human", "calculation"):
                         package.writestr(topic + ".json", encode(ws.docs(topic)))
                     with package.open("evidence.jsonl", "w") as index:
-                        for node in ws.db.execute("SELECT uri,name,size,kind,sha256,source FROM nodes"):
+                        for node in ws.db.execute("SELECT uri,name,size,kind,sha256,source,is_current FROM nodes"):
                             index.write(encode(dict(node)) + b"\n")
                     for name in ("case_manifest.json", "writeup.md", "answers.csv", "answers.json", "answers.txt"):
                         source = ws.root / name
