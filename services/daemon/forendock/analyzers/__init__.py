@@ -1,0 +1,63 @@
+"""Offline analysis operators. Facts are stored locally and paged as bounded entities."""
+from __future__ import annotations
+
+from ..native import archives, configs, database, headers, media, pcap
+from ..workspace import reader
+
+VERSION = "2.0"
+DISKS = {"raw", "qcow2", "vmdk", "vhd", "vhdx", "ewf"}
+
+
+def analyze(ctx):
+    node, path, uri = ctx.node, ctx.path, ctx.node["uri"]
+    match, head, tail = headers.examine(path)
+    kind = match.kind
+    track = ("mobile" if kind in {"abx", "apk", "axml", "dex"} else
+             "binary_program" if kind in {"pe", "elf"} else
+             "network_pcap" if kind in {"pcap", "pcapng"} else
+             "ai_forensics" if kind in {"png", "jpeg", "gif", "tiff", "bmp"} else
+             "server" if configs.config_type(node["relative"]) or kind == "sqlite" else "computer")
+    entropy = headers.entropy(head)
+    ctx.add(track, "signature", {"format": kind, "basis": match.reason, "entropy": entropy,
+                                 "prefix_damage": bool(match.repair)})
+    if match.repair:
+        fixed = headers.repair(ctx.ws, uri, match)
+        ctx.add(track, "repair", {"derived": fixed["uri"], "sha256": fixed["sha256"],
+                                  "replaced": len(match.repair), "reason": match.reason})
+        path = ctx.ws.resolve(fixed["uri"])
+        uri = fixed["uri"]
+    if kind in DISKS:
+        ctx.add("computer", "disk", headers.disk_summary(kind, head, tail, node["size"]))
+    if kind == "abx":
+        ctx.add("mobile", "abx", media.translate_abx(ctx.ws, uri))
+    if kind in ("jpeg", "tiff"):
+        with reader(path) as f:
+            if info := media.media_metadata(f):
+                ctx.add("ai_forensics", "exif", info)
+    if kind == "sqlite":
+        ctx.add("server", "database", database.schema(path))
+    if kind in ("pcap", "pcapng"):
+        with reader(path) as f:
+            summary = pcap.analyze(f)
+        flows = summary.pop("tcp_flows")
+        ctx.add("network_pcap", "capture", summary)
+        for flow in flows:
+            ctx.add("network_pcap", "tcp", flow, offset=flow["offset"])
+    if kind in ("zip", "apk", "tar") or (kind == "gzip" and path.name.lower().endswith((".tar.gz", ".tgz"))):
+        with reader(path) as f:
+            data = archives.Archive().scan(f, kind)
+        for item in data.pop("configs"):
+            ctx.add("server", item["type"], item)
+        if package := data.pop("apk", None):
+            ctx.add("binary_program", "apk", package)
+        ctx.add(track, "archive", data)
+        if data["encrypted"]:
+            ctx.flag("ZIP 目录标记为加密")
+    elif configs.config_type(node["relative"]):
+        with reader(path) as f:
+            info = configs.config(node["relative"], f.read(configs.LIMIT+1))
+        ctx.add("server", info["type"], info)
+    if head[3:11] == b"-FVE-FS-" or head.startswith(b"LUKS\xba\xbe"):
+        ctx.flag("磁盘加密容器标记")
+    elif kind == "unknown" and len(head) >= 4096 and entropy > 7.85:
+        ctx.flag("高熵样本，可能为加密或压缩数据")

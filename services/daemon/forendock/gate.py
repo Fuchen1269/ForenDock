@@ -85,7 +85,7 @@ class AnswerGate:
     def __init__(self, ws):
         self.ws = ws
 
-    def compute(self, kind, value=None, end=None, uri=None, start=0, length=None):
+    def compute(self, kind, value=None, end=None, uri=None, start=0, length=None, uppercase=False):
         data = {"kind": kind}
         if kind in ("sha256", "md5"):
             if not uri:
@@ -94,6 +94,8 @@ class AnswerGate:
             node = self.ws.node(uri)
             checksum = node["sha256"] if kind == "sha256" else digest(path, "md5")
             answer = checksum_slice(checksum, start, length)
+            if uppercase:
+                answer = answer.upper()
             data.update(uri=node["uri"], start=start, length=len(answer))
         elif kind == "beijing":
             answer = beijing(value)

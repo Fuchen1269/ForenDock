@@ -1,5 +1,7 @@
 """Transport-neutral RPC method router."""
 from .board import Blackboard
+from .engine import ProcessingCore
+from .settings import SettingsCenter
 from .gate import AnswerGate
 from .native.database import DatabaseService
 from .protocol import Fault, validate
@@ -8,13 +10,27 @@ from .workspace import CaseWorkspace
 
 
 class Service:
-    def __init__(self, root, **tool_options):
-        self.ws = CaseWorkspace(root)
+    def __init__(self, root, *, shared=None, watch=False, **tool_options):
+        self.ws = CaseWorkspace(root, shared.root if shared else None)
+        self.settings = SettingsCenter(self.ws, shared)
         self.board = Blackboard(self.ws)
-        self.tools = ToolRegistry(self.ws, **tool_options)
+        self.tools = ToolRegistry(self.ws, settings=self.settings, **tool_options)
+        self.engine = ProcessingCore(self.ws, self.board, self.settings, watch)
         self.database = DatabaseService(self.ws)
         self.gate = AnswerGate(self.ws)
         self.handlers = {
+            "settings.get": self.settings.get,
+            "settings.update": self.settings.update,
+            "settings.reset": self.settings.reset,
+            "case.import": self.engine.submit,
+            "job.get": self.engine.get,
+            "job.list": self.engine.list,
+            "job.cancel": self.engine.cancel,
+            "job.retry": self.engine.retry,
+            "imports.scan": self.engine.scan,
+            "manifest.get": self.engine.index.manifest,
+            "analysis.stats": self.engine.index.stats,
+            "analysis.search": self.engine.index.search,
             "sql.query": self.database.query,
             "sql.finance": self.database.finance,
             "gate.compute": self.gate.compute,
@@ -40,4 +56,5 @@ class Service:
         return self.handlers[method](**params)
 
     def close(self):
+        self.engine.close()
         self.ws.close()

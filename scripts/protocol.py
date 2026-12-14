@@ -15,6 +15,8 @@ def render() -> str:
             f'export const protocolVersion = {SPEC["version"]}',
             f'export const maxDataBytes = {SPEC["max_data_bytes"]}',
             f'export const eventKinds = {json.dumps(SPEC["events"])} as const',
+            f'export const tracks = {json.dumps(SPEC["tracks"])} as const',
+            "export type Track = typeof tracks[number]",
             "export type EventKind = typeof eventKinds[number]",
             "export interface Params {"]
     for method, fields in SPEC["methods"].items():
@@ -42,7 +44,8 @@ export interface VfsNode {
   area: 'raw_evidence' | 'derived'
   kind: string
   sha256: string
-  source?: string
+  relative?: string
+  source?: string | null
 }
 export interface HumanCard {
   id: string

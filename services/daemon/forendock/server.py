@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .ipc import LocalServer
 from .protocol import Fault
-from .service import Service
+from .project_hub import ProjectHub
 
 
 def main():
@@ -17,14 +17,14 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        service = Service(args.workspace)
+        service = ProjectHub(args.workspace)
         try:
             server = LocalServer(service, args.transport).start()
             try:
                 def terminate(*_):
                     raise KeyboardInterrupt
                 signal.signal(signal.SIGTERM, terminate)
-                print(f"ForenDock ready · {server.mode} · {service.ws.root}", flush=True)
+                print(f"ForenDock ready · {server.mode} · {service.root}", flush=True)
                 server.serve()
             except KeyboardInterrupt:
                 pass

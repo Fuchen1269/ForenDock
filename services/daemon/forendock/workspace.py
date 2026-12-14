@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from .protocol import EVENTS, Fault, encode, page, result
+from .protocol import EVENTS, SPEC, Fault, encode, page, result
 
 
 def now() -> str:
@@ -84,11 +84,15 @@ def canonical(uri: str) -> str:
 
 
 class CaseWorkspace:
-    def __init__(self, root: Path | str):
+    def __init__(self, root: Path | str, hub_root=None):
         root = Path(root).expanduser().absolute()
         if root.is_symlink():
             raise Fault("工作区不能为符号链接")
         self.root = private_dir(root.resolve())
+        self.hub_root = Path(hub_root).resolve() if hub_root else self.root
+        self.imports = private_dir(self.root / "imports")
+        self.sessions = private_dir(self.root / "agent_sessions")
+        self.logs = private_dir(self.root / "logs")
         self.raw = private_dir(self.root / "raw_evidence")
         self.derived = private_dir(self.root / "derived")
         self.overlays = private_dir(self.root / "overlays")
@@ -112,9 +116,16 @@ class CaseWorkspace:
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT, id TEXT, body TEXT,
                 UNIQUE(topic,id));
             CREATE INDEX IF NOT EXISTS topic_seq ON docs(topic,seq);
+            CREATE TABLE IF NOT EXISTS audit(
+                seq INTEGER PRIMARY KEY, ts TEXT, kind TEXT, payload_sha256 TEXT,
+                previous TEXT, checksum TEXT);
             CREATE TABLE IF NOT EXISTS events(
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, kind TEXT, body TEXT);
         """)
+
+        with self.transaction():
+            self.identity = self.get("case", "identity") or key()
+            self.put("case", "identity", self.identity)
 
     def close(self):
         with self.lock:
@@ -179,14 +190,36 @@ class CaseWorkspace:
     def emit(self, kind, payload):
         if kind not in EVENTS or len(encode(payload)) > 3200:
             raise Fault("事件无效或过长")
-        with self.changed:
+        with self.transaction():
+            ts = now()
             seq = self.db.execute("INSERT INTO events(ts,kind,body) VALUES(?,?,?)",
-                                  (now(), kind, encode(payload).decode())).lastrowid
+                                  (ts, kind, encode(payload).decode())).lastrowid
+            prev = self.db.execute("SELECT checksum FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
+            fields = [seq, ts, kind, hashlib.sha256(encode(payload)).hexdigest(),
+                      prev[0] if prev else "0"*64]
+            self.db.execute("INSERT INTO audit VALUES(?,?,?,?,?,?)",
+                            (*fields, hashlib.sha256(encode(fields)).hexdigest()))
             if seq % 1024 == 0:
                 self.db.execute("DELETE FROM events WHERE seq<=?", (seq - 10000,))
-            if not self.db.in_transaction:
-                self.changed.notify_all()
             return seq
+
+    def audit_snapshot(self):
+        path = self.logs / "audit.jsonl"
+        private_dir(self.logs)
+        with self.lock, tempfile.NamedTemporaryFile(dir=self.logs, delete=False) as f:
+            tmp = Path(f.name)
+            try:
+                previous = "0" * 64
+                for row in self.db.execute("SELECT * FROM audit ORDER BY seq"):
+                    if row["previous"] != previous or hashlib.sha256(encode(list(row)[:-1])).hexdigest() != row["checksum"]:
+                        raise Fault("审计摘要链校验失败")
+                    previous = row["checksum"]
+                    f.write(encode(dict(row)) + b"\n")
+                f.close()
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
+        return path
 
     def poll(self, after=0, timeout=0):
         until = time.monotonic() + min(timeout, 20)
@@ -210,21 +243,24 @@ class CaseWorkspace:
             pending = self.db.execute("SELECT count(*) FROM docs WHERE topic='human' "
                                       "AND json_extract(body,'$.state')='WAITING_HUMAN'").fetchone()[0]
         return result("案件已连接", {"name": self.root.name, "counts": counts, "seq": seq,
-                                   "pending": pending, "timezone": "UTC+08:00", "protocol": 1})
+                                   "pending": pending, "timezone": "UTC+08:00", "protocol": SPEC["version"]})
 
     def import_root(self, path: str | Path) -> Path:
         source = Path(path).expanduser()
         if source.is_symlink():
             raise Fault("跳过符号链接")
         source = source.resolve(strict=True)
-        if (self.root.is_relative_to(source)
-                or (source.is_relative_to(self.root) and not source.is_relative_to(self.raw))):
+        if (self.hub_root.is_relative_to(source) or (source.is_relative_to(self.hub_root)
+                and not (source.is_relative_to(self.raw) or source.is_relative_to(self.imports)))):
             raise Fault("检材目录与可写工作区不能重叠")
+        if source.is_file() and source.stat().st_nlink > 1 and source.is_relative_to(self.hub_root):
+            raise Fault("案件内部不接受硬链接")
         if not (source.is_file() or source.is_dir()):
             raise Fault("请选择文件或目录")
         return source
 
-    def register(self, path: Path, *, kind="unknown", source=None, relative=None, sha=None) -> dict:
+    def register(self, path: Path, *, kind="unknown", source=None, relative=None, sha=None,
+                 expected_stamp=None) -> dict:
         area = "derived" if source else "raw_evidence"
         if source:
             source = self.node(source)["uri"]
@@ -234,11 +270,13 @@ class CaseWorkspace:
             path = self.import_root(path)
         before = path.lstat()
         stamp = fingerprint(before)
+        if expected_stamp is not None and stamp != expected_stamp:
+            raise Fault("哈希计算后文件已变化")
         sha = sha or digest(path)
         if stamp != fingerprint(path.lstat()):
             raise Fault("文件已变化，请重新导入")
         name = path.name
-        identifier = hashlib.sha256(os.fsencode(path) + b"\0" + sha.encode()).hexdigest()[:24]
+        identifier = hashlib.sha256(self.identity.encode() + os.fsencode(path) + b"\0" + sha.encode()).hexdigest()[:24]
         uri = f"vfs://{area}/{identifier}/{quote(name)}"
         if len(uri) > 500:
             uri = f"vfs://{area}/{identifier}/file"

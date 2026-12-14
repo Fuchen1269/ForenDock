@@ -24,7 +24,7 @@ def dispatch(service, raw: bytes, capability: str) -> bytes | None:
         if not isinstance(req, dict) or req.get("jsonrpc") != "2.0" or not isinstance(req.get("method"), str):
             raise Fault("无效的 JSON-RPC 请求", -32600)
         auth = req.get("auth")
-        if not isinstance(auth, str) or not hmac.compare_digest(auth.encode(), capability.encode()):
+        if not isinstance(auth, str):
             raise Fault("未授权的本地连接", -32003)
         token = req.get("id")
         if type(token) not in (int, str, type(None)) or len(encode(token)) > 128:
@@ -32,7 +32,14 @@ def dispatch(service, raw: bytes, capability: str) -> bytes | None:
         ident, notification = token, "id" not in req
         if not isinstance(req.get("params", {}), dict):
             raise Fault("参数必须为对象")
-        body = service.call(req["method"], req.get("params", {}))
+        owner = hmac.compare_digest(auth.encode(), capability.encode())
+        if hasattr(service, "bind_channel"):
+            body = service.call(req["method"], req.get("params", {}),
+                                capability=None if owner else auth, project=req.get("project"))
+        elif owner:
+            body = service.call(req["method"], req.get("params", {}))
+        else:
+            raise Fault("未授权的本地连接", -32003)
         response = {"result": body}
     except Fault as exc:
         response = {"error": {"code": exc.code, "message": str(exc)[:280]}}
@@ -55,7 +62,7 @@ def socket_line(conn):
     return line[:-1]
 
 
-def call(root: Path | str, method: str, params=None, timeout=30):
+def call(root: Path | str, method: str, params=None, timeout=30, project=None):
     """Used by fdock and test clients. A new connection allows concurrent human tasks."""
     try:
         path = Path(root) / DESCRIPTOR
@@ -64,7 +71,7 @@ def call(root: Path | str, method: str, params=None, timeout=30):
         config = decode(path.read_bytes())
         ident = secrets.token_hex(8)
         packet = encode({"jsonrpc": "2.0", "auth": config["auth"], "id": ident,
-                         "method": method, "params": params if params is not None else {}})
+                         "project": project, "method": method, "params": params if params is not None else {}})
         if len(packet) >= FRAME:
             raise Fault("请求过长")
         mode, address = config["mode"], config["address"]
@@ -103,7 +110,7 @@ class LocalServer:
     def __init__(self, service, mode="auto"):
         self.service = service
         self.mode = ("pipe" if os.name == "nt" else "unix") if mode == "auto" else mode
-        self.root = service.ws.root
+        self.root = service.root if hasattr(service, "bind_channel") else service.ws.root
         self.stopping = threading.Event()
         self.capability = secrets.token_hex(32)
         self.slots = threading.BoundedSemaphore(32)
@@ -155,6 +162,8 @@ class LocalServer:
             descriptor = {"mode": self.mode, "address": address,
                           "auth": self.capability, "pid": os.getpid()}
             atomic_write(self.root / DESCRIPTOR, encode(descriptor))
+            if hasattr(self.service, "bind_channel"):
+                self.service.bind_channel(descriptor)
         except BaseException:
             self.close()
             raise

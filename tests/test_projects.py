@@ -1,0 +1,210 @@
+import json
+import tempfile
+import threading
+import time
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+from forendock.engine import DAG, TERMINAL
+from forendock.ipc import DESCRIPTOR, LocalServer, call
+from forendock.project_hub import ProjectHub
+from forendock.protocol import Fault, encode
+from scripts.gen_fixtures import OUTPUT
+
+
+class ProjectTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.root = self.base / "hub"
+        self.hub = ProjectHub(self.root, watch=False)
+        self.addCleanup(lambda: self.hub.close())
+        self.first = self.hub.active
+        self.s = self.hub.services[self.first]
+        self.source = OUTPUT / "sample"
+
+    def query(self, method, **params):
+        return self.hub.call(method, params)["data"]
+
+    def wait_job(self, id):
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            info = self.query("job.get", id=id)
+            if info["state"] in TERMINAL:
+                return info
+            time.sleep(0.01)
+        self.fail("job took more than 5 seconds")
+
+    def test_isolation(self):
+        for name in ("raw_evidence", "derived", "overlays", "imports", "logs", "agent_sessions"):
+            self.assertTrue((self.s.ws.root/name).is_dir())
+        orig = self.s.ws.register(self.source/"label.jpg")
+        self.query("clue.add", text="第一组")
+        self.query("settings.update", patch={"model": "local"})
+        second = self.query("project.create", name="另案")["id"]
+        new = self.hub.services[second].ws
+        copy = new.register(self.source/"label.jpg")
+        self.assertNotEqual(orig["uri"], copy["uri"])
+        self.assertEqual(orig["sha256"], copy["sha256"])
+        self.assertEqual(self.query("clue.list")["items"], [])
+        self.assertEqual(self.query("settings.get")["values"]["model"], "")
+        with self.assertRaises(Fault):
+            self.query("vfs.resolve", uri=orig["uri"])
+        for path in (self.s.ws.root/"case.db", self.s.ws.raw, self.s.ws.derived,
+                     self.root, self.s.ws.logs, self.root/"projects.json", self.base):
+            with self.subTest(path=path), self.assertRaises(Fault):
+                self.query("case.import", path=str(path))
+        with self.assertRaises(Fault):
+            self.hub.call("clue.add", {"text": "过期请求"}, project=self.first)
+        self.query("project.open", id=self.first)
+        self.assertEqual(self.query("clue.list")["items"][0]["text"], "第一组")
+
+    def test_manage_and_restore(self):
+        self.query("project.edit", id=self.first, name="杭州", description="西湖")
+        with self.assertRaises(Fault):
+            self.query("project.archive", id=self.first)
+        other = self.query("project.create", name="嘉兴")["id"]
+        self.query("project.archive", id=self.first)
+        with self.assertRaises(Fault):
+            self.query("project.open", id=self.first)
+        self.hub.close()
+        self.hub = ProjectHub(self.root, watch=False)
+        self.assertEqual(self.hub.active, other)
+        self.query("project.archive", id=self.first, restore=True)
+        self.query("project.open", id=self.first)
+        self.assertEqual(self.query("case.status")["name"], "杭州")
+        self.query("project.open", id=other)
+        self.query("project.archive", id=self.first)
+        with self.assertRaises(Fault):
+            self.query("project.delete", id=self.first, confirm="wrong")
+        self.query("project.delete", id=self.first, confirm="杭州")
+        self.assertEqual(len(self.query("project.list")["items"]), 1)
+        self.assertTrue((self.root/"trash"/self.first/"case.db").exists())
+
+    def test_scoped_auth(self):
+        server = LocalServer(self.hub).start()
+        t = threading.Thread(target=server.serve, daemon=True)
+        t.start()
+        try:
+            folder = self.s.ws.root
+            second = call(self.root, "project.create", {"name": "B"})["data"]["id"]
+            path2 = self.hub.services[second].ws.root
+            def token(path):
+                return json.loads((path/DESCRIPTOR).read_bytes())["auth"]
+            self.assertNotEqual(token(folder), token(path2))
+            self.assertNotEqual(token(folder), token(self.root))
+            call(folder, "clue.add", {"text": "专属"})
+            self.assertEqual(call(self.root, "clue.list")["data"]["items"], [])
+            self.assertEqual(call(folder, "case.status")["data"]["project"], self.first)
+            with self.assertRaises(Fault):
+                call(folder, "project.open", {"id": second})
+            with self.assertRaises(Fault):
+                call(folder, "settings.reset", {"scope": "global"})
+            with self.assertRaises(Fault):
+                call(self.root, "case.status", project=self.first)
+            self.query("project.archive", id=self.first)
+            self.assertFalse((folder/DESCRIPTOR).exists())
+        finally:
+            server.stop()
+            t.join(3)
+            server.close()
+
+    def test_settings(self):
+        defaults = self.query("settings.get")["values"]
+        self.query("settings.update", scope="global", patch={"workers": 2, "projects_dir": "other",
+                                                           "endpoint": "http://localhost:8080/v1"})
+        self.query("settings.update", patch={"workers": 3, "agent": "pi"})
+        self.assertEqual(self.query("settings.get")["values"]["workers"], 3)
+        self.assertEqual(self.query("settings.get", scope="global")["values"]["workers"], 2)
+        created = self.query("project.create", name="second")
+        self.assertEqual(created["folder"], "other")
+        self.assertEqual(self.query("settings.get")["values"]["workers"], 2)
+        self.hub.close()
+        self.hub = ProjectHub(self.root, watch=False)
+        self.query("project.open", id=self.first)
+        self.assertEqual(self.query("settings.get")["values"]["agent"], "pi")
+        self.query("settings.reset")
+        self.assertEqual(self.query("settings.get")["values"]["workers"], 2)
+        self.query("settings.reset", scope="global")
+        self.assertEqual(self.query("settings.get")["values"], defaults)
+        for change in [{"workers": True}, {"workers": 20}, {"timezone": "UTC+25:00"},
+                       {"agent": "unregistered"}, {"endpoint": "https://user:x@example.test"},
+                       {"projects_dir": "../escape"}, {"endpoint": "file:///tmp/a"}]:
+            with self.assertRaises(Fault):
+                self.query("settings.update", patch=change, scope="global")
+
+    def test_ingest_and_export(self):
+        first = self.query("case.import", path=str(self.source), wait=True)
+        self.assertEqual(first["state"], "SUCCEEDED", first)
+        self.assertEqual(first["progress"], 100)
+        self.assertEqual(first["stages"].keys(), DAG.keys())
+        index = json.loads(self.s.engine.index.path.read_bytes())
+        self.assertEqual(len(index["items"]), first["files"])
+        self.assertEqual(self.query("review.list")["items"][0]["status"], "pending")
+        second = self.query("case.import", path=str(self.source), wait=True)
+        self.assertEqual(second["cached"], first["files"])
+        count = 0
+        cursor = 0
+        while cursor is not None:
+            data = self.query("analysis.search", cursor=cursor)
+            self.assertLessEqual(len(encode(data)), 4000)
+            count += len(data["items"])
+            cursor = data["next"]
+        self.assertEqual(count, self.query("analysis.stats")["total"])
+        self.assertTrue(self.query("analysis.search", filter="shop.example.test")["items"])
+        events = self.s.ws.db.execute("SELECT count(*) FROM events WHERE kind='JOB_PROGRESS'").fetchone()[0]
+        self.assertGreater(events, 5)
+        package = self.hub.call("project.export", {"id": self.first})["artifact_path"]
+        with zipfile.ZipFile(package) as z:
+            self.assertIn("case_manifest.json", z.namelist())
+            self.assertIn("evidence.jsonl", z.namelist())
+            audit = [json.loads(row) for row in z.read("audit.jsonl").splitlines()]
+            self.assertGreater(len(audit), 1)
+            self.assertEqual(audit[0]["checksum"], audit[1]["previous"])
+            for name in ("case.db", DESCRIPTOR, "ledger.sqlite"):
+                self.assertNotIn(name, z.namelist())
+
+    def test_job_state_and_retry(self):
+        empty = self.base/"empty"
+        empty.mkdir()
+        job = self.query("case.import", path=str(empty), wait=True)
+        self.assertEqual(job["state"], "FAILED")
+        (empty/"test").write_text("now present")
+        retried = self.wait_job(self.query("job.retry", id=job["id"])["id"])
+        self.assertEqual(retried["state"], "SUCCEEDED")
+        self.assertEqual(retried["retry_of"], job["id"])
+        started, release = threading.Event(), threading.Event()
+        def delayed(path, base, check):
+            started.set()
+            release.wait(3)
+            check()
+        with patch.object(self.s.engine, "_fingerprint", side_effect=delayed):
+            running = self.query("case.import", path=str(empty))["id"]
+            self.assertTrue(started.wait(2))
+            queued = self.query("case.import", path=str(empty))["id"]
+            self.query("job.cancel", id=queued)
+            self.query("job.cancel", id=running)
+            release.set()
+            self.assertEqual(self.wait_job(queued)["state"], "CANCELLED")
+            self.assertEqual(self.wait_job(running)["state"], "CANCELLED")
+
+    def test_import_stability(self):
+        sample = self.s.ws.imports/"回流.txt"
+        sample.write_text("a")
+        (self.s.ws.imports/"unsafe").symlink_to(self.source/"ledger.sqlite")
+        (self.s.ws.imports/"still.part").write_text("a")
+        def scan():
+            return self.s.engine.scan(stability=True)["data"]["queued"]
+        self.assertFalse(scan())
+        sample.write_text("ab")
+        self.assertFalse(scan())
+        jobs = scan()
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(self.wait_job(jobs[0])["origin"], "imports")
+        self.assertFalse(scan())
+        self.assertFalse(self.query("imports.scan")["queued"])
+        sample.write_text("abc")
+        self.assertEqual(len(self.query("imports.scan")["queued"]), 1)

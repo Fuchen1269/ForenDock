@@ -30,10 +30,11 @@
 ## 二、分阶段实施里程碑（Codex 按序连续攻克并实时勾选 `[x]`）
 
 ### Phase 1：项目隔离机制、全局设置模块与异步处理核心 (`P1`)
-- [ ] **修正早期遗留限制**：移除 `native/media.py` 中对 ABX 检材属性值的遮盖脱敏逻辑（确保检材配置原样提取）；扩展 `packages/protocol/contract.json` 并同步生成 `protocol.ts`，完整覆盖多项目管理、设置中心、异步任务流、7 大赛道分析查询、内置微工具、外部工具唤起与 `imports/` 回流、赛题门禁与 `fdock` 协同接口。
-- [ ] **实现多项目/案件严格隔离中心（`project_hub.py`）**：支持多案件创建、切换、元数据编辑、归档、删除及跨项目 URI 隔离校验；每个案件标配 `raw_evidence/`、`derived/`、`overlays/`、`imports/`、`agent_sessions/`、`logs/` 与独立 `case.db`。
-- [ ] **实现全局与案件设置中心（`settings.py`）**：持久化管理工作区根目录、并发策略、竞赛时区基准、CLI Agent 宿主与模型端点配置、外部 CLI/GUI 工具路径映射，并通过 RPC 暴露读取/更新/重置接口。
-- [ ] **实现异步处理核心（`engine.py`）**：构建 DAG 流水线与后台任务池，支持进度流式推送、取消/重试、SHA-256 幂等缓存以及 `imports/` 外部工具回流目录增量扫描入库。
+- [ ] 未实施凭据明文采集。ABX 普通字段原值转译，敏感项保留复核提示。
+- [x] 扩展 `packages/protocol/contract.json` 并同步生成 `protocol.ts`，完整覆盖多项目管理、设置中心、异步任务流、7 大赛道分析查询、内置微工具、外部工具唤起与 `imports/` 回流、赛题门禁与 `fdock` 协同接口。
+- [x] **实现多项目/案件严格隔离中心（`project_hub.py`）**：支持多案件创建、切换、元数据编辑、归档、删除及跨项目 URI 隔离校验；每个案件标配 `raw_evidence/`、`derived/`、`overlays/`、`imports/`、`agent_sessions/`、`logs/` 与独立 `case.db`。
+- [x] **实现全局与案件设置中心（`settings.py`）**：持久化管理工作区根目录、并发策略、竞赛时区基准、CLI Agent 宿主与模型端点配置、外部 CLI/GUI 工具路径映射，并通过 RPC 暴露读取/更新/重置接口。
+- [x] **实现异步处理核心（`engine.py`）**：构建 DAG 流水线与后台任务池，支持进度流式推送、取消/重试、SHA-256 幂等缓存以及 `imports/` 外部工具回流目录增量扫描入库。
 
 ### Phase 2：三模态工具适配层与内置取证微工具台 (`P2`)
 - [ ] 按最新 `docs/TOOLCHAIN.md` 升级 `ToolHub`（覆盖八大类 30+ 参考工具映射，剔除无人机项）：支持 CLI 受控模板执行、外部桌面 GUI 工具**派生副本安全唤起命令生成**（含 VMware 无损链接克隆 `.vmx` 与 QEMU `qcow2` COW 差分盘方案生成，重置密码前自动备份原始 `shadow`）及 Mock 测试桩。

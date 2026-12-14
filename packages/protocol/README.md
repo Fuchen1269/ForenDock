@@ -1,4 +1,4 @@
-# 本地控制协议 v1
+# 本地控制协议 v2
 
 以 [JSON-RPC 2.0](https://www.jsonrpc.org/specification) 为基础的单请求子集。Unix socket 与回环调试端每帧为一行 UTF-8 JSON，Windows 管道用相同 JSON 和管道消息边界。一次连接一个请求，有 id 时回一个响应。调用者用整数或短字符串 id，对象参数按 `contract.json` 校验，尾缀 `?` 代表可选。应用失败返回 JSON-RPC error，CLI 与 MCP 将其转为四段式错误。
 
@@ -11,3 +11,7 @@
 事件通过 `events.poll(after,timeout)` 以递增 seq 重放，一个消费者读取不影响其他消费者。事件使用 `{seq,kind,ts,payload}`，时间统一为 UTC ISO 8601。人工识图发出 `ASK_HUMAN_VISION` 后由客户端长轮询 `human.get`，回传一次后进入 RESOLVED。客户端自行决定是否跟随 FOCUS_ARTIFACT。
 
 编辑契约后运行 `python3.12 scripts/protocol.py` 生成 TypeScript。Python 运行时使用相同契约，校验脚本检查漂移。
+
+v2 由项目中心路由。请求顶层 auth 来自本地描述文件，桌面并发请求可另带 project 校验当前案件，切换后过期请求会失败。项目级凭据只允许操作绑定案件，不能切案、代答人工问题、修改全局配置或启动外部工具。案件目录与项目根目录的描述文件生命周期不同。上例仅示意方法字段，实际由客户端自动封装鉴权。
+
+处理任务按 discover → fingerprint → analyze → publish 推进。JOB_PROGRESS 含任务 id、状态、阶段、百分比与计数，job.get 提供阶段耗时。长任务通过 job.list 和 job.get 查询，case.import 的 wait 最多等待 20 秒。analysis.search 返回可绑定检材 URI 和偏移的赛道实体，partial 表示完整记录保存在本地案件清单中。

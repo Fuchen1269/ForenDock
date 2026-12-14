@@ -121,7 +121,8 @@ class Adapter:
 
 
 class ToolRegistry:
-    def __init__(self, workspace, *, runner=None, which=shutil.which):
+    def __init__(self, workspace, *, runner=None, which=shutil.which, settings=None):
+        self.settings = settings
         self.ws, self.runner, self.which = workspace, runner or Runner(), which
 
     def adapter(self, id):
@@ -129,6 +130,8 @@ class ToolRegistry:
             raise Fault("未知工具标识")
         tool = BY_ID[id]
         custom = self.ws.get("paths", id)
+        if not custom and self.settings:
+            custom = self.settings.shared.paths.get(id)
         found = custom or next((p for name in tool.names if (p := self.which(name))), None)
         if found and (not Path(found).is_absolute() or (custom and not self.valid_path(tool, found))):
             found = None
@@ -138,16 +141,24 @@ class ToolRegistry:
         p = Path(path)
         if not p.is_absolute() or not p.is_file() or not os.access(p, os.X_OK):
             return False
-        if p.name.removesuffix(".exe") not in tool.names or p.resolve().is_relative_to(self.ws.root):
+        if p.name.removesuffix(".exe") not in tool.names or p.resolve().is_relative_to(self.ws.hub_root):
             return False
         with self.ws.lock:
             return not self.ws.db.execute("SELECT 1 FROM nodes WHERE path=?", (str(p.resolve()),)).fetchone()
 
-    def set_path(self, id, path):
+    def set_path(self, id, path, scope="case"):
+        if scope not in ("case", "global"):
+            raise Fault("无效路径范围")
         if id not in BY_ID or (path and not self.valid_path(BY_ID[id], path)):
             raise Fault("请选择清单中对应的可执行文件，或留空恢复 PATH")
+        if scope == "global":
+            if not self.settings:
+                raise Fault("全局设置未启用")
+            with self.settings.shared.lock:
+                self.settings.shared.store(paths={**self.settings.shared.paths, id: path})
         with self.ws.transaction():
-            self.ws.put("paths", id, path)
+            if scope == "case":
+                self.ws.put("paths", id, path)
             self.ws.put("probes", id, None)
             self.ws.emit("TOOLS_CHANGED", {"id": id})
         return result("已更新案件工具路径", self.describe(id))
