@@ -54,7 +54,7 @@ export interface Params {
   "answer.verify": { qid: string, value: string, rule?: Record<string, unknown> }
   "answer.submit": { qid: string, value: string, uri: string, command: string, offset?: number, line?: number, rule?: Record<string, unknown>, table?: string }
   "answer.list": { cursor?: number, qid?: string }
-  "sql.query": { uri: string, sql: string, params?: unknown[] }
+  "sql.query": { uri: string, sql: string, params?: unknown[], attachments?: Record<string, unknown> }
   "sql.finance": { uri: string, table: string, column: string, status?: string, unit?: string }
   "vm.plan": { uri: string, node: string, network?: string }
   "vm.list": { cursor?: number }

@@ -81,4 +81,39 @@ def computers(epoch, png):
 
 
 def tracks(epoch, png):
-    return computers(epoch, png)
+    return {**computers(epoch, png), **mobile_files()}
+
+
+def mobile_files():
+    import plistlib
+    domain, path = "AppDomain-test.example.ledger", "Documents/receipt.txt"
+    id = hashlib.sha1(f"{domain}-{path}".encode(), usedforsecurity=False).hexdigest()
+    manifest = sqlite(f"""
+        CREATE TABLE Files(fileID TEXT PRIMARY KEY, domain TEXT, relativePath TEXT, flags INTEGER, file BLOB);
+        INSERT INTO Files VALUES ('{id}', '{domain}', '{path}', 1, NULL);
+    """)
+    rdb = sqlite("CREATE TABLE notes(id INTEGER PRIMARY KEY, note TEXT); INSERT INTO notes VALUES(1,'鸿蒙记录');")
+    messages = sqlite("""
+        PRAGMA page_size=1024;
+        PRAGMA secure_delete=OFF;
+        CREATE TABLE messages(id INTEGER PRIMARY KEY, sender TEXT, message TEXT, sent INTEGER);
+        WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<90)
+          INSERT INTO messages SELECT i, '小林', printf('撤回记录-A17-%03d  星期一复核归档资料',i),1704067200+i FROM seq;
+        DELETE FROM messages WHERE id<90;
+        UPDATE messages SET message='仅留存一条活动消息' WHERE id=90;
+    """)
+    return {
+        "mobile/android/build.prop": b"ro.product.model=MiniLab\nro.build.version.release=13\npersist.sys.timezone=Asia/Shanghai\n",
+        "mobile/android/system/packages.xml": b'<packages><package name="test.example.ledger" userId="10001" version="21"/></packages>',
+        "mobile/android/dropbox/SYSTEM_BOOT@1704067200000.txt": b"Synthetic boot",
+        "mobile/android/chat.sqlite": messages,
+        "mobile/ios/Info.plist": plistlib.dumps({"Device Name": "Sample Phone", "Product Version": "17.0"}),
+        "mobile/ios/Manifest.plist": plistlib.dumps({"IsEncrypted": False}, fmt=plistlib.FMT_BINARY),
+        "mobile/ios/Manifest.db": manifest, f"mobile/ios/{id[:2]}/{id}": b"A17",
+        "mobile/harmony/entry.hap": archive({
+            "module.json5": "{// demo\n module:{name:'entry',type:'entry',deviceTypes:['phone'],mainElement:'MainAbility',},}",
+            "pack.info": '{"summary":{"app":{"bundleName":"test.example.harmony"}}}',
+            "el1/base/preferences/main.xml": '<preferences><string name="theme">light</string></preferences>',
+            "el2/database/ArkData.rdb": rdb,
+        }),
+    }

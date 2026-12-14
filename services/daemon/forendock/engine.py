@@ -154,6 +154,8 @@ class ProcessingCore:
         key_parts = [analyzers.VERSION, node["sha256"], node["kind"], node["relative"], uri]
         if path.suffix.lower() in {".asc", ".log", ".csv", ".candump"}:
             key_parts.extend(x["sha256"] for x in files if x["name"].lower().endswith(".dbc"))
+        if node["name"].lower() == "manifest.db":
+            key_parts.extend(x["uri"] for x in files if len(x["name"]) == 40)
         cache_key = hashlib.sha256(encode(key_parts)).hexdigest()
         cache = self.ws.get("cache", cache_key) if not refresh else None
         if cache and cache["stamp"] == node["stamp"]:

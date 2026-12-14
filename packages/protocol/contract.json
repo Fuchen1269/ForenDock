@@ -55,7 +55,7 @@
     "answer.verify": {"qid": "string", "value": "string", "rule?": "object"},
     "answer.submit": {"qid": "string", "value": "string", "uri": "string", "command": "string", "offset?": "integer", "line?": "integer", "rule?": "object", "table?": "string"},
     "answer.list": {"cursor?": "integer", "qid?": "string"},
-    "sql.query": {"uri": "string", "sql": "string", "params?": "array"},
+    "sql.query": {"uri": "string", "sql": "string", "params?": "array", "attachments?": "object"},
     "sql.finance": {"uri": "string", "table": "string", "column": "string", "status?": "string", "unit?": "string"},
     "vm.plan": {"uri": "string", "node": "string", "network?": "string"},
     "vm.list": {"cursor?": "integer"},

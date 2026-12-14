@@ -4,10 +4,10 @@ from __future__ import annotations
 from ..native import archives, configs, database, headers, media, pcap
 from ..workspace import reader
 
-from . import computer
+from . import computer, mobile
 
-OPERATORS = (computer,)
-VERSION = "2.1"
+OPERATORS = (computer, mobile)
+VERSION = "2.2"
 DISKS = {"raw", "qcow2", "vmdk", "vhd", "vhdx", "ewf"}
 
 

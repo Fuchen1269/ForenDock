@@ -65,7 +65,7 @@ def check_sidecars(path):
 
 
 @contextmanager
-def database(path: Path, seconds=4.0):
+def database(path: Path, seconds=4.0, attachments=None):
     if not path.is_absolute() or path.resolve() != path:
         raise Fault("无效数据库路径")
     before = fingerprint(path.lstat())
@@ -75,6 +75,17 @@ def database(path: Path, seconds=4.0):
         db = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=1,
                              cached_statements=0, isolation_level=None)
         db.executescript("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY;")
+        extra = {}
+        if attachments and len(attachments) > 3:
+            raise Fault("单次查询最多关联三个只读库")
+        for alias, other in (attachments or {}).items():
+            if not re.fullmatch("[a-z][a-z0-9_]{0,20}", alias) or alias in ("main", "temp"):
+                raise Fault("关联库别名无效")
+            if not other.is_absolute() or other.resolve() != other:
+                raise Fault("关联库路径无效")
+            check_sidecars(other)
+            extra[alias] = (other, fingerprint(other.lstat()))
+            db.execute(f'ATTACH DATABASE ? AS "{alias}"', (other.as_uri()+"?mode=ro&immutable=1",))
         limits = {
             "LENGTH": 1024*1024, "SQL_LENGTH": 4096, "COLUMN": 256, "EXPR_DEPTH": 48,
             "COMPOUND_SELECT": 8, "ATTACHED": 0, "VARIABLE_NUMBER": 128, "VDBE_OP": 50000,
@@ -89,6 +100,11 @@ def database(path: Path, seconds=4.0):
             "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' "
             "AND upper(ltrim(sql)) NOT LIKE 'CREATE VIRTUAL%' ORDER BY name LIMIT 512")
             if len(row[0]) <= 120 and not private(row[0])]
+        permitted = {"main": tables}
+        for alias in extra:
+            query = (f'SELECT name FROM "{alias}".sqlite_schema WHERE type=\'table\' '
+                     "AND name NOT LIKE 'sqlite_%' AND upper(ltrim(sql)) NOT LIKE 'CREATE VIRTUAL%' LIMIT 512")
+            permitted[alias] = [r[0] for r in db.execute(query) if not private(r[0])]
         used = set()
 
         def authorize(action, arg1, arg2, source, via):
@@ -96,8 +112,7 @@ def database(path: Path, seconds=4.0):
                 return sqlite3.SQLITE_DENY
             if action == sqlite3.SQLITE_SELECT:
                 return sqlite3.SQLITE_OK
-            if (action == sqlite3.SQLITE_READ and source in ("main", None)
-                    and arg1 in tables and not private(arg2 or "")):
+            if (action == sqlite3.SQLITE_READ and arg1 in permitted.get(source or "main", ()) and not private(arg2 or "")):
                 return sqlite3.SQLITE_OK
             if action == sqlite3.SQLITE_FUNCTION and (arg2 or "").lower() in FUNCTIONS:
                 used.add(arg2.lower())
@@ -106,6 +121,10 @@ def database(path: Path, seconds=4.0):
 
         db.set_authorizer(authorize)
         yield db, tables, used
+        for other, stamp in extra.values():
+            check_sidecars(other)
+            if fingerprint(other.lstat()) != stamp:
+                raise Fault("关联库已变化")
         check_sidecars(path)
         if fingerprint(path.lstat()) != before:
             raise Fault("数据库已变更")
@@ -134,12 +153,12 @@ def table_page(path, table, offset=0, limit=50):
                 "next": offset + limit if len(rows) > limit else None}
 
 
-def aggregate(path, sql, params=None):
+def aggregate(path, sql, params=None, attachments=None):
     if not re.match(r"^\s*(?:SELECT|WITH)\b", sql, re.I):
         raise Fault("仅支持只读 SELECT 汇总")
     if params and any(type(p) not in (str, int, float, type(None)) for p in params):
         raise Fault("仅支持标量绑定参数")
-    with database(path) as (db, tables, used):
+    with database(path, attachments=attachments) as (db, tables, used):
         cursor = db.execute(sql, params or [])
         if not used.intersection(AGGREGATES) or not cursor.description or len(cursor.description) > 12:
             raise Fault("控制面仅提供聚合结果，逐行查看请使用桌面分页")
@@ -191,7 +210,15 @@ class DatabaseService:
         node = self.ws.node(uri)
         if node["kind"] != "sqlite":
             raise Fault("需要登记的 SQLite 数据库")
-        data = operation(self.ws.resolve(uri), **params)
+        arguments = params.copy()
+        if "attachments" in params:
+            mapped = {}
+            for alias, target in params["attachments"].items():
+                if not isinstance(target, str) or self.ws.node(target)["kind"] != "sqlite":
+                    raise Fault("仅支持已登记的 SQLite 关联库")
+                mapped[alias] = self.ws.resolve(target)
+            arguments["attachments"] = mapped
+        data = operation(self.ws.resolve(uri), **arguments)
         self.ws.resolve(uri)
         proof = key()
         doc = {"id": proof, "uri": node["uri"], "sha256": node["sha256"], "ts": now(),
