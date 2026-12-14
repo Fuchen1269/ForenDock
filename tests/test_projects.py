@@ -321,6 +321,15 @@ class ProjectTests(unittest.TestCase):
             job = self.wait_job(result["job"]["id"])
             self.assertEqual((job["state"], job["origin"], job["files"]), ("SUCCEEDED", "demo", len(hashes)))
             self.assertEqual(self.query("vfs.list", filter="unrelated")["items"], [])
+            original_uri = self.query("vfs.list", filter="disk.raw")["items"][0]["uri"]
+            # The same demo is shipped both in source form and in a native application.
+            other = self.base/"bundle"
+            self.assertEqual(generate(other/"tests/fixtures")["sha256"], hashes)
+            with patch("forendock.project_hub.ROOT", other):
+                reopened = self.query("project.demo")
+                self.assertEqual(reopened["project"], result["project"])
+                self.assertEqual(self.wait_job(reopened["job"]["id"])["cached"], len(hashes))
+                self.assertEqual([n["uri"] for n in self.query("vfs.list", filter="disk.raw")["items"]], [original_uri])
             (source/"disk.raw").write_bytes(b"modified")
             with self.assertRaises(Fault):
                 self.query("job.retry", id=job["id"])

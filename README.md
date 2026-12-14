@@ -12,6 +12,8 @@
 
 首次启动会离线编译 TypeScript、Rust 数据层和本机窗口，生成演示检材并启动守护进程。macOS 默认使用 AppKit 和 WebKit，其他平台可用本机浏览器。关闭原生窗口，或在启动终端按 `Ctrl+C` 结束会话。重复启动沿用已有案件。
 
+**macOS 可双击启动**。在 Finder 中打开 `apps/desktop/out/ForenDock.app`。从源码重新生成可运行 `./scripts/package_desktop.sh --test`。这是使用本机现有 Python 3.12 的本地构建，使用临时签名，未经公证。桌面包和开发脚本共用本仓库的 `workspace/`，同一工作区同时只启动一个守护进程。移动仓库或更换解释器后请重新打包。
+
 1. 在**项目中心**点**加载演示案件**。进入工作台后可切到**处理核心**查看任务进度、依赖批次、异常和复用结果。
 2. 在**勘验工作台 → 车联网**选择 `drive.asc` 的 `Speed`。点击观察点回到原日志，核对单位、帧号和 DBC。右键可将这一行钉到黑板或发到 Agent 队列。
 3. 选中 Q3，在 **SQLite** 页查看 `ledger.sqlite` 的 `transfers` 表。按 `posted` 状态对 `amount_cents` 核算，3 笔净额应为 `101.25`。把计算凭证带入答题卡，再提交答案。
@@ -85,7 +87,7 @@ CLI 与 MCP 共用 [协议契约](packages/protocol/README.md)，返回 `summary
 ./scripts/verify.sh --clean
 ```
 
-常规验收检查主分支、协议生成、合成检材、TypeScript 严格编译与产物完整性、Rust 格式与测试、Python 单元与集成测试，并在可用时运行界面联调。`--clean` 强制运行真实 Chromium 流程、macOS 原生 WebKit 流程，并检查工作树无改动且只有本地 `main`。可用 `FDOCK_PLAYWRIGHT` 和 `FDOCK_CHROMIUM` 指向现有的 playwright-core 模块和 Chromium 可执行文件。
+常规验收检查主分支、协议生成、合成检材、TypeScript 严格编译与产物完整性、Rust 格式与测试、Python 单元与集成测试，并在可用时运行界面联调。`--clean` 强制运行真实 Chromium 流程，macOS 上还会验证原生 WebKit、打包并启动 `.app`。最后检查工作树无改动且只有本地 `main`。可用 `FDOCK_PLAYWRIGHT` 和 `FDOCK_CHROMIUM` 指向现有的 playwright-core 模块和 Chromium 可执行文件。
 
 大文件专项可用 `FDOCK_LARGE_GIB=20 ./scripts/verify.sh`，支持 1 至 100 GiB。脚本在临时目录创建稀疏 RAW，校验全长摘要、进度与首中尾窗口。需要支持稀疏文件的文件系统，不用于衡量物理磁盘速度。
 

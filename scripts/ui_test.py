@@ -36,8 +36,15 @@ def main():
     parser.add_argument("--survey", action="store_true")
     parser.add_argument("--rebuild", action="store_true", help="Exercise the default offline startup build")
     parser.add_argument("--webkit", action="store_true", help="Run the native macOS window without taking focus")
+    parser.add_argument("--icons", action="store_true", help="Recompile the project SVG into native resources")
     args = parser.parse_args()
     lib, browser = resolve_browser()
+    if args.icons:
+        if not lib or not browser:
+            raise ValueError("需要本机已有的 Playwright 和 Chromium")
+        subprocess.run(["node", "scripts/build_icons.mjs"], cwd=ROOT, shell=False, timeout=30, check=True,
+                       env={**os.environ, "FDOCK_PLAYWRIGHT": lib, "FDOCK_CHROMIUM": browser})
+        return 0
     if args.webkit and (sys.platform != "darwin" or not (WINDOW.is_file() or args.rebuild)):
         print("No local macOS WebKit build. Native window test not run.")
         return 0 if args.optional else 1

@@ -213,6 +213,14 @@ class ProjectHub:
         catalog = demo_catalog(source)
         demo = next((r for r in self.records.values() if r.get("demo") and not r["archived"]), None)
         if demo:
+            # A local .app and a source checkout ship the same synthetic inputs at
+            # different absolute paths. Reopening must preserve the registered URIs.
+            old = self._service(demo["id"]).ws.get("demo", "source")
+            if old and old != str(source):
+                prior = Path(old)
+                if demo_catalog(prior) != catalog:
+                    raise Fault("已有演示案件与当前样本版本不同，请先封存旧演示案件")
+                source = prior
             self.open(demo["id"])
         else:
             self.create("数证杯 · 七赛道演示", "本地合成检材，可重复导入")
@@ -222,4 +230,5 @@ class ProjectHub:
         if not service.ws.docs("question", limit=1):
             service.questions.ingest(DEMO_QUESTIONS)
         job = service.engine.submit(str(source), origin="demo", catalog=catalog)
+        service.ws.put("demo", "source", str(source))
         return result("已打开演示案件", {"project": self.active, "job": job["data"]})

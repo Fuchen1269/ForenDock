@@ -10,6 +10,7 @@ __pycache__/
 .ruff_cache/
 node_modules/
 dist/
+apps/desktop/out/
 target/
 .cargo-local/
 .vite/

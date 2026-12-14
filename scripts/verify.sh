@@ -26,6 +26,7 @@ if [ "${1:-}" = "--clean" ]; then
     "$PYTHON" scripts/ui_test.py
     if [ "$(uname -s)" = "Darwin" ]; then
         "$PYTHON" scripts/ui_test.py --webkit
+        "$PYTHON" scripts/package_desktop.py --no-build --test
     fi
     "$PYTHON" scripts/check.py
     state=$(git status --porcelain --untracked-files=all)

@@ -51,6 +51,11 @@ def build(check=False):
         conf = json.loads((NATIVE/"host/tauri.conf.json").read_bytes())
         assert (NATIVE/"host"/conf["build"]["frontendDist"]).resolve() == DESKTOP/"dist"
         assert conf["app"]["withGlobalTauri"]
+        icons = {Path(name).suffix: (NATIVE/"host"/name).read_bytes() for name in conf["bundle"]["icon"]}
+        png = icons[".png"]
+        assert png.startswith(b"\x89PNG\r\n\x1a\n") and png[16:26] == bytes.fromhex("00000100000001000806")
+        assert icons[".ico"][:6] == bytes.fromhex("000001000100") and icons[".ico"][22:] == png
+        assert icons[".icns"].startswith(b"icns") and png in icons[".icns"]
         if shutil.which("cargo-clippy"):
             command("cargo", "clippy", "--offline", "--locked", "--all-targets", "--", "-D", "warnings")
         command("cargo", "test", "--offline", "--locked")

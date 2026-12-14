@@ -1,14 +1,64 @@
 // Offline preview window. Only the user's selected path is sent to the local UI.
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#include <poll.h>
 
 @interface DockWindow : NSObject <NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandlerWithReply>
 @property(strong) NSWindow *window;
 @property(strong) NSURL *entry;
 @property BOOL selfTest;
+@property(strong) NSTask *session;
+@property(strong) NSFileHandle *owner;
+@property(strong) dispatch_semaphore_t finished;
+@property BOOL shuttingDown;
 @end
 
 @implementation DockWindow
+- (void)applicationWillTerminate:(NSNotification *)notification {
+    [self stopSession];
+}
+- (void)stopSession {
+    self.shuttingDown = YES;
+    if (!self.session) return;
+    [self.owner closeFile];
+    if (self.session.running && dispatch_semaphore_wait(self.finished, dispatch_time(DISPATCH_TIME_NOW, 29 * NSEC_PER_SEC)))
+        [self.session terminate];
+    self.session = nil;
+}
+- (BOOL)startSession:(NSBundle *)bundle {
+    NSString *python = [bundle objectForInfoDictionaryKey:@"FDInterpreter"];
+    NSString *workspace = NSProcessInfo.processInfo.environment[@"FDOCK_WORKSPACE"] ?:
+        [bundle objectForInfoDictionaryKey:@"FDWorkspace"];
+    if (!python.isAbsolutePath || !workspace.isAbsolutePath) return NO;
+    NSString *entry = [bundle.resourcePath stringByAppendingPathComponent:@"runtime/scripts/bundle_session.py"];
+    NSPipe *control = [NSPipe pipe], *out = [NSPipe pipe];
+    self.owner = control.fileHandleForWriting;
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:python];
+    task.arguments = @[@"-I", @"-B", entry, workspace];
+    task.currentDirectoryURL = bundle.resourceURL;
+    task.standardInput = control;
+    task.standardOutput = out;
+    self.finished = dispatch_semaphore_create(0);
+    __weak DockWindow *window = self;
+    task.terminationHandler = ^(NSTask *finished) {
+        DockWindow *active = window;
+        if (!active) return;
+        dispatch_semaphore_signal(active.finished);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!active.shuttingDown && active.window) [NSApp terminate:nil];
+        });
+    };
+    if (![task launchAndReturnError:nil]) return NO;
+    self.session = task;
+    struct pollfd ready = {out.fileHandleForReading.fileDescriptor, POLLIN, 0};
+    if (poll(&ready, 1, 30000) <= 0 || !(ready.revents & POLLIN)) return NO;
+    NSData *line = out.fileHandleForReading.availableData;
+    if (line.length > 256) return NO;
+    NSString *url = [[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding];
+    self.entry = [NSURL URLWithString:[url stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]];
+    return [self local:self.entry] && self.entry.fragment.length == 64;
+}
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app {
     return YES;
 }
@@ -98,17 +148,33 @@
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        char entry[256];
-        if (!fgets(entry, sizeof(entry), stdin)) return 1;
-        entry[strcspn(entry, "\r\n")] = 0;
         __attribute__((objc_precise_lifetime)) DockWindow *delegate = [DockWindow new];
         delegate.selfTest = argc == 2 && !strcmp(argv[1], "--self-test");
-        delegate.entry = [NSURL URLWithString:[NSString stringWithUTF8String:entry]];
-        if (![delegate local:delegate.entry]) return 1;
         NSApplication *app = NSApplication.sharedApplication;
         [app setActivationPolicy:delegate.selfTest ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+        NSBundle *bundle = NSBundle.mainBundle;
+        if ([bundle.bundleIdentifier isEqual:@"local.forendock.desktop"]) {
+            if (![delegate startSession:bundle]) {
+                [delegate stopSession];
+                fprintf(stderr, "ForenDock: unable to start local workspace\n");
+                if (!delegate.selfTest) {
+                    NSAlert *alert = [NSAlert new];
+                    alert.messageText = @"证枢无法启动本地工作区";
+                    alert.informativeText = @"请检查该工作区是否已被占用。若更换了 Python 解释器或移动了仓库，请在仓库运行 scripts/package_desktop.sh 重新打包。";
+                    [alert runModal];
+                }
+                return 1;
+            }
+        } else {
+            char entry[256];
+            if (!fgets(entry, sizeof(entry), stdin)) return 1;
+            entry[strcspn(entry, "\r\n")] = 0;
+            delegate.entry = [NSURL URLWithString:[NSString stringWithUTF8String:entry]];
+            if (![delegate local:delegate.entry]) return 1;
+        }
         app.delegate = delegate;
         [app run];
+        [delegate stopSession];
     }
     return 0;
 }
