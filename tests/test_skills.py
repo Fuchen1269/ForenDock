@@ -63,6 +63,8 @@ class SkillWorkflows(LiveSession):
                     else:
                         data = self.cli(*argv[1:])["data"]
                     examples += 1
+                    if argv[1:3] == ["analyze", "timeline"]:
+                        self.assertEqual(data["items"][0]["data"]["raw"], "1704067200000")
                     if argv[1:3] == ["analyze", "search"]:
                         self.assertTrue(data["items"])
                         for entity in data["items"]:

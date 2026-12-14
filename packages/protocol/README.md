@@ -21,3 +21,5 @@ vfs.list 可选 kinds 数组至多八个格式标识，检索只返回当前版�
 tools.run 与 tools.launch 可选 background。对大文件自动返回 {queued,job}，预览仍直接返回。轮询 job.get，完成后 artifact_path 指向已生成的交接文件或派生报告，output_uri 可用于定位报告。
 
 clue.add 与 agent.task 支持可选 qid、uri、offset、line、table、entity。除题号外的位置参数需要 URI，实体须与原件、偏移及行号匹配。非空位置返回在 location 对象内，证据摘要单列 sha256。clue.list 和 agent.list 可用 qid 筛选。
+
+`analysis.timeline` 支持 `track`、`filter`、`uri`、`since`、`until` 和 `cursor`。范围包含端点，接受带时区的 ISO 8601 或 Unix 时间戳。按 `(秒, 纳秒, id, data.field)` 排序，`id` 为原始解析实体标识，`data.raw`、`utc`、`local`、`zone`、`epoch` 分别给出原字段值、UTC、案件时间、当前显示时区和 Unix 秒。一个实体可以包含多个事件。

@@ -61,7 +61,7 @@ def bounded_map(pool, count, fn, items, check):
 class ProcessingCore:
     def __init__(self, ws, board, settings, watch=False, *, tools=None):
         self.ws, self.board, self.settings = ws, board, settings
-        self.index = EntityIndex(ws)
+        self.index = EntityIndex(ws, settings)
         self.tools = tools
         self.scheduler = ThreadPoolExecutor(max_workers=1, thread_name_prefix="case-dag")
         self.cancel_flags = {}

@@ -10,7 +10,7 @@ GROUPS = {
     "project": ("项目管理，案件会话不可切换项目", "project"),
     "case": ("案件状态、检材导入、清单、回流及事件轮询", "case manifest imports events"),
     "job": ("查看导入进度、取消或重试", "job"),
-    "analyze": ("七赛道统计和分页检索，track 为协议赛道标识，filter 为关键词", "analysis"),
+    "analyze": ("赛道统计、实体检索和时间线。timeline 的 since 和 until 均含端点，使用 Unix 或带时区的 ISO 时间", "analysis"),
     "vfs": ("只读文件索引及本案指针", "vfs"),
     "tools": ("工具目录及可用性", "tools"),
     "settings": ("全局与本案设置", "settings"),

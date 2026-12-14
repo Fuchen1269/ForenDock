@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import struct
 from urllib.parse import urlsplit
 
@@ -163,8 +164,19 @@ def sqlite_analysis(ctx, name):
                 ctx.add(TRACK, "panel_site", {"id": id, "domain": safe_name(domain),
                                              "root": safe_name(path)}, line=line)
         if "transfers" in tables:
-            ctx.add(TRACK, "ledger", {"table": "transfers",
-                                      "rows": db.execute("SELECT count(*) FROM transfers").fetchone()[0]})
+            summary = {"table": "transfers", "rows": db.execute("SELECT count(*) FROM transfers").fetchone()[0]}
+            try:
+                # An absent optional column must not turn an otherwise valid inventory into an error.
+                first, last = db.execute(
+                    "SELECT min(booked_utc),max(booked_utc) FROM transfers WHERE typeof(booked_utc)='integer'"
+                ).fetchone()
+            except sqlite3.OperationalError as exc:
+                if "no such column" not in str(exc):
+                    raise
+            else:
+                if first is not None:
+                    summary.update(first_booked=first, last_booked=last)
+            ctx.add(TRACK, "ledger", summary)
 
 
 def analyze(ctx):

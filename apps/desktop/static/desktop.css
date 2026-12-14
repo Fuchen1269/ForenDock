@@ -551,3 +551,33 @@ dialog section>footer,.readout+.pathbox{margin-top:18px}
 .photo-compare .filelink{min-width:0;text-align:left}
 .photo-zoom{max-height:62vh;overflow:auto;background:#f4f7f9;padding:8px}
 .photo-zoom img{display:block;width:max(100%,400px);max-width:none;height:auto;margin:auto}
+/* Case timeline */
+.time-filters,.time-filters>div{display:flex;gap:8px}
+.time-filters{flex-direction:column}
+.time-filters>div{align-items:center}
+.time-filters select{width:116px;flex:none}
+.time-filters :is(input,select,.btn){font-size:12px;min-height:33px;padding:5px 10px}
+.time-filters .ib{flex:none}
+.interval{font-size:12px;display:flex;align-items:center;color:#49636d;gap:9px;background:#e9f5f3;border-bottom:1px solid #d3e7e4;padding:10px 18px}
+.interval>div{flex:1;display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
+.interval code{font-size:11px;color:#247067}
+.time-list{min-height:0;overflow:auto;background:#fff;flex:1;padding:0 18px 20px}
+.time-list>header,.time-item{display:grid;grid-template-columns:33% minmax(0,1fr) auto;align-items:center;column-gap:14px}
+.time-list>header{color:#647987;font-size:12px;border-block:1px solid var(--line);border-top:0;padding:11px 0;position:sticky;top:0;background:white;z-index:1}
+.time-item{position:relative;padding:13px 0;border-bottom:1px solid #e7edf0;overflow-wrap:anywhere;font-size:13px}
+.time-item>button{min-width:0;align-self:stretch;text-align:left;position:relative;font:12px/1.7 var(--mono);padding:0 0 0 18px}
+.time-item>button:before{content:"";position:absolute;width:1px;left:4px;background:#d7e5e6;top:-14px;bottom:-14px}
+.time-item>button:after{content:"";position:absolute;width:7px;height:7px;top:calc(50% - 4px);left:0;border-radius:50%;background:#fff;border:1.5px solid #448f8a;box-shadow:0 0 0 3px white}
+.time-item>button:hover,.time-item.chosen>button{color:var(--accent)}
+.time-item>button:hover:after,.time-item.chosen>button:after{background:var(--accent);box-shadow:0 0 0 4px var(--pale)}
+.time-item>button b,.time-item>button small{display:block}
+.time-item strong{font-size:13px;margin-right:6px}
+.time-item p{color:var(--mid);font-size:12px;margin-top:3px}
+.time-item code,.time-item small{color:var(--soft);font-size:11px}
+.time-list>.btn{margin-top:12px}
+@media(max-width:1240px){
+  .time-item>button{font-size:11px}
+  .time-list{padding:0 12px 16px}
+  .time-item aside{display:grid}
+  .time-list>header,.time-item{column-gap:7px;grid-template-columns:36% minmax(0,1fr) auto}
+}

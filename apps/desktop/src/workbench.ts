@@ -2,18 +2,20 @@ import type {Desk,Jump,Ref,Values,Panel} from "./desk.js"
 import type {VfsNode,Track,HumanCard,Method,Params} from "./protocol.js"
 import {methods} from "./protocol.js"
 import {Analysis} from "./analysis.js"
+import {Timeline} from "./timeline.js"
 import {Viewer} from "./viewer.js"
 import {Micro} from "./micro.js"
 import {DatabasePane} from "./database.js"
 import {h,put,icon,button,ib,empty,fileIcon,fileOpts,option,options,badge,submit,message,modal,closeModal,toast,
   stateBadge,hosts,pretty,short,time,$} from "./ui.js"
 
-const tabs={analysis:"赛道解析",file:"文件",sql:"SQLite",micro:"微工具",human:"协查"}
-const tabIcons={analysis:"layers",file:"hash",sql:"db",micro:"tools",human:"eye"}
+const tabs={analysis:"赛道解析",timeline:"时间线",file:"文件",sql:"SQLite",micro:"微工具",human:"协查"}
+const tabIcons={analysis:"layers",timeline:"clock",file:"hash",sql:"db",micro:"tools",human:"eye"}
 
 export class Workbench implements Panel {
   app:Desk
   analysis:Analysis
+  timeline:Timeline
   viewer:Viewer
   db:DatabasePane
   micro:Micro
@@ -35,6 +37,7 @@ export class Workbench implements Panel {
   constructor(app:Desk){
     this.app=app
     this.analysis=new Analysis(app)
+    this.timeline=new Timeline(app)
     this.db=new DatabasePane(app)
     this.viewer=new Viewer(app)
     this.micro=new Micro(app)
@@ -56,6 +59,9 @@ export class Workbench implements Panel {
     this.analysis.select(track,kind,uri)
   }
   async refresh(reason:string) {
+    if(this.tab==="timeline"&&(reason!=="events"||this.timeline.dirty||this.timeline.items[0]?.data.zone!==this.timeline.zone)){
+      await this.timeline.load()
+    }
     if(this.tab==="analysis"&&(reason!=="events"||this.app.stats.total!==this.indexCount||this.app.busy.length)){
       await this.analysis.load()
       this.indexCount=this.app.stats.total
@@ -65,7 +71,7 @@ export class Workbench implements Panel {
     if(this.tab==="human") await this.photos()
   }
   private indexCount=-1
-  invalidate(){this.indexCount=-1}
+  invalidate(){this.indexCount=-1;this.timeline.invalidate()}
   clearPhotos(){
     this.photoVersion++
     for(const url of this.pictures.values())URL.revokeObjectURL(url)
@@ -96,6 +102,11 @@ export class Workbench implements Panel {
   }
   rowMenu(kind:string,index:number,x:number,y:number){
     const d=this.app
+    if(kind==="timeline"){
+      const event=this.timeline.items[index]
+      if(event)d.menu(d.ref(event),x,y)
+      return
+    }
     if(kind==="entity"||kind==="edr"){
       const e=(kind==="edr"?this.analysis.series:this.analysis.entries)[index]
       if(e)d.menu(d.ref(e),x,y)
@@ -249,7 +260,7 @@ export class Workbench implements Panel {
       <aside class="bench-left">${this.tree()}${this.board()}</aside>
       <div class="bench-center">
         <div class="tabs primary-tabs">${(Object.keys(tabs) as (keyof typeof tabs)[]).map(k=>h`<button class="${this.tab===k?"active":""}" data-act="work-tab" data-id="${k}">${icon(tabIcons[k])}${tabs[k]}${k==="human"&&this.app.pending.length>0&&badge(this.app.pending.length,"amber")}</button>`)}</div>
-        ${this.tab==="file"?this.viewer.render():this.tab==="analysis"?this.analysis.render():
+        ${this.tab==="file"?this.viewer.render():this.tab==="analysis"?this.analysis.render():this.tab==="timeline"?this.timeline.render():
           this.tab==="sql"?this.db.render():this.tab==="micro"?this.micro.render():this.humanView(this.human)}
       </div>
       ${this.rightBar()}
@@ -300,6 +311,7 @@ export class Workbench implements Panel {
     const d=this.app,api=d.api
     if(/^(fact-|analysis-|edr-|clear-facts)/.test(a))return this.analysis.act(a,id,v)
     if(a.startsWith("viewer-"))return this.viewer.act(a,id,v,el)
+    if(a.startsWith("time-"))return this.timeline.act(a,id,v)
     if(a.startsWith("db-"))return this.db.act(a,id,v)
     if(a.startsWith("micro-"))return this.micro.act(a,id,v)
     switch(a){

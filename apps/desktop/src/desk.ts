@@ -311,7 +311,8 @@ export class Desk {
   ref(entity:Entity):Ref {
     return {uri:entity.uri,track:entity.track,entity:entity.id,offset:entity.offset,line:entity.line,
       clock:entity.type==="capture"?{first:String(entity.data.first_epoch??""),last:String(entity.data.last_epoch??"")}:undefined,
-      text:`${entity.name} · ${entity.type} @ ${entity.line?("L"+entity.line):entity.offset}`}
+      text:entity.type==="timeline"?`${entity.name} · ${entity.data.label} · ${entity.data.raw}`:
+        `${entity.name} · ${entity.type} @ ${entity.line?("L"+entity.line):entity.offset}`}
   }
   pointer(ref?:Ref){
     if(!ref)return {}

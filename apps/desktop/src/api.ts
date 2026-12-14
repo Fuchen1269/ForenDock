@@ -69,6 +69,7 @@ interface Replies {
   "job.retry": Job
   "analysis.stats": Stats
   "analysis.search": Page<Entity>
+  "analysis.timeline": Page<Entity>
   "manifest.get": Page<Dict>
   "vfs.list": Page<VfsNode>
   "vfs.resolve": VfsNode & {stamp:string}

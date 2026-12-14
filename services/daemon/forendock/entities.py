@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from .protocol import SPEC, Fault, encode, page, result
+from .timeline import Timeline
 from .workspace import now
 
 TRACKS = tuple(SPEC["tracks"])
@@ -57,7 +58,7 @@ def compact(data):
 
 
 class EntityIndex:
-    def __init__(self, ws):
+    def __init__(self, ws, settings):
         self.ws = ws
         self.path = ws.root / "case_manifest.json"
         self.ws.db.executescript("""
@@ -66,6 +67,7 @@ class EntityIndex:
             CREATE INDEX IF NOT EXISTS entity_uri ON entities(uri);
             CREATE INDEX IF NOT EXISTS entity_track ON entities(track);
         """)
+        self.timeline = Timeline(ws, settings)
 
     def publish(self, node, doc):
         uri = node["uri"]
@@ -83,6 +85,7 @@ class EntityIndex:
                 self.ws.retire(timeline[0])
             self.ws.db.execute("DELETE FROM entities WHERE uri=?", (uri,))
             self.ws.db.executemany("INSERT INTO entities VALUES(?,?,?,?,?)", rows)
+            self.timeline.replace(uri, ((r[0], fact) for r, fact in zip(rows, doc["facts"], strict=True)))
             badges = sorted({f["type"] for f in doc["facts"] if f["type"] in
                              {"repair", "extension_mismatch", "warning", "review", "trailing_data"}})
             self.ws.put("analysis", uri, {"badges": badges, "name": node["name"], "kind": node["kind"],
