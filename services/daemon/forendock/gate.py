@@ -10,7 +10,8 @@ from decimal import Decimal
 
 from .native.database import minor_units, money
 from .protocol import Fault, result
-from .workspace import digest
+from .workspace import reader
+from .microtools import HASHES, checksum
 
 BEIJING = timezone(timedelta(hours=8))
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -87,13 +88,14 @@ class AnswerGate:
 
     def compute(self, kind, value=None, end=None, uri=None, start=0, length=None, uppercase=False):
         data = {"kind": kind}
-        if kind in ("sha256", "md5"):
+        if kind in HASHES:
             if not uri:
                 raise Fault("哈希计算需要检材 URI")
             path = self.ws.resolve(uri)
             node = self.ws.node(uri)
-            checksum = node["sha256"] if kind == "sha256" else digest(path, "md5")
-            answer = checksum_slice(checksum, start, length)
+            with reader(path) as stream:
+                hexdigest = node["sha256"] if kind == "sha256" else checksum(kind, stream)
+            answer = checksum_slice(hexdigest, start, length)
             if uppercase:
                 answer = answer.upper()
             data.update(uri=node["uri"], start=start, length=len(answer))
@@ -141,7 +143,7 @@ class AnswerGate:
             answer = self.compute(kind, rule.get("input", value if kind == "money" else None),
                                   rule.get("end"), target, rule.get("start", 0), rule.get("length"))
             expected = answer["data"]["value"]
-            if rule.get("uppercase") and kind in ("sha256", "md5"):
+            if rule.get("uppercase") and kind in HASHES:
                 expected = expected.upper()
         if expected is not None and value != expected:
             issues.append("与确定性计算结果不一致")

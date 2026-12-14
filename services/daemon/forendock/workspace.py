@@ -320,7 +320,7 @@ class CaseWorkspace:
         return result("只读检材索引", page((dict(dict(r), relative=r["relative"][-300:]) for r in rows),
                                       cursor))
 
-    def derive(self, uri: str, filename: str, write, kind: str) -> dict:
+    def derive(self, uri: str, filename: str, write, kind: str, *, metadata=None) -> dict:
         """Stream to a new private file, attribute it to the source and publish atomically."""
         if (not filename or Path(filename).name != filename or filename in {".", ".."}
                 or "\\" in filename or ":" in filename or len(filename.encode()) > 180):
@@ -345,7 +345,7 @@ class CaseWorkspace:
                     if not path.exists():
                         os.replace(tmp, path)
                     doc = {"source": raw["uri"], "path": raw["path"], "source_sha256": raw["sha256"],
-                           "sha256": sha, "file": filename}
+                           "sha256": sha, "file": filename, "details": metadata or {}}
                     atomic_write(folder / (filename + ".provenance.json"), encode(doc))
                     return self.register(path, kind=kind, source=raw["uri"], sha=sha)
             finally:

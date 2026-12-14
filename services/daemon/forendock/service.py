@@ -2,6 +2,7 @@
 from .board import Blackboard
 from .engine import ProcessingCore
 from .settings import SettingsCenter
+from .microtools import Microtools
 from .gate import AnswerGate
 from .native.database import DatabaseService
 from .protocol import Fault, validate
@@ -20,7 +21,9 @@ class Service:
         self.database = DatabaseService(self.ws)
         self.gate = AnswerGate(self.ws)
         self.vm = Simulation(self.ws, self.tools)
+        self.micro = Microtools(self.ws, self.settings)
         self.handlers = {
+            "micro.run": self.micro.run,
             "vm.plan": self.vm.plan,
             "vm.list": self.vm.list,
             "vm.control": self.vm.control,

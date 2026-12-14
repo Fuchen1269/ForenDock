@@ -48,3 +48,6 @@
 
 - ToolHub 将原工具清单映射到 v2 的八大领域，宿主单列。工具版本探测只接受固定参数，GUI 在 macOS 上读取包信息。外部程序仅对显式操作生效。GUI 预演不创建副本，交付时校验独立工作副本及原件摘要，回流结果另行登记。可执行样本、办公文档和模拟器只生成隔离投递预览。
 - 仿真依据 [QEMU 镜像工具文档](https://www.qemu.org/docs/master/tools/qemu-img.html) 使用明确 backing format 和 qcow2 覆盖盘，启动参数只引用覆盖盘。VMX 使用独立保护副本与非持久写入模式，实际启动前需要转换派生盘。预演锁、快照与回滚只改变控制状态。未安装或启动虚拟机，不触碰系统认证文件。
+
+- 微工具对文件流计算摘要，CRC64 使用 ECMA-182 非反射参数，标准输入 123456789 对应 6c40df5f0b497347。嵌套候选按跨块窗口扫描，派生切片须显式指定偏移与长度。FILETIME、WebKit、Cocoa 与 Unix 时钟采用十进制换算。
+- 独立测试向量只接受显式输入的单组短数据和已知参数，不关联原件、黑板、口令、会话或凭据存储，不保存参数。验证依据 [FIPS 197](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.197-upd1.pdf)、[SP 800-38A](https://csrc.nist.gov/pubs/sp/800/38/a/final)、[RFC 6229](https://www.rfc-editor.org/rfc/rfc6229)。实现仅适于还原已知样例，不用于新数据的保密。
