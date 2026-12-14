@@ -47,12 +47,13 @@ export interface Params {
   "human.ask": { question: string, uris: string[], qid?: string }
   "human.get": { id: string, timeout?: number }
   "human.list": { cursor?: number, state?: string }
+  "human.cancel": { id: string }
   "human.respond": { id: string, text: string }
   "questions.import": { text: string, track?: string }
   "questions.list": { cursor?: number, state?: string, track?: string }
   "gate.compute": { kind: string, uri?: string, value?: string, end?: string, start?: number, length?: number, uppercase?: boolean }
   "answer.verify": { qid: string, value: string, rule?: Record<string, unknown> }
-  "answer.submit": { qid: string, value: string, uri: string, command: string, offset?: number, line?: number, rule?: Record<string, unknown>, table?: string }
+  "answer.submit": { qid: string, value: string, uri: string, command: string, offset?: number, line?: number, rule?: Record<string, unknown>, table?: string, entity?: string }
   "answer.list": { cursor?: number, qid?: string }
   "sql.query": { uri: string, sql: string, params?: unknown[], attachments?: Record<string, unknown> }
   "sql.finance": { uri: string, table: string, column: string, status?: string, unit?: string }

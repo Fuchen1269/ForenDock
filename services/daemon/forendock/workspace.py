@@ -170,9 +170,9 @@ class CaseWorkspace:
                 raise Fault("记录不存在")
 
     def docs(self, topic, *, cursor=0, state=None, host=None, qid=None, text=None,
-             limit=None, newest=False):
+             track=None, limit=None, newest=False):
         sql, args = "SELECT body FROM docs WHERE topic=?", [topic]
-        for field, value in (("state", state), ("host", host), ("qid", qid)):
+        for field, value in (("state", state), ("host", host), ("qid", qid), ("track", track)):
             if value is not None:
                 sql += f" AND json_extract(body,'$.{field}')=?"
                 args.append(value)

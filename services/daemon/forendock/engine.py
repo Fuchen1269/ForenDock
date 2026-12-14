@@ -129,7 +129,7 @@ class ProcessingCore:
         return result("已请求取消", {"id": id})
 
     def retry(self, id):
-        if self.ws.require("job", id)["state"] not in TERMINAL:
+        if self.ws.require("job", id)["state"] not in TERMINAL or not self.ws.get("job_source", id):
             raise Fault("仅可重试已结束的导入任务")
         return self.submit(self.ws.require("job_source", id), retry_of=id)
 

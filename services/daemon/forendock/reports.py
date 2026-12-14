@@ -1,0 +1,114 @@
+"""Machine submissions, escaped Markdown and byte-budgeted text previews."""
+import csv
+import io
+import re
+
+from .protocol import Fault, encode, result
+from .questions import lineage
+from .workspace import atomic_write
+
+
+def preview(text, cursor=0, **extra):
+    if cursor > len(text):
+        raise Fault("预览位置越界")
+    n = min(3450, len(text)-cursor)
+    while len(encode(text[cursor:cursor+n])) > 3500:
+        n = max(1, int(n*0.8))
+    end = cursor+n
+    return {"text": text[cursor:end], "next": end if end < len(text) else None, **extra}
+
+
+def inline(value):
+    line = " ".join(str(value).splitlines())
+    return re.sub(r"([\\*_\x60\[\]()#!<>|~&])", r"\\\1", line)
+
+
+def literal(value):
+    return "\n".join("    " + line for line in str(value).splitlines())
+
+
+def safe_cell(value):
+    if value.startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠")) and not re.fullmatch(
+            r"-[0-9]+(?:\.[0-9]+)?", value):
+        return "'" + value
+    return value
+
+
+class Reports:
+    def __init__(self, ws):
+        self.ws = ws
+
+    def snapshot(self, strict=False):
+        pairs = []
+        with self.ws.lock:
+            for q in self.ws.docs("question"):
+                answer = self.ws.require("answer", q["answer_id"]) if "answer_id" in q else None
+                if strict and answer:
+                    nodes = lineage(self.ws, answer["uri"])
+                    if nodes[0]["sha256"] != answer["sha256"] or nodes[-1]["sha256"] != answer["source_sha256"]:
+                        raise Fault("证据摘要与提交时不一致")
+                pairs.append((q, answer))
+        return pairs
+
+    def markdown(self, pairs):
+        submitted = sum(1 for _, answer in pairs if answer)
+        out = ["# 证枢 · 竞赛解题记录", "", f"案件 {inline(self.ws.root.name)}", "",
+               f"已提交 {submitted} / {len(pairs)} 题。时间记录使用 UTC，文件偏移从 0 开始，行号从 1 开始。", ""]
+        for q, a in pairs:
+            out.extend([f"## {q['qid']} · {q['track']}", "", inline(q["text"]), ""])
+            if not a:
+                out.extend(["等待人工协查" if q["state"] == "WAITING_HUMAN" else "待作答", ""])
+                continue
+            out.extend(["**门禁通过**", "", literal(a["value"]), "",
+                        "本次提交 " + a["ts"] + " · " + a["id"], "",
+                        "解析方法或操作记录", "", literal(a["command"]), "",
+                        "位置与门禁规则", "", literal(encode({"location": a["location"], "rule": a["rule"],
+                                                     "entity": a["entity"]}).decode()), ""])
+            if a["rule"].get("proof"):
+                doc = self.ws.require("calculation", a["rule"]["proof"])
+                out.extend(["只读核算及绑定参数", "", literal(encode(doc["result"]).decode()), ""])
+            out.extend(["证据路径，按当前文件至原始检材排列", ""])
+            uri = a["uri"]
+            while uri:
+                node = self.ws.node(uri)
+                out.extend([literal(node["uri"]), literal("SHA-256 " + node["sha256"]), ""])
+                uri = node["source"]
+            for human in self.ws.docs("human", qid=q["qid"], state="RESOLVED"):
+                out.extend(["人工协查 " + human["id"], "", literal(human["question"]),
+                            literal(human["text"]), literal("\n".join(human["uris"])), ""])
+        return "\n".join(out).rstrip() + "\n"
+
+    def preview(self, cursor=0):
+        pairs = self.snapshot()
+        return result("解题记录预览", preview(self.markdown(pairs), cursor, total=len(pairs),
+                                           completed=sum(bool(a) for _, a in pairs)))
+
+    def export(self, format):
+        if format not in ("md", "json", "csv", "txt"):
+            raise Fault("导出格式应为 md、csv、txt 或 json")
+        pairs = self.snapshot(strict=True)
+        answers = [(q["qid"], a["value"] if a else "") for q, a in pairs]
+        name = "writeup.md" if format == "md" else "answers."+format
+        path = self.ws.root / name
+        hints = []
+        pending = sum(not a for _, a in pairs)
+        if pending:
+            hints.append(f"还有 {pending} 道题未提交，导出时保留空值")
+        if format == "md":
+            content = self.markdown(pairs).encode()
+        elif format == "json":
+            content = encode(dict(answers)) + b"\n"
+        elif format == "txt":
+            content = "".join(f"{qid}\t{value}\n" for qid, value in answers).encode()
+        else:
+            buffer = io.StringIO(newline="")
+            writer = csv.writer(buffer)
+            writer.writerow(["qid", "answer"])
+            writer.writerows((qid, safe_cell(value)) for qid, value in answers)
+            if any(safe_cell(value) != value for _, value in answers):
+                hints.append("CSV 已转义公式前缀，原样提交请使用 JSON 或 TXT")
+            content = buffer.getvalue().encode("utf-8-sig")
+        with self.ws.transaction():
+            atomic_write(path, content)
+            self.ws.emit("REPORT_EXPORTED", {"name": name, "pending": pending})
+        return result("导出完成", {"file": name, "total": len(pairs), "pending": pending}, path, hints)

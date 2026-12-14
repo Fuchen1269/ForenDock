@@ -12,6 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 from .board import clean_note
+from .questions import DEMO_QUESTIONS
 from .ipc import DESCRIPTOR
 from .protocol import ROOT, Fault, encode, page, result, validate
 from .service import Service
@@ -19,7 +20,7 @@ from .settings import GlobalSettings
 from .workspace import atomic_write, key, now, private_dir
 
 SCOPED_DENY = {"settings.update", "settings.reset", "tools.set_path", "tools.launch",
-               "tools.run", "human.respond", "agent.setup", "tools.all", "tools.probe"}
+               "tools.run", "human.respond", "human.cancel", "agent.setup", "tools.all", "tools.probe"}
 
 
 class ProjectHub:
@@ -232,5 +233,7 @@ class ProjectHub:
             self.records[self.active]["demo"] = True
             self._save()
         service = self._service(self.active)
+        if not service.ws.docs("question", limit=1):
+            service.questions.ingest(DEMO_QUESTIONS)
         job = service.call("case.import", {"path": str(source)})
         return result("已打开演示案件", {"project": self.active, "job": job["data"]})

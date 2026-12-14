@@ -1,0 +1,130 @@
+import csv
+import json
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from forendock.protocol import BUDGET, Fault, encode
+from forendock.questions import DEMO_QUESTIONS, constraints
+from forendock.service import Service
+from scripts.gen_fixtures import OUTPUT
+
+
+class Competition(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.s = Service(tmp.name)
+        self.addCleanup(self.s.close)
+        self.ws = self.s.ws
+        self.s.questions.ingest(DEMO_QUESTIONS)
+        self.images = self.ws.register(OUTPUT/"sample/label.jpg", kind="jpeg")
+        self.pic = self.images["uri"]
+        self.db = self.ws.register(OUTPUT/"sample/ledger.sqlite", kind="sqlite")["uri"]
+
+    def test_import_conflict_rolls_back_and_filters(self):
+        self.assertEqual(self.s.questions.ingest(DEMO_QUESTIONS)["data"]["added"], [])
+        for bad in ["Q9 新题\nQ7 冲突", "Q9 [unknown] 新题", "Q9 MD5 前33位", "Q9 正则=[", ""]:
+            with self.subTest(text=bad), self.assertRaises(Fault):
+                self.s.questions.ingest(bad)
+        self.assertFalse(self.ws.get("question", "Q9"))
+        self.assertEqual(self.s.questions.ingest("9. [手机] 版本\nUOS 日志")["data"]["added"], ["Q9", "Q10"])
+        rows = self.s.call("questions.list", {"track": "mobile"})["data"]["items"]
+        self.assertEqual([q["qid"] for q in rows], ["Q2", "Q9"])
+        self.assertEqual(constraints("SHA-1 后4位 大写")["start"], 36)
+        self.assertEqual(constraints("CRC64 第 2 至 7 位")["length"], 6)
+        self.assertEqual(constraints("保留两位小数")["precision"], 2)
+
+    def test_locked_rules_gate_and_submission(self):
+        for qid, rule in [("Q1", {"length": 2}), ("Q3", {"kind": "text"}),
+                          ("Q7", {"pattern": ".*"}), ("Q8", {"input": "1704038400"})]:
+            with self.assertRaises(Fault):
+                self.s.questions.verify(qid, "x", rule)
+        self.assertFalse(self.s.questions.verify("Q8", "2024-01-01 00:00:00")["data"]["accepted"])
+        self.assertTrue(self.s.questions.verify("Q8", "2024-01-01 08:00:00")["data"]["accepted"])
+        times = {"input": "1", "end": "3.755"}
+        self.assertTrue(self.s.questions.verify("Q5", "2.76", times)["data"]["accepted"])
+        self.assertFalse(self.s.questions.verify("Q5", "2.755", times)["data"]["accepted"])
+        self.assertFalse(self.s.questions.submit("Q7", "a17", self.pic, "识图")["data"]["accepted"])
+        self.assertFalse(self.ws.docs("answer"))
+        with self.assertRaises(Fault):
+            self.s.questions.submit("Q7", "A17", self.pic, "识图", line=0)
+        sha = self.images["sha256"][:8]
+        self.assertTrue(self.s.questions.verify("Q1", sha, {"uri": self.pic})["data"]["accepted"])
+        self.s.questions.submit("Q1", sha, self.pic, "SHA256", offset=0)
+        self.s.questions.submit("Q1", sha, self.pic, "复核", offset=0)
+        self.assertEqual(len(self.s.questions.answers(qid="Q1")["data"]["items"]), 2)
+        self.assertEqual(self.s.questions.list(state="SUBMITTED")["data"]["items"][0]["value"], sha)
+
+    def test_review_wait_and_resolve_once(self):
+        ask = self.s.collab.ask("图中文字是什么？", [self.pic], "Q7")["data"]
+        ident = ask["id"]
+        self.assertEqual(self.ws.status()["data"]["pending"], 1)
+        self.assertEqual(self.s.engine.get(ident)["data"]["state"], "WAITING_HUMAN")
+        with self.assertRaises(Fault):
+            self.s.questions.submit("Q7", "A17", self.pic, "识图")
+        with self.assertRaises(Fault):
+            self.s.collab.ask("重复", [self.pic], "Q7")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            waiting = pool.submit(self.s.collab.get, ident, 2)
+            self.s.collab.respond(ident, "A17")
+            self.assertEqual(waiting.result(timeout=3)["data"]["text"], "A17")
+        self.assertEqual(self.s.engine.get(ident)["data"]["state"], "SUCCEEDED")
+        with self.assertRaises(Fault):
+            self.s.collab.respond(ident, "A18")
+        self.assertEqual(self.s.board.list()["data"]["items"][0]["text"], "A17")
+        self.assertEqual(self.ws.status()["data"]["pending"], 0)
+        self.s.questions.submit("Q7", "A17", self.pic, "人工识图")
+        self.assertIn("人工协查 "+ident, self.s.reports.preview()["data"]["text"])
+        new = self.s.collab.ask("复查", [self.pic], "Q7")["data"]
+        self.s.call("human.cancel", {"id": new["id"]})
+        self.assertEqual(self.ws.require("question", "Q7")["state"], "SUBMITTED")
+        with self.assertRaises(Fault):
+            self.s.engine.retry(ident)
+
+    def test_focus(self):
+        url = self.db.replace("vfs:", "db:")+"?table=chat&line=2"
+        data = self.s.call("focus", {"uri": url})["data"]
+        self.assertEqual((data["view"], data["uri"], data["line"]), ("sqlite", self.db, 2))
+        self.assertEqual(self.ws.poll()["data"]["items"][-1]["kind"], "FOCUS_ARTIFACT")
+        for url in (self.pic+"?offset=1&offset=2", self.pic+"?line=0", self.pic+"?offset=999999",
+                    self.pic.replace("vfs:", "pcap:"), "vm://unknown"):
+            with self.assertRaises(Fault):
+                self.s.collab.focus(url)
+        with self.assertRaises(Fault):
+            self.s.collab.ask("图片", [self.db])
+
+    def test_reports_proofs_and_pagination(self):
+        proof = self.s.database.finance(self.db, table="transfers", column="amount_cents",
+                                        status="posted")["data"]["proof"]
+        with self.assertRaises(Fault):
+            self.s.questions.submit("Q3", "101.25", self.pic, "test", rule={"proof": proof})
+        finance = self.s.questions.submit("Q3", "101.25", self.db, "只读核算", rule={"proof": proof})
+        self.assertEqual(finance["data"]["location"]["table"], "transfers")
+        child = self.ws.derive(self.pic, "test.txt", lambda f: f.write(b"sample"), "text")
+        self.s.questions.submit("Q7", "A17", child["uri"], "逐字复核", line=1)
+        self.s.questions.submit("Q4", "=1+1", self.pic, "<script> demo *")
+        csv_path = self.s.reports.export("csv")["artifact_path"]
+        with open(csv_path, encoding="utf-8-sig") as f:
+            self.assertEqual(dict(csv.reader(f))["Q4"], "'=1+1")
+        json_path = self.s.reports.export("json")["artifact_path"]
+        self.assertEqual(json.loads(Path(json_path).read_bytes())["Q4"], "=1+1")
+        text_path = self.s.reports.export("txt")["artifact_path"]
+        self.assertIn("Q7\tA17\n", Path(text_path).read_text())
+        out = self.s.reports.export("md")
+        md = Path(out["artifact_path"]).read_text()
+        self.assertIn(self.images["sha256"], md)
+        self.assertIn(child["sha256"], md)
+        self.assertIn("SELECT ledger", md)
+        self.assertIn("posted", md)
+        cursor, text = 0, ""
+        while cursor is not None:
+            data = self.s.reports.preview(cursor)["data"]
+            self.assertLessEqual(len(encode(data)), BUDGET)
+            text += data["text"]
+            cursor = data["next"]
+        self.assertEqual(text, md)
+        Path(child["path"]).write_bytes(b"changed")
+        with self.assertRaises(Fault):
+            self.s.reports.export("json")

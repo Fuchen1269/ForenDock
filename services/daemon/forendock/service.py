@@ -1,5 +1,8 @@
 """Transport-neutral RPC method router."""
 from .board import Blackboard
+from .questions import Questions
+from .collaboration import Collaboration
+from .reports import Reports
 from .engine import ProcessingCore
 from .settings import SettingsCenter
 from .microtools import Microtools
@@ -22,7 +25,23 @@ class Service:
         self.gate = AnswerGate(self.ws)
         self.vm = Simulation(self.ws, self.tools)
         self.micro = Microtools(self.ws, self.settings)
+        self.questions = Questions(self.ws, self.gate)
+        self.reports = Reports(self.ws)
+        self.collab = Collaboration(self.ws, self.board)
         self.handlers = {
+            "questions.list": self.questions.list,
+            "questions.import": self.questions.ingest,
+            "answer.verify": self.questions.verify,
+            "answer.submit": self.questions.submit,
+            "answer.list": self.questions.answers,
+            "report.preview": self.reports.preview,
+            "report.export": self.reports.export,
+            "human.ask": self.collab.ask,
+            "human.get": self.collab.get,
+            "human.list": self.collab.list,
+            "human.respond": self.collab.respond,
+            "human.cancel": self.collab.respond,
+            "focus": self.collab.focus,
             "micro.run": self.micro.run,
             "vm.plan": self.vm.plan,
             "vm.list": self.vm.list,

@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 
 from .native.database import minor_units, money
 from .protocol import Fault, result
@@ -114,10 +114,14 @@ class AnswerGate:
         if not isinstance(rule, dict):
             raise Fault("门禁规则无效")
         allowed = {"kind", "pattern", "input", "end", "uri", "start", "length",
-                   "proof", "field", "uppercase"}
+                   "proof", "field", "uppercase", "precision"}
         if rule.keys() - allowed:
             raise Fault("存在未知门禁参数")
-        if any(not isinstance(v, str) for k, v in rule.items() if k not in ("start", "length", "uppercase")):
+        precision = rule.get("precision")
+        if "precision" in rule and (type(precision) is not int or not 0 <= precision <= 9):
+            raise Fault("小数精度应为 0 到 9")
+        if any(not isinstance(v, str) for k, v in rule.items()
+               if k not in ("start", "length", "uppercase", "precision")):
             raise Fault("门禁参数类型错误")
         if type(rule.get("uppercase", False)) is not bool:
             raise Fault("哈希大小写参数无效")
@@ -126,6 +130,10 @@ class AnswerGate:
             issues.append("答案须为单行，不能留空或带首尾空格")
         if not issues and "pattern" in rule and not fullmatch(rule["pattern"], value):
             issues.append("与题干指定的完整格式不符")
+        if precision is not None:
+            suffix = rf"\.[0-9]{{{precision}}}" if precision else ""
+            if not re.fullmatch(r"-?(?:0|[1-9][0-9]*)" + suffix, value):
+                issues.append(f"请按要求保留 {precision} 位小数")
         kind = rule.get("kind", "text")
         if kind == "finance":
             proof = self.ws.require("calculation", rule.get("proof", ""))
@@ -145,6 +153,11 @@ class AnswerGate:
             expected = answer["data"]["value"]
             if rule.get("uppercase") and kind in HASHES:
                 expected = expected.upper()
+        if expected is not None and precision is not None and kind in ("duration", "money", "finance"):
+            with localcontext() as ctx:
+                ctx.prec = max(64, len(expected)+12)
+                expected = format(Decimal(expected).quantize(
+                    Decimal(1).scaleb(-precision), rounding=ROUND_HALF_UP), "f")
         if expected is not None and value != expected:
             issues.append("与确定性计算结果不一致")
         return {"accepted": not issues, "issues": issues, "expected": expected, "kind": kind}
