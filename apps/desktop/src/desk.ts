@@ -2,7 +2,7 @@ import {Client, chooseEvidence, desktopMode} from "./api.js"
 import type {Clue, Entity, Finance, Job, Preferences, Question, Review, Stats, Status, Task} from "./api.js"
 import type {ControlEvent, HumanCard, Track, VfsNode} from "./protocol.js"
 import {tracks} from "./protocol.js"
-import {h, $, put, icon, button, ib, toast, closeModal, modal, field, submit, copy, popup, message, hidePopup, trackName, pretty} from "./ui.js"
+import {h, $, put, icon, button, ib, toast, closeModal, modal, field, submit, copy, popup, message, hidePopup, trackName, pretty,option} from "./ui.js"
 import type {Markup} from "./ui.js"
 import {Hub, Processing} from "./projects.js"
 import {Workbench} from "./workbench.js"
@@ -126,6 +126,7 @@ export class Desk {
   moreFiles:number|null=null
   private readonly pinned=new Map<string,VfsNode>()
   private quickRevision=0
+  private quickClues:Clue[]=[]
   jobs:Job[]=[]
   clues:Clue[]=[]
   reviews:Review[]=[]
@@ -312,6 +313,14 @@ export class Desk {
       clock:entity.type==="capture"?{first:String(entity.data.first_epoch??""),last:String(entity.data.last_epoch??"")}:undefined,
       text:`${entity.name} · ${entity.type} @ ${entity.line?("L"+entity.line):entity.offset}`}
   }
+  pointer(ref?:Ref){
+    if(!ref)return {}
+    return {uri:ref.uri,offset:ref.offset,line:ref.line,table:ref.table,entity:ref.entity}
+  }
+  qidPicker(){
+    return h`<label>关联赛题<select name="qid">${option("","独立记录")}
+      ${this.questions.map(q=>option(q.qid,q.qid+" · "+q.text))}</select></label>`
+  }
   menu(ref:Ref,x:number,y:number) {
     this.reference=ref
     popup(h`<strong>${ref.text}</strong>${button("agent-ref","@ 发给 Agent","send")}
@@ -329,8 +338,9 @@ export class Desk {
       items=result[0].items
       clues=result[1].items
     }
+    this.quickClues=clues
     const hits=[...items.slice(0,16).map(n=>button("open-file",n.relative||n.name,"file",n.uri)),
-      ...clues.filter(c=>c.uri&&matches(c.text)).slice(0,8).map(c=>button("open-file",c.text,"pin",c.uri)),
+      ...clues.filter(c=>c.uri&&matches(c.text)).slice(0,8).map(c=>button("locate-clue",c.text,"pin",c.id)),
       ...this.questions.filter(q=>matches(q.qid+q.text)).slice(0,12).map(q=>button("goto-question",q.qid+"  "+q.text,"questions",q.qid))]
     put($("#search-results"),h`${hits.length?hits:"未找到匹配项"}`)
   }
@@ -388,14 +398,24 @@ export class Desk {
       case "goto-question":
         closeModal();this.qid=id;this.questionsPage.filter="";await this.go("questions");return
       case "open-file": closeModal();await this.jump({uri:id});return
+      case "locate-clue":case "locate-task":{
+        const items=action==="locate-clue"?[...this.clues,...this.quickClues]:this.tasks
+        const ref=items.find(row=>row.id===id)
+        if(!ref?.uri)throw new Error("引用不存在")
+        closeModal()
+        if(ref.qid)this.qid=ref.qid
+        await this.jump({uri:ref.uri,...ref.location})
+        return
+      }
       case "track": await this.track(id as Track);return
       case "pin-ref":
         modal("钉入线索黑板",h`<form class="stack" data-form="save-clue">
           ${this.reference&&h`<div class="notice">${icon("evidence")}${this.name(this.reference.uri)}</div>`}
           <label>线索内容<textarea required name="text" autofocus rows="4" placeholder="记录观察和证据位置">${this.reference?.text||""}</textarea></label>
+          ${this.qidPicker()}
           ${field("分类","tag","观察")}<footer>${submit("钉入本案黑板","pin")}</footer></form>`);return
       case "save-clue":
-        await this.api.get("clue.add",{text:v.text,tag:v.tag||"观察",uri:this.reference?.uri})
+        await this.api.get("clue.add",{text:v.text,tag:v.tag||"观察",qid:v.qid||undefined,...this.pointer(this.reference)})
         closeModal();toast("已钉入本案黑板");await this.reload();return
       case "bind-ref": if(this.reference) await this.bind(this.reference);return
       case "agent-ref": if(this.reference) await this.work.compose(this.reference);return

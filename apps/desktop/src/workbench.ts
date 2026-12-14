@@ -118,6 +118,7 @@ export class Workbench implements Panel {
     modal("@ 引用发给 Agent",h`<form class="stack" data-form="work-send" data-id="${ref.uri}">
       <div class="notice">${icon("file")}${ref.text}</div>
       <label>本案宿主<select name="host">${options(hosts,this.app.prefs.values.agent)}</select></label>
+      ${this.app.qidPicker()}
       <label>分析任务<textarea required name="text" rows="4" autofocus>请复核 ${ref.text}，给出可定位的证据与计算过程。</textarea></label>
       <small>仅加入此案件的协作队列，由已配置的宿主读取。</small><footer>${submit("加入协作队列","send")}</footer></form>`)
   }
@@ -173,7 +174,8 @@ export class Workbench implements Panel {
       </div>${ib("board-new","新建线索","plus")}</header>
       <div class="board-list" data-scroll="board-${this.left}">
       ${this.left==="clue"?d.clues.length?d.clues.map(c=>h`<div class="clue"><header>${badge(c.tag,"green")}<small>${time(c.ts)}</small>${ib("clue-remove","删除线索","close",c.id)}</header><p>${c.text}</p>
-        ${c.uri&&button("open-file",short(d.name(c.uri),22),"evidence",c.uri,"small subtle")}</div>`):empty("还没有线索","右键检材或数据行钉入此处。","pin"):
+        ${c.qid&&button("goto-question",c.qid,"questions",c.qid,"small subtle")}
+        ${c.uri&&button("locate-clue",short(d.name(c.uri),22),"target",c.id,"small subtle")}</div>`):empty("还没有线索","右键检材或数据行钉入此处。","pin"):
         d.reviews.length?d.reviews.map(r=>h`<div class="clue"><header>${stateBadge(r.status)}${ib("review-edit","更新复核记录","edit",r.id)}</header><p>${r.reason}</p>${r.note&&h`<small>${r.note}</small>`}
           ${button("open-file",short(d.name(r.uri),22),"file",r.uri,"subtle small")}</div>`):empty("没有复核项","","check")}
       </div></div>`
@@ -228,7 +230,8 @@ export class Workbench implements Panel {
       ${this.right==="tasks"?h`<div class="assist-body" data-scroll="tasks">
         ${d.tasks.filter(t=>t.host===host).length?d.tasks.filter(t=>t.host===host).map(t=>h`<article class="task">
           <header>${stateBadge(t.state)} <small>${time(t.ts)}</small>${["QUEUED","RUNNING"].includes(t.state)&&ib("task-cancel","取消任务","close",t.id)}</header>
-          <p>${t.text}</p>${t.uri&&button("open-file",d.name(t.uri),"file",t.uri,"subtle small")}
+          <p>${t.text}</p>${t.qid&&button("goto-question",t.qid,"questions",t.qid,"small subtle")}
+          ${t.uri&&button("locate-task",d.name(t.uri),"target",t.id,"subtle small")}
         </article>`):empty("等待任务","引用证据发送给本案宿主，或在终端运行 fdock 命令。","send")}
         </div>
         <form class="composer" data-form="work-send" data-keep="composer-${host}">
@@ -374,7 +377,8 @@ export class Workbench implements Panel {
       case "task-cancel":await api.get("agent.update",{id,state:"CANCELLED"});await d.reload();return
       case "work-send":{
         const host=v.host||d.prefs.values.agent
-        await api.get("agent.task",{host,text:v.text,uri:id||undefined})
+        const pointer=id&&d.reference?.uri===id?d.pointer(d.reference):{uri:id||undefined}
+        await api.get("agent.task",{host,text:v.text,qid:v.qid||undefined,...pointer})
         if(id)closeModal()
         else $<HTMLTextAreaElement>("#composer").value=""
         this.right="tasks";toast("已加入 "+hosts[host]+" 本案队列")

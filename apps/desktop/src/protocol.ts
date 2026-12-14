@@ -40,8 +40,8 @@ export interface Params {
   "tools.list": { cursor?: number, category?: string, scope?: string }
   "tools.probe": { id: string, scope?: string }
   "tools.set_path": { id: string, path: string, scope?: string }
-  "clue.add": { text: string, uri?: string, tag?: string }
-  "clue.list": { cursor?: number, filter?: string }
+  "clue.add": { text: string, uri?: string, tag?: string, qid?: string, offset?: number, line?: number, table?: string, entity?: string }
+  "clue.list": { cursor?: number, filter?: string, qid?: string }
   "clue.delete": { id: string }
   "review.list": { cursor?: number }
   "review.update": { id: string, status: string, note?: string }
@@ -68,8 +68,8 @@ export interface Params {
   "skills.get": { id: string, cursor?: number }
   "agent.command": { text: string }
   "agent.setup": { host: string }
-  "agent.task": { host: string, text: string, uri?: string }
-  "agent.list": { cursor?: number, host?: string }
+  "agent.task": { host: string, text: string, uri?: string, qid?: string, offset?: number, line?: number, table?: string, entity?: string }
+  "agent.list": { cursor?: number, host?: string, qid?: string }
   "agent.update": { id: string, state: string }
   "report.export": { format: string }
 }

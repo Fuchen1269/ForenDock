@@ -5,7 +5,7 @@ import re
 
 from .native.database import check_sidecars
 from .protocol import Fault, encode, result
-from .questions import lineage
+from .evidence import lineage
 from .workspace import atomic_write
 
 

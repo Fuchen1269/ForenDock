@@ -6,7 +6,7 @@ import re
 from .board import clean_note
 from .entities import TRACKS
 from .gate import epoch, fullmatch
-from .native.database import quote_name
+from .evidence import entity_location, lineage, location
 from .protocol import Fault, encode, result
 from .workspace import key, now
 
@@ -92,36 +92,6 @@ def parsed(line, track, default_id):
     return {"qid": qid, "track": track, "text": text, "rule": constraints(text), "state": "OPEN"}
 
 
-def location(node, offset=None, line=None, table=None):
-    where = {}
-    if offset is not None:
-        if offset >= max(1, node["size"]):
-            raise Fault("偏移超出文件")
-        where["offset"] = offset
-    if line is not None:
-        if line < 1:
-            raise Fault("行号从 1 开始")
-        where["line"] = line
-    if table:
-        if node["kind"] != "sqlite":
-            raise Fault("只有 SQLite 文件能指定表")
-        quote_name(table)
-        where["table"] = table
-    return where or {"offset": 0}
-
-
-def lineage(ws, uri):
-    chain = []
-    while uri:
-        if len(chain) >= 32:
-            raise Fault("派生链过深")
-        ws.resolve(uri)
-        node = ws.node(uri)
-        chain.append(node)
-        uri = node["source"]
-    return chain
-
-
 class Questions:
     def __init__(self, ws, gate):
         self.ws, self.gate = ws, gate
@@ -204,15 +174,8 @@ class Questions:
                 raise Fault("请刷新流量解析结果")
             entity = row[0]
         if entity:
-            with self.ws.lock:
-                fact = self.ws.db.execute(
-                    "SELECT json_extract(body,'$.offset'),json_extract(body,'$.line'),kind FROM entities "
-                    "WHERE id=? AND uri=?", (entity, node["uri"])).fetchone()
-            if not fact or (q["rule"].get("packet_time") and fact[2] != "capture"):
-                raise Fault("实体与证据不匹配")
-            if (offset is not None and offset != fact[0]) or (line is not None and line != fact[1]):
-                raise Fault("定位与所选实体不符")
-            offset, line = fact[:2]
+            offset, line = entity_location(self.ws, node, entity, offset, line,
+                                           "capture" if q["rule"].get("packet_time") else None)
         if combined.get("proof"):
             proof_table = self.ws.require("calculation", combined["proof"])["result"]["table"]
             if table is not None and table != proof_table:

@@ -19,3 +19,5 @@ v2 由项目中心路由。请求顶层 auth 来自本地描述文件，桌面�
 vfs.list 可选 kinds 数组至多八个格式标识，检索只返回当前版本。JOB_PROGRESS 的 stages 为已完成阶段的毫秒数，dependencies 记录关联文件数，related 记录补查文件数，layers 为并行批次。普通 human.list 先列待办，再列历史，human.ask 传 1 至 4 个不同的本案图片 URI，第一个是主图，image_sha256 按相同顺序给出摘要。
 
 tools.run 与 tools.launch 可选 background。对大文件自动返回 {queued,job}，预览仍直接返回。轮询 job.get，完成后 artifact_path 指向已生成的交接文件或派生报告，output_uri 可用于定位报告。
+
+clue.add 与 agent.task 支持可选 qid、uri、offset、line、table、entity。除题号外的位置参数需要 URI，实体须与原件、偏移及行号匹配。非空位置返回在 location 对象内，证据摘要单列 sha256。clue.list 和 agent.list 可用 qid 筛选。

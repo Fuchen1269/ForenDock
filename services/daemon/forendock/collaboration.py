@@ -4,7 +4,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from .board import clean_note
 from .protocol import Fault, encode, result
-from .questions import location
+from .evidence import location
 from .workspace import key, now
 
 
@@ -108,7 +108,7 @@ class Collaboration:
                 doc.update(state="RESOLVED", text=clean_note(text, 480))
                 for uri in doc["uris"]:
                     self.ws.resolve(uri)
-                clue = self.board.add(doc["text"], doc["uris"][0], tag="人工识图")
+                clue = self.board.add(doc["text"], doc["uris"][0], tag="人工识图", qid=doc.get("qid"))
                 doc["clue"] = clue["data"]["id"]
             else:
                 doc.update(state="CANCELLED")

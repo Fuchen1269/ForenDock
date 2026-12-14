@@ -18,7 +18,11 @@ export interface Settings {
 export interface Preferences { values:Settings, overrides:string[], root:string, case_root:string, scope:string }
 export interface Stats { tracks:Record<Track,number>, total:number, files:Record<string,number> }
 export interface Status { project:string, name:string, counts:Record<string,number>, pending:number, seq:number }
-export interface Clue { id:string, text:string, ts:string, uri?:string, tag:string }
+export interface EvidenceLink {
+  uri?:string, sha256?:string, qid?:string, entity?:string,
+  location?:{table?:string,line?:number,offset?:number}
+}
+export interface Clue extends EvidenceLink { id:string, text:string, ts:string, tag:string }
 export interface Review { id:string, uri:string, reason:string, status:string, note?:string }
 export interface Question { qid:string, text:string, state:string, rule:Dict, track:Track, value?:string, answer_id?:string }
 export interface Answer {
@@ -33,7 +37,7 @@ export interface Tool {
   id:string, status:string, names?:string[], tier:number, mode:string, path:string|null, version:string|null,
   category:string, fallback:string, binding:string,origin:string,policy?:string,kinds?:string[],template?:string[]
 }
-export interface Task { id:string, state:string, text:string, uri?:string, host:string, ts:string }
+export interface Task extends EvidenceLink { id:string, state:string, text:string, host:string, ts:string }
 export interface Skill { id:string, title:string, description:string }
 export interface TextPage { text:string, next:number|null }
 export interface VM {

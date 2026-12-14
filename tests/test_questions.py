@@ -118,6 +118,24 @@ class Competition(unittest.TestCase):
         with self.assertRaises(Fault):
             self.s.reports.export("md")
 
+    def test_typed_links_preserve_question_and_row(self):
+        self.s.engine.submit(OUTPUT/"sample/vehicle", wait=True)
+        fact = self.s.engine.index.search(kind="edr")["data"]["items"][0]
+        link = {"qid": "Q6", "text": "检查制动时点", "uri": fact["uri"], "entity": fact["id"]}
+        clue = self.s.call("clue.add", link)["data"]
+        self.assertEqual(clue["location"], {k: fact[k] for k in ("line", "offset")})
+        self.assertEqual(clue["sha256"], self.ws.node(fact["uri"])["sha256"])
+        self.assertEqual(self.s.call("clue.list", {"qid": "Q6"})["data"]["items"], [clue])
+        self.assertFalse(self.s.call("clue.list", {"qid": "Q2"})["data"]["items"])
+        task = self.s.call("agent.task", dict(link, host="pi"))["data"]
+        self.assertEqual(task["location"], clue["location"])
+        self.assertEqual(self.s.call("agent.list", {"qid": "Q6", "host": "pi"})["data"]["items"], [task])
+        for patch in [{"uri": self.pic}, {"offset": fact["offset"]+1}, {"line": 0}, {"qid": "Q909"},
+                      {"uri": ""}, {"table": "transfers"}]:
+            with self.subTest(patch=patch), self.assertRaises(Fault):
+                self.s.call("clue.add", {**link, **patch})
+        self.assertEqual(len(self.ws.docs("clue")), 1)
+
     def test_proof_must_retain_status_database_and_snapshot(self):
         other = self.ws.imports/"other.sqlite"
         other.write_bytes((OUTPUT/"sample/ledger.sqlite").read_bytes())

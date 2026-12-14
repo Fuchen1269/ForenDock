@@ -7,6 +7,7 @@ import shlex
 import sys
 
 from .board import clean_note
+from .evidence import reference
 from .protocol import ROOT, Fault, encode, page, result
 from .reports import preview
 from .settings import AGENTS
@@ -124,21 +125,19 @@ class AgentBridge:
         validate(method, params)
         return result("已校验 fdock 操作", {"method": method, "params": params})
 
-    def task(self, host, text, uri=None):
+    def task(self, host, text, uri=None, **locator):
         check_host(host)
         doc = {"id": key(), "host": host, "text": clean_note(text, 900), "ts": now(), "state": "QUEUED"}
-        if uri:
-            self.ws.resolve(uri)
-            doc["uri"] = self.ws.node(uri)["uri"]
         with self.ws.transaction():
+            doc.update(reference(self.ws, uri, **locator))
             self.ws.put("agent", doc["id"], doc)
             self.ws.emit("AGENT_TASK", doc)
         return result("任务已加入案件队列", doc, hints=["由本案宿主领取，未启动模型或发送网络请求"])
 
-    def list(self, cursor=0, host=None):
+    def list(self, cursor=0, host=None, qid=None):
         if host:
             check_host(host)
-        return result("Agent 协作队列", self.ws.listing("agent", cursor, host=host, newest=True))
+        return result("Agent 协作队列", self.ws.listing("agent", cursor, host=host, qid=qid, newest=True))
 
     def update(self, id, state):
         allowed = {"QUEUED": {"RUNNING", "CANCELLED"}, "RUNNING": {"SUCCEEDED", "FAILED", "CANCELLED"},
