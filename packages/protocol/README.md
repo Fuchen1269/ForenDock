@@ -15,3 +15,5 @@
 v2 由项目中心路由。请求顶层 auth 来自本地描述文件，桌面并发请求可另带 project 校验当前案件，切换后过期请求会失败。项目级凭据只允许操作绑定案件，不能切案、代答人工问题、修改全局配置或启动外部工具。案件目录与项目根目录的描述文件生命周期不同。上例仅示意方法字段，实际由客户端自动封装鉴权。
 
 处理任务按 discover → fingerprint → analyze → publish 推进。JOB_PROGRESS 含任务 id、状态、阶段、百分比与计数，job.get 提供阶段耗时。长任务通过 job.list 和 job.get 查询，case.import 的 wait 最多等待 20 秒。analysis.search 返回可绑定检材 URI 和偏移的赛道实体，partial 表示完整记录保存在本地案件清单中。
+
+vfs.list 可选 kinds 数组至多八个格式标识，检索只返回当前版本。JOB_PROGRESS 的 stages 为已完成阶段的毫秒数，dependencies 记录关联文件数，related 记录补查文件数，layers 为并行批次。普通 human.list 先列待办，再列历史，human.ask 传 1 至 4 个不同的本案图片 URI，第一个是主图，image_sha256 按相同顺序给出摘要。

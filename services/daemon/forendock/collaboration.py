@@ -66,15 +66,18 @@ class Collaboration:
     def ask(self, question, uris, qid=None):
         if not 1 <= len(uris) <= 4:
             raise Fault("请选择 1 至 4 张本案图片")
-        images = []
+        images, digests = [], []
         for uri in uris:
             self.ws.resolve(uri)
             node = self.ws.node(uri)
             if node["kind"] not in ("jpeg", "png", "bmp", "gif") or node["uri"] in images:
                 raise Fault("请选择不同的 JPEG、PNG、BMP 或 GIF 图片")
+            if node["size"] > 32*1024**2 or "repair" in self.ws.get("analysis", node["uri"], {}).get("badges", []):
+                raise Fault("协查图片须为 32 MiB 内的可预览图片，头部破损时请选择修复派生件")
             images.append(node["uri"])
+            digests.append(node["sha256"])
         doc = {"id": key(), "question": clean_note(question), "uris": images, "qid": qid,
-               "state": "WAITING_HUMAN", "ts": now()}
+               "image_sha256": digests, "state": "WAITING_HUMAN", "ts": now()}
         if len(encode(doc)) > 2200:
             raise Fault("请缩短问题或减少图片数量")
         with self.ws.transaction():

@@ -96,6 +96,28 @@ class Competition(unittest.TestCase):
         with self.assertRaises(Fault):
             self.s.collab.ask("图片", [self.db])
 
+    def test_multiple_images_priority_and_export(self):
+        secondary = self.ws.imports/"pair.jpg"
+        secondary.write_bytes((OUTPUT/"sample/label.jpg").read_bytes())
+        image = self.ws.register(secondary, kind="jpeg")
+        choices = self.s.call("vfs.list", {"kinds": ["jpeg", "png", "bmp", "gif"]})["data"]["items"]
+        self.assertEqual([x["uri"] for x in choices], [self.pic, image["uri"]])
+        with self.assertRaises(Fault):
+            self.s.collab.ask("重复", [self.pic, self.pic])
+        request = self.s.collab.ask("对照识图", [self.pic, image["uri"]], "Q7")["data"]
+        for i in range(64):
+            other = self.s.collab.ask(str(i), [self.pic])["data"]
+            self.s.collab.respond(other["id"])
+        self.assertEqual(self.s.collab.list()["data"]["items"][0]["id"], request["id"])
+        self.s.collab.respond(request["id"], "A17")
+        self.s.questions.submit("Q7", "A17", self.pic, "协查原件比对")
+        report = Path(self.s.reports.export("md")["artifact_path"]).read_text()
+        self.assertIn("对照图 1 "+image["uri"], report)
+        self.assertIn("SHA-256 "+image["sha256"], report)
+        secondary.write_text("changed")
+        with self.assertRaises(Fault):
+            self.s.reports.export("md")
+
     def test_proof_must_retain_status_database_and_snapshot(self):
         other = self.ws.imports/"other.sqlite"
         other.write_bytes((OUTPUT/"sample/ledger.sqlite").read_bytes())

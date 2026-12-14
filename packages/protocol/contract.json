@@ -34,7 +34,7 @@
     "case.import": {"path": "string", "wait?": "boolean"},
     "job.get": {"id": "string"},
     "manifest.get": {"uri?": "string", "cursor?": "integer"},
-    "vfs.list": {"cursor?": "integer", "filter?": "string", "area?": "string"},
+    "vfs.list": {"cursor?": "integer", "filter?": "string", "area?": "string", "kinds?": "strings"},
     "vfs.resolve": {"uri": "string"},
     "events.poll": {"after?": "integer", "timeout?": "integer"},
     "tools.list": {"cursor?": "integer", "category?": "string", "scope?": "string"},

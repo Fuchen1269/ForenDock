@@ -194,7 +194,10 @@ class CaseWorkspace:
         if text:
             sql += " AND instr(lower(json_extract(body,'$.text')),lower(?))>0"
             args.append(text)
-        sql += " ORDER BY seq " + ("DESC" if newest else "ASC") + " LIMIT ? OFFSET ?"
+        sql += " ORDER BY "
+        if topic == "human" and not state:
+            sql += "(json_extract(body,'$.state')='WAITING_HUMAN') DESC, "
+        sql += "seq " + ("DESC" if newest else "ASC") + " LIMIT ? OFFSET ?"
         with self.lock:
             rows = self.db.execute(sql, [*args, limit if limit is not None else -1, cursor]).fetchall()
         return [json.loads(r[0]) for r in rows]
@@ -341,13 +344,15 @@ class CaseWorkspace:
         data["relative"] = row["relative"][-300:]
         return result("本地只读指针", data, path)
 
-    def nodes(self, cursor=0, filter="", area=None):
+    def nodes(self, cursor=0, filter="", area=None, kinds=None):
+        selected = kinds or []
+        restrict = "AND kind IN (" + ",".join("?" for _ in selected) + ") " if selected else ""
         sql = ("SELECT uri,name,size,area,kind,sha256,source,relative FROM nodes "
                "WHERE is_current=1 AND (instr(lower(relative),lower(?))>0 OR instr(lower(kind),lower(?))>0) "
-               "AND (? IS NULL OR area=?) "
+               "AND (? IS NULL OR area=?) " + restrict +
                "ORDER BY rowid LIMIT 51 OFFSET ?")
         with self.lock:
-            rows = self.db.execute(sql, (filter, filter, area, area, cursor)).fetchall()
+            rows = self.db.execute(sql, (filter, filter, area, area, *selected, cursor)).fetchall()
         def expose(row):
             badges = self.get("analysis", row["uri"], {}).get("badges", [])
             return dict(dict(row), relative=row["relative"][-300:], badges=badges)

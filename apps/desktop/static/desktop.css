@@ -542,3 +542,12 @@ dialog section>footer,.readout+.pathbox{margin-top:18px}
 .native-tools button .row{width:100%;color:var(--accent)}
 .native-tools p{font-size:13px;color:var(--mid);flex:1}
 .settings .section-head>.row{flex-wrap:wrap}
+.photo-compare{min-width:0;display:grid;gap:12px;margin:16px 0}
+.photo-compare.multi{grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr))}
+.photo-compare figure{min-width:0;margin:0}
+.photo-compare .photo{min-height:140px;height:clamp(155px,24vh,300px);border-radius:9px;overflow:hidden}
+.photo-compare .photo img{min-width:min(160px,100%);max-height:100%;max-width:100%}
+.photo-compare figcaption{margin-top:5px}
+.photo-compare .filelink{min-width:0;text-align:left}
+.photo-zoom{max-height:62vh;overflow:auto;background:#f4f7f9;padding:8px}
+.photo-zoom img{display:block;width:max(100%,400px);max-width:none;height:auto;margin:auto}

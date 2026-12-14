@@ -53,6 +53,7 @@ export interface HumanCard {
   id: string
   qid?: string
   uris: string[]
+  image_sha256?: string[]
   question: string
   state: 'WAITING_HUMAN' | 'RESOLVED' | 'CANCELLED'
   text?: string

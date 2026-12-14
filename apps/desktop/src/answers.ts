@@ -142,7 +142,7 @@ export class QuestionsPage implements Panel {
     }
     if(action==="question-filter"){this.filter=id;d.qid=d.questions.find(q=>!id||q.track===id)?.qid||"";d.paint();return}
     if(action==="q-select"){d.qid=id;d.paint();return}
-    if(action==="q-vision"){await d.go("bench");d.work.tab="human";d.paint();d.work.ask();return}
+    if(action==="q-vision"){d.work.tab="human";await d.go("bench");await d.work.ask(d.qid);return}
     if(action==="q-open"||action==="q-money"){
       if(!v.uri)throw new Error("请先选择证据文件")
       await d.jump({uri:v.uri})

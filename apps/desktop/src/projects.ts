@@ -175,7 +175,7 @@ export class Processing implements Panel {
       <div>${stateBadge(j.state)}</div>
       <div><div class="row"><small>${stages[j.stage]||"识图"} · ${j.done}/${j.files}</small><b>${j.progress}%</b></div>${progress(j.progress)}</div>
       <div class="job-meta">${duration(j.elapsed_ms)}<small>${j.error||("缓存 "+j.cached+" · 告警 "+j.warnings)}</small></div>
-      ${j.origin==="human"?button("human-inbox","协查","eye","","small"):["RUNNING","QUEUED"].includes(j.state)?button("job-cancel","取消","stop",j.id,"small"):button("job-retry","重跑","refresh",j.id,"small")}
+      ${j.origin==="human"?button("human-inbox","协查","eye",j.id,"small"):["RUNNING","QUEUED"].includes(j.state)?button("job-cancel","取消","stop",j.id,"small"):button("job-retry","重跑","refresh",j.id,"small")}
     </div>`
   }
   async act(action:string,id:string) {

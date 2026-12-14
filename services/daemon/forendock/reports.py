@@ -57,8 +57,16 @@ class Reports:
                         if proof["uri"] != answer["uri"] or proof["sha256"] != answer["sha256"]:
                             raise Fault("资金凭证与证据不符")
                         check_sidecars(self.ws.resolve(proof["uri"]))
+                    for human in self.references(q, answer):
+                        for uri, digest in zip(human["uris"], human.get("image_sha256", [])):
+                            if lineage(self.ws, uri)[0]["sha256"] != digest:
+                                raise Fault(f"{q['qid']} 协查图片已变化")
                 pairs.append((q, answer))
         return pairs
+
+    def references(self, q, answer):
+        return [h for h in self.ws.docs("human", qid=q["qid"], state="RESOLVED")
+                if h["ended"] <= answer["ts"] and answer["uri"] in h["uris"]]
 
     def markdown(self, pairs):
         submitted = sum(1 for _, answer in pairs if answer)
@@ -83,9 +91,14 @@ class Reports:
                 node = self.ws.node(uri)
                 out.extend([literal(node["uri"]), literal("SHA-256 " + node["sha256"]), ""])
                 uri = node["source"]
-            for human in self.ws.docs("human", qid=q["qid"], state="RESOLVED"):
+            for human in self.references(q, a):
                 out.extend(["人工协查 " + human["id"], "", literal(human["question"]),
-                            literal(human["text"]), literal("\n".join(human["uris"])), ""])
+                            literal(human["text"])])
+                for idx, uri in enumerate(human["uris"]):
+                    out.append(literal(("主图 " if not idx else f"对照图 {idx} ") + uri))
+                    if human.get("image_sha256"):
+                        out.append(literal("SHA-256 " + human["image_sha256"][idx]))
+                out.append("")
         return "\n".join(out).rstrip() + "\n"
 
     def preview(self, cursor=0):

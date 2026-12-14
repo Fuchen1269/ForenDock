@@ -74,6 +74,7 @@ interface Replies {
   "review.update": Review
   "human.list": Page<HumanCard>
   "human.ask": HumanCard
+  "human.get": HumanCard
   "human.respond": HumanCard
   "questions.list": Page<Question>
   "answer.list": Page<Answer>

@@ -5,7 +5,7 @@ import {Analysis} from "./analysis.js"
 import {Viewer} from "./viewer.js"
 import {Micro} from "./micro.js"
 import {DatabasePane} from "./database.js"
-import {h,icon,button,ib,empty,fileIcon,option,options,badge,submit,message,modal,closeModal,toast,
+import {h,put,icon,button,ib,empty,fileIcon,fileOpts,option,options,badge,submit,message,modal,closeModal,toast,
   stateBadge,hosts,pretty,short,time,$} from "./ui.js"
 
 const tabs={analysis:"赛道解析",file:"文件",sql:"SQLite",micro:"微工具",human:"协查"}
@@ -27,6 +27,10 @@ export class Workbench implements Panel {
   right="tasks"
   humanId=""
   pictures=new Map<string,string>()
+  private failedPictures=new Map<string,string>()
+  private photoVersion=0
+  private pick:VfsNode[]=[]
+  private nextImage:number|null=null
   output:{command:string,text:string,error:boolean}[]=[]
   constructor(app:Desk){
     this.app=app
@@ -61,19 +65,33 @@ export class Workbench implements Panel {
     if(this.tab==="human") await this.photos()
   }
   private indexCount=-1
+  invalidate(){this.indexCount=-1}
+  clearPhotos(){
+    this.photoVersion++
+    for(const url of this.pictures.values())URL.revokeObjectURL(url)
+    this.pictures.clear()
+    this.failedPictures.clear()
+  }
   get human(){return this.app.humans.find(c=>c.id===this.humanId)||this.app.pending[0]||this.app.humans[0]}
   async photos(){
+    const version=++this.photoVersion
     const card=this.human
+    this.failedPictures.clear()
     for(const [uri,url] of this.pictures) if(!card?.uris.includes(uri)) {
       URL.revokeObjectURL(url);this.pictures.delete(uri)
     }
     if(!card)return
     for(const uri of card.uris){
       if(this.pictures.has(uri))continue
-      const n=await this.app.file(uri)
-      const url=await this.app.api.image(uri,n.kind)
-      if(this.human?.id===card.id)this.pictures.set(uri,url)
-      else URL.revokeObjectURL(url)
+      try{
+        const n=await this.app.file(uri)
+        const url=await this.app.api.image(uri,n.kind)
+        if(version===this.photoVersion&&this.human?.id===card.id)this.pictures.set(uri,url)
+        else URL.revokeObjectURL(url)
+      }catch(e){
+        if(version===this.photoVersion)this.failedPictures.set(uri,message(e))
+      }
+      if(version!==this.photoVersion)return
     }
   }
   rowMenu(kind:string,index:number,x:number,y:number){
@@ -171,7 +189,13 @@ export class Workbench implements Panel {
         ${card?h`<article class="finding">
           <header>${stateBadge(card.state)}<code>${card.qid||card.id}</code></header>
           <h2>${card.question}</h2>
-          ${card.uris.map(uri=>h`<figure><div class="photo">${this.pictures.has(uri)?h`<img src="${this.pictures.get(uri)}" alt="${d.name(uri)}">`:"正在读取本机图片…"}</div><figcaption>${button("open-file",d.name(uri),"open",uri,"small subtle")}</figcaption></figure>`)}
+          <div class="photo-compare ${card.uris.length>1&&"multi"}">
+            ${card.uris.map((uri,i)=>h`<figure><div class="photo">
+              ${this.pictures.has(uri)?h`<img src="${this.pictures.get(uri)}" alt="${d.name(uri)}">`:this.failedPictures.get(uri)||"正在读取本机图片…"}
+            </div><figcaption class="row">${badge(i===0?"主图":"对照 "+i)}
+              <button class="filelink clip grow" data-act="open-file" data-id="${uri}" title="${d.name(uri)}">${d.name(uri)}</button>
+              ${this.pictures.has(uri)&&ib("human-zoom","放大图片","search",uri)}</figcaption></figure>`)}
+          </div>
           ${card.state==="WAITING_HUMAN"?h`<form class="stack" data-form="human-respond" data-keep="human-${card.id}" data-id="${card.id}">
             <label>人工观察<textarea name="text" id="human-response" placeholder="输入图片中的编号或观察结果" required rows="3"></textarea></label>
             <div class="row">${submit("确认并唤醒","send")}${button("human-cancel","取消协查","",card.id)}</div></form>`:
@@ -245,14 +269,25 @@ export class Workbench implements Panel {
   }
 
 
-  ask(){
+  private async imagePage(cursor:number){
+    const data=await this.app.api.page("vfs.list",{cursor,kinds:["jpeg","png","bmp","gif"]},80)
+    this.nextImage=data.next
+    this.app.addFiles(this.pick,data.items.filter(n=>n.size<=32*1024**2&&!n.badges?.includes("repair")))
+  }
+  async ask(qid?:string){
     const d=this.app
-    const images=d.files.filter(n=>fileIcon(n.kind)==="image"&&!n.badges?.includes("repair"))
-    if(!images.length)throw new Error("请先导入本案图片")
-    const initial=images.find(n=>n.uri===this.uri)||images.find(n=>n.name==="label.jpg")
-    const q=d.questions.find(q=>q.qid===d.qid&&q.track==="ai_forensics")??d.questions.find(q=>/识读/.test(q.text))
+    const q=d.questions.find(q=>q.qid===qid)??d.questions.find(q=>q.qid===d.qid&&q.track==="ai_forensics")??d.questions.find(q=>/识读/.test(q.text))
+    this.pick=d.files.filter(n=>fileIcon(n.kind)==="image"&&n.size<=32*1024**2&&!n.badges?.includes("repair"))
+    await this.imagePage(0)
+    if(!this.pick.length&&this.nextImage===null)throw new Error("请先导入可预览的本案图片")
+    const initial=this.pick.find(n=>q?.text.includes(n.name))||this.pick.find(n=>n.uri===this.uri)||this.pick[0]
     modal("发起图片协查",h`<form class="stack" data-form="human-ask">
-      <label>本案图片<select name="uri">${images.map(n=>option(n.uri,n.name,initial?.uri))}</select></label>
+      <label>主图 · 绑定答题证据<select name="uri" required data-picture>${fileOpts(this.pick,initial?.uri)}</select></label>
+      <details class="fold"><summary>添加对照图（最多 3 张）</summary>
+        <div class="stack-sm">${[1,2,3].map(i=>h`<label>对照 ${i}<select name="extra${i}" data-picture>
+          ${option("","不添加")}${fileOpts(this.pick)}</select></label>`)}</div>
+      </details>
+      ${this.nextImage!==null&&button("human-more","加载更多本案图片","down","","small")}
       <label>关联赛题<select name="qid">${option("","独立协查")}${d.questions.map(x=>option(x.qid,x.qid+" · "+x.text,q?.qid))}</select></label>
       <label>待确认内容<textarea name="question" rows="3" required>${q?.text||"请识读图片上的文字"}</textarea></label>
       <footer>${submit("创建协查","eye")}</footer>
@@ -287,9 +322,27 @@ export class Workbench implements Panel {
       }
       case "review-save":await api.get("review.update",{id,status:v.status,note:v.note});closeModal();await d.reload();return
       case "human-select":this.humanId=id;await this.photos();break
-      case "human-new":this.ask();return
+      case "human-new":await this.ask();return
+      case "human-zoom":{
+        const url=this.pictures.get(id)
+        if(url)modal(d.name(id),h`<div class="photo-zoom"><img src="${url}" alt="${d.name(id)}"></div>
+          <footer>${button("open-file","查看原件","open",id)}${button("close-modal","返回协查","back","","primary")}</footer>`,true)
+        return
+      }
+      case "human-more":{
+        if(this.nextImage===null)return
+        await this.imagePage(this.nextImage)
+        if(!el.isConnected)return
+        for(const input of document.querySelectorAll<HTMLSelectElement>("#modal [data-picture]")){
+          put(input,h`${!input.required&&option("","不添加")}${fileOpts(this.pick,input.value)}`)
+        }
+        if(this.nextImage===null)el.remove()
+        return
+      }
       case "human-ask":{
-        const card=await api.get("human.ask",{uris:[v.uri],qid:v.qid||undefined,question:v.question})
+        const uris=[v.uri,v.extra1,v.extra2,v.extra3].filter(Boolean)
+        if(new Set(uris).size!==uris.length)throw new Error("主图和对照图不能重复")
+        const card=await api.get("human.ask",{uris,qid:v.qid||undefined,question:v.question})
         this.humanId=card.id;closeModal();this.tab="human";await d.reload();return
       }
       case "human-cancel":await api.get("human.cancel",{id});await d.reload();return

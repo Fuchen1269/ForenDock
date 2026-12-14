@@ -34,7 +34,7 @@ export interface Params {
   "case.import": { path: string, wait?: boolean }
   "job.get": { id: string }
   "manifest.get": { uri?: string, cursor?: number }
-  "vfs.list": { cursor?: number, filter?: string, area?: string }
+  "vfs.list": { cursor?: number, filter?: string, area?: string, kinds?: string[] }
   "vfs.resolve": { uri: string }
   "events.poll": { after?: number, timeout?: number }
   "tools.list": { cursor?: number, category?: string, scope?: string }
@@ -103,6 +103,7 @@ export interface HumanCard {
   id: string
   qid?: string
   uris: string[]
+  image_sha256?: string[]
   question: string
   state: 'WAITING_HUMAN' | 'RESOLVED' | 'CANCELLED'
   text?: string

@@ -154,6 +154,7 @@ export class Desk {
 
   disconnect() {
     this.api.close()
+    this.work.clearPhotos()
     if(this.scheduled!==undefined)window.clearTimeout(this.scheduled)
     this.scheduled=undefined
     this.revision++
@@ -169,7 +170,7 @@ export class Desk {
       api.get("settings.get",{}),api.get("analysis.stats",{}),
       api.page("vfs.list",{},Math.max(180,this.moreFiles??this.files.length)),api.page("job.list",{},80),
       api.page("clue.list",{},60),api.page("review.list",{},60),
-      api.page("questions.list",{},500),api.page("human.list",{},60),api.page("agent.list",{},60)])
+      api.page("questions.list",{},500),api.page("human.list",{},Math.max(status.pending+20,60)),api.page("agent.list",{},60)])
     if(revision!==this.revision) return
     if(files.next!==null) this.addFiles(files.items,[...this.pinned.values()])
     Object.assign(this,{status,prefs,stats,files:files.items,moreFiles:files.next,jobs:jobs.items,
@@ -248,6 +249,13 @@ export class Desk {
         this.seq=data.after
         if(!data.items.length) continue
         this.recent=[...data.items.reverse(),...this.recent].slice(0,120)
+        for(const e of data.items) {
+          if(e.kind==="INDEX_UPDATED")this.work.invalidate()
+          if(e.kind==="VFS_SYNC"&&typeof e.payload.superseded==="string"){
+            this.pinned.delete(e.payload.superseded)
+            this.work.clearPhotos()
+          }
+        }
         const jump=data.items.find(e=>e.kind==="FOCUS_ARTIFACT")
         if(jump){
           this.pendingJump=jump.payload as unknown as Jump
@@ -372,6 +380,8 @@ export class Desk {
         await this.searchResults("");return
       case "quick": await this.searchResults(id);return
       case "human-inbox":
+        if(id&&!this.humans.some(c=>c.id===id))this.humans.push(await this.api.get("human.get",{id}))
+        this.work.humanId=id||this.pending.find(c=>c.qid===this.qid)?.id||this.pending[0]?.id||""
         this.work.tab="human";await this.go("bench");return
       case "goto-question":
         closeModal();this.qid=id;this.questionsPage.filter="";await this.go("questions");return
