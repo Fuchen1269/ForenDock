@@ -5,7 +5,8 @@ from .settings import SettingsCenter
 from .gate import AnswerGate
 from .native.database import DatabaseService
 from .protocol import Fault, validate
-from .tools import ToolRegistry
+from .tool_hub import ToolHub
+from .simulation import Simulation
 from .workspace import CaseWorkspace
 
 
@@ -14,11 +15,18 @@ class Service:
         self.ws = CaseWorkspace(root, shared.root if shared else None)
         self.settings = SettingsCenter(self.ws, shared)
         self.board = Blackboard(self.ws)
-        self.tools = ToolRegistry(self.ws, settings=self.settings, **tool_options)
+        self.tools = ToolHub(self.ws, settings=self.settings, **tool_options)
         self.engine = ProcessingCore(self.ws, self.board, self.settings, watch)
         self.database = DatabaseService(self.ws)
         self.gate = AnswerGate(self.ws)
+        self.vm = Simulation(self.ws, self.tools)
         self.handlers = {
+            "vm.plan": self.vm.plan,
+            "vm.list": self.vm.list,
+            "vm.control": self.vm.control,
+            "tools.all": self.tools.probe_all,
+            "tools.run": self.tools.run,
+            "tools.launch": self.tools.launch,
             "settings.get": self.settings.get,
             "settings.update": self.settings.update,
             "settings.reset": self.settings.reset,
