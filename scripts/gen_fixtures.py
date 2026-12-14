@@ -14,6 +14,11 @@ import zlib
 from pathlib import Path
 from struct import pack
 
+if __package__:
+    from .fixture_tracks import tracks
+else:
+    from fixture_tracks import tracks
+
 OUTPUT = Path(__file__).resolve().parents[1] / "tests/fixtures"
 EPOCH = 1_704_067_200
 # Fixed encrypted test vector. Only its central directory is used for triage.
@@ -229,12 +234,17 @@ def generate(root=OUTPUT):
              "settings.abx": abx(), "ledger.sqlite": ledger(), "sealed.zip": SEALED,
              "server.tar": server_tar(), "trace.pcap": classic, "trace.pcapng": ng,
              "mobile.apk": apk(), "disk.raw": disk()}
+    files.update(tracks(EPOCH, png()))
     expected = {"label": "A17", "gps": [30.25, 120.15], "duration": "2.75",
                 "posted": "101.25", "epoch": EPOCH, "beijing": "2024-01-01 08:00:00",
                 "png_sha256": hashlib.sha256(png()).hexdigest(),
                 "sha256": {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}}
     for name, body in files.items():
-        publish(target / name, body)
+        path = target / name
+        if not path.resolve().is_relative_to(target.resolve()) or target.is_symlink():
+            raise ValueError("fixture path outside sample")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        publish(path, body)
     publish(root / "expected.json", json.dumps(expected, indent=2).encode() + b"\n")
     return expected
 

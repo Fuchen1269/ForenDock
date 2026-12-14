@@ -19,6 +19,11 @@ class AnalysisContext:
         self.path = ws.resolve(node["uri"])
         self.facts, self.flags = [], []
 
+    def read(self, limit):
+        from .workspace import reader
+        with reader(self.path) as f:
+            return f.read(limit)
+
     def add(self, track, kind, data, *, offset=0, line=None):
         self.check()
         if track not in TRACKS or not isinstance(data, dict):

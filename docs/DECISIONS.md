@@ -51,3 +51,7 @@
 
 - 微工具对文件流计算摘要，CRC64 使用 ECMA-182 非反射参数，标准输入 123456789 对应 6c40df5f0b497347。嵌套候选按跨块窗口扫描，派生切片须显式指定偏移与长度。FILETIME、WebKit、Cocoa 与 Unix 时钟采用十进制换算。
 - 独立测试向量只接受显式输入的单组短数据和已知参数，不关联原件、黑板、口令、会话或凭据存储，不保存参数。验证依据 [FIPS 197](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.197-upd1.pdf)、[SP 800-38A](https://csrc.nist.gov/pubs/sp/800/38/a/final)、[RFC 6229](https://www.rfc-editor.org/rfc/rfc6229)。实现仅适于还原已知样例，不用于新数据的保密。
+
+## Phase 3 · 赛道原生算子
+
+- 计算机赛道按 [Shell Link 结构](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-shllink/16cb4ca1-9339-4d0c-a68d-bf1d6cc0f943) 处理路径与 FILETIME。文档解析禁用 DTD，仅读取限定大小的元数据和内嵌媒体。GGUF 与 Safetensors 参考 [GGUF 规范](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md) 和 [Safetensors 格式说明](https://github.com/huggingface/safetensors)，只读模型头。Windows 注册表支持导出文本和 hive 基本头，未实现通用 hive 子键遍历。

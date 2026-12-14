@@ -4,7 +4,10 @@ from __future__ import annotations
 from ..native import archives, configs, database, headers, media, pcap
 from ..workspace import reader
 
-VERSION = "2.0"
+from . import computer
+
+OPERATORS = (computer,)
+VERSION = "2.1"
 DISKS = {"raw", "qcow2", "vmdk", "vhd", "vhdx", "ewf"}
 
 
@@ -61,3 +64,8 @@ def analyze(ctx):
         ctx.flag("磁盘加密容器标记")
     elif kind == "unknown" and len(head) >= 4096 and entropy > 7.85:
         ctx.flag("高熵样本，可能为加密或压缩数据")
+
+    ctx.head, ctx.tail = head, tail
+    for operator in OPERATORS:
+        ctx.check()
+        operator.analyze(ctx)
