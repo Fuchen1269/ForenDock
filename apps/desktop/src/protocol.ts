@@ -21,7 +21,7 @@ export interface Params {
   "job.cancel": { id: string }
   "job.retry": { id: string }
   "imports.scan": Record<string, never>
-  "analysis.search": { track?: string, filter?: string, uri?: string, cursor?: number }
+  "analysis.search": { track?: string, kind?: string, filter?: string, uri?: string, cursor?: number }
   "analysis.stats": Record<string, never>
   "micro.run": { op: string, value?: string, uri?: string, options?: Record<string, unknown> }
   "tools.launch": { id: string, uri: string, execute?: boolean }
@@ -55,6 +55,7 @@ export interface Params {
   "answer.verify": { qid: string, value: string, rule?: Record<string, unknown> }
   "answer.submit": { qid: string, value: string, uri: string, command: string, offset?: number, line?: number, rule?: Record<string, unknown>, table?: string, entity?: string }
   "answer.list": { cursor?: number, qid?: string }
+  "sql.schema": { uri: string, table?: string, cursor?: number }
   "sql.query": { uri: string, sql: string, params?: unknown[], attachments?: Record<string, unknown> }
   "sql.finance": { uri: string, table: string, column: string, status?: string, unit?: string }
   "vm.plan": { uri: string, node: string, network?: string }
@@ -98,6 +99,6 @@ export interface HumanCard {
   qid?: string
   uris: string[]
   question: string
-  state: 'WAITING_HUMAN' | 'RESOLVED'
+  state: 'WAITING_HUMAN' | 'RESOLVED' | 'CANCELLED'
   text?: string
 }

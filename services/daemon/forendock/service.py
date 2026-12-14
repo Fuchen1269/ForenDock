@@ -69,6 +69,7 @@ class Service:
             "manifest.get": self.engine.index.manifest,
             "analysis.stats": self.engine.index.stats,
             "analysis.search": self.engine.index.search,
+            "sql.schema": self.database.describe,
             "sql.query": self.database.query,
             "sql.finance": self.database.finance,
             "gate.compute": self.gate.compute,

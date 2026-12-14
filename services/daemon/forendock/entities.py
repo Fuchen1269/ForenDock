@@ -81,17 +81,17 @@ class EntityIndex:
                                          "facts": len(rows), "flags": doc["flags"],
                                          "tracks": sorted({r[2] for r in rows})})
 
-    def search(self, track=None, filter="", uri=None, cursor=0):
+    def search(self, track=None, filter="", uri=None, cursor=0, kind=None):
         if track and track not in TRACKS:
             raise Fault("未知赛道")
         if uri:
             uri = self.ws.node(uri)["uri"]
         sql = """SELECT e.id,e.uri,e.body,n.name FROM entities e JOIN nodes n USING(uri)
-                 WHERE (? IS NULL OR e.track=?) AND (? IS NULL OR e.uri=?)
+                 WHERE (? IS NULL OR e.track=?) AND (? IS NULL OR e.uri=?) AND (? IS NULL OR e.kind=?)
                    AND (?='' OR instr(lower(e.body),lower(?)) OR instr(lower(n.name),lower(?)))
                  ORDER BY e.rowid LIMIT 51 OFFSET ?"""
         with self.ws.lock:
-            rows = self.ws.db.execute(sql, (track, track, uri, uri, filter, filter, filter, cursor)).fetchall()
+            rows = self.ws.db.execute(sql, (track, track, uri, uri, kind, kind, filter, filter, filter, cursor)).fetchall()
 
         def expose(row):
             fact = json.loads(row["body"])

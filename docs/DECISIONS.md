@@ -78,3 +78,9 @@
 - [MCP 生命周期](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) 与[工具协议](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) 采用 stdio 逐行 JSON-RPC，支持从 2024-11-05 至 2025-11-25 的四个握手版本。命令参数来自同一契约。工具返回四段式文本与结构化结果，等待型请求支持并发与取消。项目管理通过工作区级 CLI，桌面生成的宿主配置绑定本案控制端，不能切案或替人答复。
 - 宿主配置参照 [Codex](https://developers.openai.com/codex/mcp/)、[Claude Code](https://code.claude.com/docs/en/mcp)、[OpenCode](https://opencode.ai/docs/mcp-servers/) 和 [Pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/mcp.md)。仅在案件专属目录生成文件和技能副本，老版本不识别配置时仍可直接使用同案 CLI。启动命令按参数数组传递，未隐式启动模型。案件控制权限不等于宿主进程的操作系统沙箱。
 - 先取得项目中心独占锁，再恢复上轮任务及启动回流监听。结束时在服务和在途请求退出后才释放锁，避免第二个进程误改第一进程的任务。
+
+## Phase 5 · 本机桌面
+
+- 当前机器已有 Node、TypeScript、Rust、本机 SQLite、Apple SDK 与 WebKit，缺少 Tauri 2 的本地依赖。独立的 `src-tauri` Rust crate 同时供离线预览和 `src-tauri/host` 内的 Tauri 2 宿主使用。常规验收离线编译并测试共享命令和 macOS 窗口，检查 Tauri 清单、格式与配置。未声称本机已链接 Tauri。宿主采用 [Tauri 命令的二进制响应](https://v2.tauri.app/develop/calling-rust/)，不把大文件序列化为 JSON。
+- 工作台通过受控本机地址加载构建产物。仅绑定 127.0.0.1，限定 Host 与 Origin，每次启动使用独立随机令牌，禁用跨域共享、第三方脚本、框架嵌入和缓存。守护进程的授权句柄不进入 WebView。原生窗口使用非持久数据存储，文件选择器仅返回选择路径。浏览器预览地址含会话片段，需按本地权限信息保管。
+- 守护进程只核准本案指针、文件身份和数据库投影。桌面进程直接打开文件，按可见窗口只读 seek，读取前后复核身份。只读分页采用 [sqlite3_open_v2](https://www.sqlite.org/c3ref/open.html) 和 [immutable 文件 URI](https://www.sqlite.org/uri.html)，跳过存在活动日志的库。整数字符串化避免 JS 精度损失，长单元格截取 2 KiB，BLOB 只报长度。预览命令传递本地窗口或栅格图的二进制响应，有必要的界面缓冲，不通过守护进程搬运检材。

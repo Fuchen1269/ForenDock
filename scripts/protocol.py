@@ -52,7 +52,7 @@ export interface HumanCard {
   qid?: string
   uris: string[]
   question: string
-  state: 'WAITING_HUMAN' | 'RESOLVED'
+  state: 'WAITING_HUMAN' | 'RESOLVED' | 'CANCELLED'
   text?: string
 }
 """]

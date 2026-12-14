@@ -7,7 +7,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from ..protocol import Fault, encode, result
+from ..protocol import Fault, encode, page, result
 from ..workspace import fingerprint, key, now
 from .media import SENSITIVE_NAME
 
@@ -205,6 +205,22 @@ def finance(path, table, column, status=None, unit="cents"):
 class DatabaseService:
     def __init__(self, ws):
         self.ws = ws
+
+    def describe(self, uri, table=None, cursor=0):
+        node = self.ws.node(uri)
+        if node["kind"] != "sqlite":
+            raise Fault("需要本案已登记的 SQLite 数据库")
+        path = self.ws.resolve(uri)
+        with database(path) as (db, tables, _):
+            if table is None:
+                return result("可用数据表", page(tables[cursor:], cursor))
+            if table not in tables:
+                raise Fault("数据表未登记")
+            # Authorize the same SELECT projection as the native viewer, without reading any rows.
+            probe = db.execute(f"SELECT * FROM {quote_name(table)} LIMIT 0")
+            count = len(probe.description)
+        self.ws.resolve(uri)
+        return result("只读表结构已核验", {"stamp": node["stamp"], "columns": count, "table": table})
 
     def calculate(self, uri, operation, **params):
         node = self.ws.node(uri)

@@ -1,0 +1,20 @@
+[package]
+name = "forendock-bridge"
+version = "2.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "forendock_bridge"
+path = "src/lib.rs"
+
+[[bin]]
+name = "forendock-preview"
+path = "src/preview.rs"
+
+[dependencies]
+serde_json = "1"
+httparse = "1.10"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
