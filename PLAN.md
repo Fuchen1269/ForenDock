@@ -1,78 +1,84 @@
-# PLAN.md — 证枢 (ForenDock) 无人值守长任务实施计划
+# PLAN.md — 证枢 (ForenDock) 全量核心架构与七大赛道无人值守实施计划 (v2)
 
-> **执行定位**：本计划专为 Coding Agent（Codex）**无人值守连续长任务开发**设计。
-> **最高原则**：
-> 1. **全程自主决策**：开发过程中遇到任何未尽细节或技术权衡，**无需停下询问人工**，一律按推荐最佳实践直接拍板实施，并将关键设计补充记录到 `docs/DECISIONS.md`。
-> 2. **宿主机零安装红线**：**严禁在当前操作系统安装任何外部取证工具、系统软件或驱动**（暂缓一切系统安装，外部工具仅做分类注册表、状态探测、Adapter 封装与 Mock 测试桩；代码编写本身不受任何限制，鼓励大力编写纯代码原生解析器）。
-> 3. **Git 单主干纪律**：保持 `main` 分支干净线性演进；若使用 `tmp/<slug>` 临时分支做隔离实验，验证通过后必须立即合并回 `main` 并删除临时分支，严禁残留多分支。
+> **当前仓库基线说明**：仓库已完成 `M0`、`M1` 基础 IPC/单工作区骨架及 `M2` 早期文件头/ABX/EXIF 初步读取，但**距离比赛实战完整度差距极大**——尚缺：**多项目/多案件严格隔离中心、异步 DAG 处理核心、完整工具适配与外部 GUI 联动回流、7 大竞赛考核方向深度数据解析引擎（特别是车联网 CAN/DBC/EDR、AI 鉴伪 C2PA/XMP、服务器 LLM/向量库重构、国产 OS/国产数据库/鸿蒙、PE/APK 程序功能画像、流量文件重组）、全局设置模块，以及真正可编译可交互的完整桌面客户端功能展示 UI**。
+>
+> **最高执行铁律**：
+> 1. **全程无人值守连续开发**：遇到任何技术选型或细节空白，**绝不停下询问人工**，一律按推荐最佳实践直接实现并记录至 `docs/DECISIONS.md`，直至下方 `Phase 1 ~ Phase 6` 全部勾选完成并验收全绿！
+> 2. **电子数据取证证据原样呈现（严禁自我阉割或遮盖检材字段！）**：本项目是**合法的数字取证竞赛检材离线分析平台**。解析检材内部的配置文件（如 Android `ABX`、宝塔配置、`.env`、运维工具配置、数据库表）时，**必须 100% 原样完整提取所有 IP、账号、密钥、哈希与字段值，严禁对检材证据做“敏感项遮盖/脱敏”**（修正早期 `media.py` 中的遮盖逻辑）！同时必须完整实现**基于案件线索黑板已知口令的加密 ZIP 归档解锁检验**与已知密钥参数化数据解密（AES/XOR/RC4/Base 全系），所有明文产物输出至 `derived/`。
+> 3. **宿主机零安装红线**：**严禁向当前宿主机操作系统安装任何外部软件或驱动**（禁止 `brew`、`sudo`、全局安装或联网下载外部取证二进制）。代码编写无任何限制——外部工具做完整注册表、探测、受控 CLI Adapter、外部 GUI 派生副本唤起与 `imports/` 回流监听；核心解析全部用纯 Python / Rust / TypeScript 原生代码（Tier 0）扎实写透！
+> 4. **Git 单主干纪律**：唯一长期分支为 `main`；若建 `tmp/<slug>` 临时分支必须验证后立即合并回 `main` 并删除，任何阶段收尾 `git branch` 只允许存在 `main`。
 
-## 一、核心架构蓝图（给 Codex 的全局边界与发挥空间）
+## 一、必须建全的六大客户端核心子系统
 
-### 1. 不可动摇的四个架构边界
-- **双进程分离 + 零传输压力**：
-  - `apps/desktop`（Tauri 2 Rust + React 19 + TypeScript + Dockview 工作台，最左侧带一级页面导航侧边栏）；
-  - `services/daemon`（Python 3.12 独立后台守护进程，暴露本地 IPC 服务 + `fdock` CLI 命令 + `fdock mcp` 标准 MCP 接口）；
-  - 本地 IPC（Unix Domain Socket / Windows Named Pipe）**只传 KB 级 JSON-RPC 控制消息与 `vfs://` 路径指针**；重数据查看（大文件 Hex、百万行 SQLite、本地原图）由桌面端本地文件/分页接口直读。
-- **借壳现成 CLI Agent（不重复造 LLM 循环轮子）**：
-  - 右栏通过内嵌终端/会话桥接器兼容 **Pi、Claude Code、Codex CLI、OpenCode**；
-  - 外部 Agent 调用 `fdock` CLI 或 MCP 时，`fdock` 通过本地 IPC 与 `forendock-daemon` 交互，驱动工作台自动跳转视图、更新线索黑板或弹出**人工多模态识图卡片（`ask-human` 阻塞挂起 → 人类在 UI 提交 → 唤醒返回 `stdout`）**。
-- **0-LLM 极速确定性预处理流水线（Fast Pipelines）**：
-  - 导入检材即由纯代码 DAG 并发完成固定套路处理，产出结构化《案件全景清单 (`case_manifest.json`)》，绝不浪费大模型轮次去跑固定初始化流程。
-- **取证只读与仿真差分保护**：
-  - 原始检材 100% 只读；所有修复文件、解密库输出到 `workspace/derived/`；虚拟机仿真配置生成器强制采用 `qcow2` COW 差分盘并在重置密码前先备份原 `/etc/shadow`。
+1. **项目与案件隔离机制（`ProjectManager` + 沙箱边界）**
+   - 建立顶层项目注册中心（管理多个独立比赛项目/案件：创建、打开切换、重命名、归档封存、删除、导出案件包）。
+   - 每个项目拥有物理隔离的独立沙箱目录（`raw_evidence/` 只读登记、`derived/` 派生明文、`overlays/` 仿真差分配置、`imports/` 外部桌面工具产物回流箱、`agent_sessions/` 独立 Agent 上下文、`logs/` 操作审计链、`case.db` 独立状态库 + 独立鉴权句柄），**严禁跨项目 VFS URI 越权访问或线索串扰**。
+2. **异步处理核心（`ProcessingCore` / DAG 任务调度引擎）**
+   - 建立统一的后台异步作业调度内核：支持任务队列、并发工作池、任务状态机（`QUEUED` / `RUNNING` / `WAITING_HUMAN` / `SUCCEEDED` / `FAILED` / `CANCELLED`）、百分比进度与阶段耗时流式事件（`JOB_PROGRESS`）、任务取消与失败重试、基于文件 SHA-256 的幂等解析缓存。
+   - **自动分流总控（Auto-Ingest Pipeline）**：导入文件或目录后，处理核心自动识别检材类别并并发调度对应赛道的解析算子，自动生成并实时刷新《案件全景清单 (`case_manifest.json`)》与统一实体检索库。
+3. **七大赛道数据解析核心（`Analyzers` — 忽略无人机，其余七大方向全覆盖）**
+   - 在 `services/daemon/forendock/analyzers/` 下按 **计算机取证、手机取证、服务器取证、程序功能分析、网络流量分析、车联网取证、AI 鉴伪** 七大模块构建深度原生解析器（具体考点明细见第二部分 Phase 3），所有提取结果统一沉淀为可检索、可关联、可绑定赛题的结构化证据实体（时间线、配置凭据、数据库表、二进制画像、网络流与提取文件、CAN 物理信号与异常帧、AI 鉴伪溯源结论）。
+4. **三模态工具适配核心（`ToolHub` — 覆盖大赛 30 类参考工具）**
+   - **内置微工具台（Tier 0）**：哈希（MD5/SHA1/SHA256/SHA512/CRC32/CRC64）、编码互转（Base16/32/58/64/85、Hex、URL、Unicode）、已知密钥加解密（XOR/RC4/ROT/AES/DES 检验）、时间戳全格式互转（Unix/FILETIME/WebKit/Cocoa）、嵌套文件签名扫描提取（`binwalk-lite`）。
+   - **受控 CLI 工具适配器（Tier 1A）**：支持参数模板化调用与 Mock 回放测试桩。
+   - **外部桌面 GUI 工具联动器与回流箱（Tier 1B）**：面向 VMware、夜神/雷电模拟器、Navicat/SQLite Expert/Fqlite、WinHex、IDA/x64dbg/JADX、VeraCrypt/Passware、Wireshark、R-Studio、CFF Explorer 等桌面软件，生成安全的派生副本打开指令/工程配置（如 `.vmx`），并实时扫描案件 `imports/` 回流目录自动纳管外部工具导出的恢复文件或脱壳样本。
+5. **全局与案件设置模块（`SettingsCenter`）**
+   - 前后端打通的持久化配置中心：管理默认项目工作区根路径、处理核心并发度、默认竞赛时区（`UTC+08:00`）与答案导出格式、AI Agent 宿主（Codex / Claude Code / OpenCode / Pi）与本地/云端模型端点（Ollama / vLLM URL & Model）、以及八大类 30+ 外部 CLI/GUI 工具自定义路径绑定与一键可用性探测。
+6. **完整可运行的功能展示层（`apps/desktop` 完整前端 + `src-tauri` 原生桥接 + 本地一键预览）**
+   - **严禁只留空壳类型文件！** 利用本机已有的 Node / TypeScript / Rust / Python 环境（不依赖联网装包也能 100% 构建通过），实现完整的桌面客户端界面体系与 `src-tauri` 原生零拷贝命令层，并提供 `./scripts/start_dev.sh` 一键拉起守护进程与本地桌面工作台界面，支持一键加载“七大赛道全真微缩演示案件”完整交互体验所有功能！
 
-### 2. 留给 Codex 自由发挥与重点补强的空间
-以下模块鼓励 Codex 结合“数证杯”实战需求自主设计、扩充细节与优化体验：
-- **Tier 0 纯代码免依赖取证引擎扩充**：既然当前暂不在系统安装重型外部软件，鼓励充分用纯 Python / Rust 原生代码实现高频内置解析器——例如：**魔改/损坏文件头自动识别与派生修复**、**Android 12+ `ABX\x00` 二进制 XML 纯代码转明文**、**JPEG EXIF GPS 经纬度纯代码提取**、**PCAP/PCAPNG 纯代码包头耗时与 HTTP/TCP 明文流提取**、**Linux 宝塔面板/Nginx/Docker `config.v2.json` 离线配置提密**、**ZIP/归档线索黑板密码池自动撞库**、**SQLite 只读 SQL 资金流水核算沙箱**等，让系统在零外部依赖下就具备强大的真实解题能力！
-- **工作台人机协同交互细节**：自由设计更顺手的快捷键、深链接协议（`vfs://`、`db://`、`pcap://`、`vm://`）、赛题看板过滤、证据链快照绑定及竞赛 Writeup 自动导出模板。
-- **竞赛 `SKILL.md` 技能流丰富度**：在 `skills/` 下自主规划并编写结构严谨、针对数证杯高频题型的 SOP 技能包。
-- **本地环境自适应构建与验证**：检查当前机器已有的工具链（如 `python3`、`node`/`npm`、`rustc`/`cargo` 版本），灵活组织脚本与依赖，确保 `./scripts/verify.sh` 能在当前机器无阻塞跑通。
+## 二、分阶段实施里程碑（Codex 按序连续攻克并实时勾选 `[x]`）
 
-## 二、分阶段里程碑与验收清单（Codex 按序推进并实时勾选）
+### Phase 1：项目隔离机制、全局设置模块与异步处理核心 (`P1`)
+- [ ] **修正早期遗留限制**：移除 `native/media.py` 中对 ABX 检材属性值的遮盖脱敏逻辑（确保检材配置原样提取）；扩展 `packages/protocol/contract.json` 并同步生成 `protocol.ts`，完整覆盖多项目管理、设置中心、异步任务流、7 大赛道分析查询、内置微工具、外部工具唤起与 `imports/` 回流、赛题门禁与 `fdock` 协同接口。
+- [ ] **实现多项目/案件严格隔离中心（`project_hub.py`）**：支持多案件创建、切换、元数据编辑、归档、删除及跨项目 URI 隔离校验；每个案件标配 `raw_evidence/`、`derived/`、`overlays/`、`imports/`、`agent_sessions/`、`logs/` 与独立 `case.db`。
+- [ ] **实现全局与案件设置中心（`settings.py`）**：持久化管理工作区根目录、并发策略、竞赛时区基准、CLI Agent 宿主与模型端点配置、外部 CLI/GUI 工具路径映射，并通过 RPC 暴露读取/更新/重置接口。
+- [ ] **实现异步处理核心（`engine.py`）**：构建 DAG 流水线与后台任务池，支持进度流式推送、取消/重试、SHA-256 幂等缓存以及 `imports/` 外部工具回流目录增量扫描入库。
 
-每完成一个里程碑，请直接在本文档将对应 `[ ]` 更新为 `[x]`，运行 `./scripts/verify.sh` 通过后在 `main` 提交清晰的阶段 Commit，并**不间断自动进入下一阶段**。
+### Phase 2：三模态工具适配层与内置取证微工具台 (`P2`)
+- [ ] 按最新 `docs/TOOLCHAIN.md` 升级 `ToolHub`（覆盖八大类 30+ 参考工具映射，剔除无人机项）：支持 CLI 受控模板执行、外部桌面 GUI 工具**派生副本安全唤起命令生成**（含 VMware 无损链接克隆 `.vmx` 与 QEMU `qcow2` COW 差分盘方案生成，重置密码前自动备份原始 `shadow`）及 Mock 测试桩。
+- [ ] 实现**内置编码、哈希与已知密钥解密微工具集（`microtools.py`）**：支持 MD5/SHA1/SHA256/SHA512/CRC32/CRC64、Base16/32/58/64/85、Hex/URL/时间戳全格式转换、XOR/RC4/AES-CBC/AES-ECB（纯标准库/纯 Python 实现已知 Key/IV 解密校验）、嵌套文件签名偏移扫描与派生切分提取。
+- [ ] 实现**线索黑板密码池自动解锁闭环**：当黑板录入新口令或从检材提取到口令时，处理核心自动对待解锁加密 ZIP 归档执行合法口令检验，解锁出的明文文件自动写入 `derived/`、登记入 VFS 并继续触发下游数据解析流水线！
 
-### Milestone 0：工程底座、IPC 协议契约与微缩全真测试检材 (`M0`)
-- [x] 初始化仓库基础结构（`apps/desktop`、`services/daemon`、`packages/protocol`、`skills`、`docs`、`scripts`、`tests/fixtures`）与 `.gitignore`（忽略派生工作区、构建产物与虚拟环境）。
-- [x] 在 `packages/protocol/` 定义前后端共享的本地 IPC JSON-RPC 2.0 协议规范与模型（涵盖案件管理、VFS 节点同步、线索黑板增删、工作台视图聚焦 `FOCUS_ARTIFACT`、人工多模态协查挂起/回传 `ASK_HUMAN_VISION`、仿真操作锁切换、赛题与机评格式门禁状态）。
-- [x] 编写 **`scripts/gen_fixtures.py` 微缩合成检材生成器**：用纯 Python 标准库在 `tests/fixtures/` 动态生成一套体积小但结构真实的综合测试检材包（包含：魔改文件头的图片、Android `ABX\x00` 二进制 XML 配置文件、含聊天与涉案流水的 SQLite 库、受密码保护的加密 ZIP 账单、模拟宝塔与 Docker `config.v2.json` 的服务器目录归档、含 HTTP 请求与时间元数据的微型 `.pcap` / `.pcapng`）。
-- [x] 建立一键自动化验收脚本 `./scripts/verify.sh`（自动校验分支整洁度、协议一致性、Python 测试与前端/桌面代码静态检查）。
+### Phase 3：七大赛道深度数据解析引擎与全真微缩检材升级 (`P3`)
+- [ ] 升级 `scripts/gen_fixtures.py`，生成覆盖**全部七大考核方向（不含无人机）**的全真微缩竞赛检材包：
+  1. **计算机取证检材**：国产系统（UOS / Kylin）版本与日志痕迹、Windows LNK/注册表片段、Xshell/FinalShell/Navicat 连接配置、本地 `GGUF` AI 模型头部文件与本地 AI 对话 SQLite 库、尾部附加隐写与破损头 PNG、受口令保护的加密 ZIP；
+  2. **手机取证检材**：Android `ABX` 小众 IM 配置（含明文 C2 IP 与 AES Key）、iOS 备份 `Manifest.db` + 哈希文件样本、**鸿蒙 HarmonyOS `.hap`（含 `module.json5` 与 RDB 库）**、含已删除聊天记录残留（Freelist/未分配区）的 SQLite 数据库；
+  3. **服务器取证检材**：宝塔 `default.db`/配置 + Nginx 站点 + Docker `config.v2.json`、**Dify/Ollama 大模型服务编排 `.env` 与 Prompt 配置**、**ChromaDB (`chroma.sqlite3`) 本地向量数据库样本**、**国产数据库（达梦 `dm.ini` / 人大金仓 `kingbase.conf`）配置与涉案资金流水库**；
+  4. **程序功能分析检材**：构造合法的迷你 **Windows PE (`.exe`) 样本**（含高熵加密节、敏感导入表 API 如 `VirtualAllocEx`/`CreateRemoteThread`/网络 API、资源版本信息）与 Linux ELF / Android DEX 特征样本；
+  5. **网络流量分析检材**：含端口扫描、HTTP 目录爆破、**HTTP 文件上传传输（可自动重组还原出载荷文件）**、反弹 Shell 命令回显与加密 Webshell 特征的 `.pcapng`；
+  6. **车联网取证检材**：T-BOX 远程代理配置（含 VIN 码与 TSP 地址）、标准 **`.dbc` 车辆信号矩阵文件** + **`.asc` / `candump` CAN 总线日志**（含碰撞前 5 秒车速/制动/转向 EDR 状态序列，以及高频异常仲裁 ID 注入帧）；
+  7. **AI 鉴伪检材**：扩展名伪装图像、内嵌 **C2PA (`c2pa` JUMBF) 创作溯源清单 + ComfyUI/SD 生成参数块 (`tEXt`/`iTXt`) + XMP `AIGC` 标签** 且存在 EXIF 与文件系统时间戳矛盾的合成图像样本。
+- [ ] 完整实现 `services/daemon/forendock/analyzers/` 下的 7 大赛道解析器：
+  - `computer.py`（Windows/国产 OS UOS&Kylin 痕迹、运维工具配置、Office 元数据、隐写/嵌套扫描、GGUF/Safetensors/Ollama 本地 AI 模型检材解析）；
+  - `mobile.py`（Android ABX/packages、iOS `Manifest.db` 路径还原、鸿蒙 `.hap`/`module.json5`、SQLite 跨表关联查询与 **Freelist/页内未分配区删除记录恢复**）；
+  - `server.py`（启动项排查、宝塔/Docker/Web 站点路由重构、**LLM 服务拓扑重构**、**ChromaDB/FAISS/Qdrant 向量数据库原文提取**、MySQL 与 **达梦/金仓国产数据库**配置与流水核算）；
+  - `binary_program.py`（**PE / ELF / APK 静态结构与节表熵值加壳判定**、IAT 恶意 API 行为画像、C2 字符串与密钥常量提取）；
+  - `network_pcap.py`（协议统计、DNS/HTTP/TLS SNI 解析、**HTTP 传输文件自动重组落盘**、扫描/爆破/反弹 Shell/Webshell 异常识别）；
+  - `iov_can.py`（**VIN 校验、T-BOX 解析、`.dbc` 解析 + CAN 日志物理信号解码、EDR 碰撞前后车辆状态表还原、异常 CAN 报文注入检测**）；
+  - `ai_forensics.py`（魔数伪装校验、EXIF/XMP/IPTC 提取、**C2PA JUMBF 溯源链解析**、SD/ComfyUI/AIGC 生成指纹提取、图像块统计局部异常网格预筛、多源时间戳矛盾溯源）。
 
-### Milestone 1：Python 独立守护进程、工具注册表与全局线索黑板 (`M1`)
-- [x] 实现 `services/daemon` 核心守护进程与跨平台本地 IPC 服务端（Unix Domain Socket / Named Pipe，加上面向本地调试的轻量回环传输抽象，确保零大文件字节传输）。
-- [x] 按照 `docs/TOOLCHAIN.md` 实现**六大类外部工具注册表与能力探测器（`ToolRegistry`）**：输出结构化工具分类清单、安装状态、版本探测接口与 Mock 执行器桩（绝不实际执行任何系统安装命令）。
-- [x] 实现**案件工作区管理器（`CaseWorkspace`）**与**只读 VFS 路径映射器**：强制区分 `raw_evidence`（只读）、`derived`（派生明文/修复件）与 `overlays`（差分盘配置）。
-- [x] 共享黑板增删、检索、持久化事件与幂等人工复核队列。密封归档只记录状态。
-- [ ] 原目标保留，未实现密码尝试。实现**全局共享线索黑板（`Blackboard`）与后台自动密码撞库监听器**：每当人或 Agent 向黑板写入新疑似密码/密钥，自动触发待解密队列（如合成检材中的加密 ZIP）异步尝试解锁，解锁成功后自动挂载入 VFS 并向 IPC 广播事件。
+### Phase 4：`fdock` CLI / MCP 双模入口、赛题门禁与 Writeup 引擎 (`P4`)
+- [ ] 实现完整的 `fdock` CLI 命令行工具与 `fdock mcp`（标准 stdio JSON-RPC MCP Server），暴露项目切换、极速流水线触发、7 大赛道专项检索、SQL 只读查询、微工具编解码、`focus` 工作台同屏跳转、`clue` 黑板联动、`ask-human` 多模态人工协查阻塞/唤醒、`answer` 赛题提交校验等高内聚工具（严格遵守四段式返回与 ≤4,000 UTF-8 字节预算）。
+- [ ] 实现**赛题管理与机评格式门禁（`questions.py`）**：支持按 7 大考核方向管理赛题、解析题干格式约束、强制校验 `UTC → UTC+8` 时区换算与 Python 确定性哈希/数值精度、绑定证据链快照（源 SHA-256 + 工具/解析器 + 偏移/行号），并支持一键导出标准提交答案与完整 Markdown 竞赛 Writeup。
+- [ ] 自动为 `Codex CLI`、`Claude Code`、`OpenCode`、`Pi` 生成当前案件沙箱隔离的 MCP 配置文件与上下文引导说明。
 
-### Milestone 2：极速确定性流水线（0-LLM Fast Pipelines）与 Tier 0 原生解析引擎 (`M2`)
-- [ ] 实现检材导入后的并发 DAG 极速预处理引擎（不调大模型，秒级生成 `case_manifest.json` 全景索引）：
-  - `Pipe-Disk & Server`：归档/目录树扫描、高熵加密文件识别入队、Linux 时区/历史命令/宝塔面板配置/Docker 离线容器拓扑快提。
-  - `Pipe-Mobile & FileFix`：魔改文件头检测与派生修复、Android `ABX\x00` 二进制 XML 自动转明文索引、JPEG EXIF GPS 经纬度解析、APK 清单与 `classes.dex`/`.so` 硬编码 URL/IP/密钥快扫（`jadx` 未安装时自动走内置字节提取器）。
-  - `Pipe-Pcap`：纯代码解析 `.pcap`/`.pcapng` 抓包耗时秒数、OS 注释、协议统计与 HTTP/TCP 关键会话提取（兼容未来平滑切换至 `capinfos`/`tshark` Adapter）。
-  - `Pipe-DB & Gate`：只读 SQLite 分页查询与涉案资金精确 SQL 核算沙箱，以及**机评答案格式门禁（`AnswerGate`）**（支持 `UTC → UTC+8` 时区对齐校验、Python SHA-256/MD5 精确切片校验、题干答案格式正则匹配）。
-  - `Pipe-VM-Plan`：生成无损 QEMU COW 差分盘启动方案、原 `/etc/shadow` 自动备份逻辑与虚拟网桥配置单（当宿主机未安装 QEMU 时支持 Dry-Run 方案预演与状态展示）。
-- [ ] 使用 `M0` 的微缩合成检材跑通全套流水线端到端自动化测试。
+### Phase 5：完整桌面客户端功能展示 UI 与 Tauri 原生数据层 (`P5`)
+- [ ] 完善 `apps/desktop/src-tauri`（Rust 原生宿主配置与本地零拷贝只读文件扇区读取、只读 SQLite 分页及守护进程桥接命令，确保结构完整并通过静态/离线校验）以及 `apps/desktop` 完整可编译、可直接在本地运行交互的现代桌面工作台前端（零外部联网阻塞，利用本机 Node/TypeScript 构建打包，并支持直接连接 `forendock-daemon` 本地回环 RPC 实时操作真实案件数据！）。
+- [ ] 完整实现并打通以下 **7 大顶层视图与设置中心**（由最左侧一级导航侧边栏切换）：
+  1. **项目中心与隔离沙箱栏（Project Hub）**：新建/切换/归档隔离案件、一键加载“数证杯七大赛道微缩演示案件”、导入本地检材与 `imports/` 外部工具回流监控。
+  2. **处理核心监控台（Processing Core）**：DAG 流水线算子拓扑、实时任务进度条、重跑/取消控制与解析产出统计卡片。
+  3. **勘验工作台（Workbench 核心三栏）**：
+     - 左栏：只读 VFS 检材与派生文件树（带类型/伪装告警角标）+ 全局共享线索黑板（录入密码实时解锁加密 ZIP 并刷新树）；
+     - 中栏多标签专业视图：**扇区 Hex 与文件头修复视图**、**SQLite 跨表查询与删除恢复视图**、**七大赛道专项解析面板（计算机&本地AI模型 / 手机三端&鸿蒙 / 服务器&LLM重构&向量库 / PE&APK程序行为画像 / 流量会话&提取文件 / 车联网 CAN+DBC 物理信号图表&EDR状态表 / AI 鉴伪 C2PA&AIGC指纹&局部异常网格图）**、**内置编码/哈希/密码学瑞士军刀**、**人工多模态识图协查面板**；支持行级/文件级 **`@发给Agent`** 与 **`钉入黑板`**；
+     - 右栏：多题协同状态流、视角跟随开关（`followAgent`）、Agent 宿主命令生成器与交互终端面板。
+  4. **仿真与外部工具中心（Simulation & Tool Launcher）**：VMware `.vmx` / QEMU COW 差分盘无损方案预览与快照控制、安卓模拟器投递、30 类外部桌面 GUI 工具一键打开派生副本。
+  5. **赛题看板与答案门禁（Questions & Answer Gate）**：7 大赛道过滤、格式正则与 `UTC+8` 校验状态、一键导出机评答案。
+  6. **证据链与 WP 导出（Evidence & Writeup）**：可视化审阅每题证据溯源链并实时预览/导出竞赛 Writeup。
+  7. **设置中心（Settings Module）**：工作区隔离路径、并发度、时区、四大 CLI Agent 与模型 Endpoint 设置、八大类外部工具路径配置与一键探测。
+- [ ] 提供 `./scripts/start_dev.sh` 一键本地启动脚本（自动拉起 `forendock-daemon` 与桌面工作台本地访问入口，开箱即看全部真实功能）。
 
-### Milestone 3：`fdock` CLI / MCP 双模工具入口与人机协查挂起闭环 (`M3`)
-- [ ] 实现统一的 `fdock` 命令行工具（以及同源的 `fdock mcp` 标准 stdio MCP Server 模式），控制在 20 个以内高内聚命令/工具，全部遵循**四段式返回结构**（`summary`、`data` ≤ 4,000 tokens、`artifact_path`、`hints`）。
-- [ ] 打通旁路人机协同核心命令：
-  - `fdock focus <vfs_uri>`：通知 UI 工具台同步打开并高亮目标文件/表行/偏移量；
-  - `fdock clue add/list`：读写共享线索黑板并触发撞库；
-  - `fdock ask-human`：提交筛缩后的候选图片路径与问题至 Daemon，挂起等待 IPC 人工回传结果（支持非阻塞题号协程并发与测试模式模拟人工响应）；
-  - `fdock answer submit/verify`：过机评格式与时区门禁并绑定证据链快照（原始文件 SHA-256 + 命令 + 偏移/行号）。
-- [ ] 实现外部 CLI Agent 宿主适配器配置生成（为 `Codex CLI`、`Claude Code`、`OpenCode`、`Pi` 自动生成案件工作区下的 MCP 配置与上下文引导文件）。
-
-### Milestone 4：桌面客户端 UI 架构落地（一级侧边栏 + 多区协同工作台） (`M4`)
-- [ ] 搭建 `apps/desktop`（Tauri 2 + React + TypeScript）完整前端与本地高速只读数据桥接层（若本机具备 Rust/Tauri 工具链则连同 `src-tauri` 零拷贝 Hex/SQLite 命令一并实现并编译检查；若环境受限也需完整编写 `src-tauri` Rust 源码与前端优雅本地 IPC/Mock 桥接，确保架构 100% 完整无阉割）。
-- [ ] 完整实现**最左侧一级页面导航侧边栏（Activity Bar）**与五大核心页面：
-  1. **勘验工作台（Workbench）**：顶部全局状态栏（时区基准、`跟随 Agent 视角` 开关、Daemon 连接指示）+ 左栏（只读 VFS 检材树 + 实时线索黑板录入/撞库反馈）+ 中栏多标签工作台（**多模态人工协查卡片面板**、**SQLite 只读分页表格与右键 `@发给Agent`**、**Hex 与 ABX 明文双栏对比视图**、**仿真同屏与键鼠互斥锁面板**）+ 右栏（内嵌 CLI Agent 终端/任务流面板，支持一键选择 Pi / OpenCode / Claude Code / Codex CLI 及任务状态追踪）。
-  2. **赛题与答题卡（Questions & Gate）**：赛题导入、题干格式正则自动提取、各题进度与 `WAITING_HUMAN` 角标提醒、标准机评答案导出。
-  3. **仿真集群中心（VM Hub）**：多节点网段拓扑、COW 差分盘保护状态、快照回滚与同屏接管控制。
-  4. **工具链与 Skill 库（Toolchain & Skills）**：按 `docs/TOOLCHAIN.md` 六大分类可视化展示 Tier 0 内置引擎与 Tier 1 外部工具探测清单、自定义路径配置及已加载的 `SKILL.md` 详情。
-  5. **证据链与 WP 导出（Report & Writeup）**：按题号审阅证据链快照并一键导出结构化 Markdown 竞赛 Writeup。
-
-### Milestone 5：竞赛 `SKILL.md` 技能库体系、全链路联调与文档收口 (`M5`)
-- [ ] 在 `skills/` 下编写不少于 6 套高质量中文竞赛取证 `SKILL.md` 技能包（`case-bootstrap`、`crypto-cracker`、`mobile-app-triage`、`server-finance-audit`、`pcap-attack-chain`、`multimodal-handoff`、`answer-gate`），明确触发条件、`fdock` 调用序列、反取证降级策略与时区/格式核查清单。
-- [ ] 跑通“导入微缩综合检材 → 0-LLM 极速流水线自动建档 → 人工识图卡片回传密码 → 黑板自动撞库解锁加密 ZIP → SQL 核算流水 → `AnswerGate` 校验导出答案与 Writeup”全链路端到端集成测试。
-- [ ] 完善 `docs/DECISIONS.md`（汇总自主设计决策）与启动说明，执行最终 `./scripts/verify.sh` 与 Git 分支清理检查，确保仓库只保留干净可运行的 `main` 分支。
+### Phase 6：竞赛 `SKILL.md` 技能库体系与全栈端到端验收 (`P6`)
+- [ ] 在 `skills/` 下补齐面向 **七大考核方向 + 人工多模态协查 + 机评答案门禁** 的 9 套中文竞赛 SOP `SKILL.md` 技能包（`case-bootstrap`、`computer-domestic-ai`、`mobile-tri-os`、`server-llm-vectordb`、`binary-reverse-crypto`、`network-pcap-ir`、`iov-can-edr`、`ai-forgery-c2pa`、`multimodal-answer-gate`）。
+- [ ] 扩充 `tests/` 自动化测试套件与 `./scripts/verify.sh`（覆盖多项目强隔离防越权测试、异步处理核心 DAG 测试、7 大赛道解析器精确断言、黑板密码自动解锁 ZIP 闭环测试、`fdock` CLI/MCP stdio 协议往返测试、设置持久化测试、前端 TypeScript 严格检查与构建产物完整性校验）。
+- [ ] 更新 `README.md` 与 `docs/DECISIONS.md`，运行 `./scripts/verify.sh --clean` 确保全部测试 100% 通过且 Git 仅保留干净的 `main` 分支。

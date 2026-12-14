@@ -1,50 +1,50 @@
 # AGENTS.md — 证枢 (ForenDock) 开发规范与无人值守工程宪章
 
-本文档为所有参与 `ForenDock` 仓库研发的 AI Coding Agent（如 Codex）提供最高优先级的架构红线、环境纪律与自主推进准则。
+本文档为所有参与 `ForenDock` 仓库研发的 AI Coding Agent（如 Codex）提供最高优先级的架构红线、取证专业准则与连续自驱开发纪律。
 
-## 1. 无人值守自驱准则与宿主机环境红线（最高优先级）
+## 1. 无人值守连续自驱与环境红线（最高优先级）
 
-1. **全程无人值守自主决策（Zero-Prompt Autonomous Execution）**
-   - 开发过程中**不要停下来向用户提问或等待人工确认**。遇到任何架构细化、边缘情况、依赖取舍或 UI 交互补充，一律遵循“取证只读安全、本地零拷贝、最小外部耦合、竞赛解题效率优先”的原则，**直接采用最稳健的推荐方案落地**。
-   - 重要的自主架构决策、协议扩展或环境适配方案，请简明扼要地追加记录到 `docs/DECISIONS.md`。
-2. **宿主机零安装红线（暂缓系统工具安装，代码编写不限）**
-   - **严禁向当前宿主操作系统安装任何外部取证工具、系统包或内核驱动**（严禁执行 `brew install`、`apt`、`port`、`sudo`、全局包安装，也不要联网下载重型第三方取证二进制程序）。
-   - **代码编写本身不做任何限制**：
-     - 对于 `docs/TOOLCHAIN.md` 中列出的外部二进制工具（如 QEMU、Volatility 3、MemProcFS、`jadx`、`tshark`、`ewfmount` 等），统一在代码中编写完整的**六大类工具注册表、路径/版本探测接口（Probe）、Adapter 封装层、UI 清单管理页面以及 Mock/Fake 测试桩**；未检测到外部二进制时必须优雅降级并清晰提示，绝不崩溃。
-     - **大力编写 Tier 0 纯代码原生取证引擎**：充分利用纯 Python / Rust 代码直接实现免外部依赖的高频取证解析器（如魔改文件头识别与派生修复、Android `ABX\x00` 二进制 XML 转明文、EXIF GPS 提取、PCAP/PCAPNG 包头与明文流解析、宝塔/Docker 离线配置提密、SQLite 只读资金流水核算、线索黑板 ZIP 撞库、机评格式与时区校验门禁）。
-3. **Git 单主干铁律（禁止堆积分支）**
-   - 仓库**只允许保留 `main` 作为唯一长期分支**，严禁创建 `dev`、`develop` 或遗留多个 `feature/*` 分支。
-   - 小步原子功能直接在 `main` 验证后提交；若某项复杂改动确需短期隔离，仅允许创建单个临时分支 `tmp/<short-slug>`，且在验证通过后**必须立即合并回 `main` 并删除该临时分支**（`git checkout main && git merge tmp/<short-slug> && git branch -d tmp/<short-slug>`）。
-   - 每个里程碑收尾前必须检查 `git branch`，确保只剩 `main` 一个分支。
+1. **一气呵成跑完全部阶段（禁止中途停顿或半途收工）**
+   - 本次长任务的目标是将 `PLAN.md` 中的 **`Phase 1 ~ Phase 6` 全部开发完成并勾选为 `[x]`**，交付一个**包含完整后端处理/解析内核、`fdock` CLI/MCP、7 大竞赛考核方向解析器、项目隔离与设置模块，以及完整可构建、可交互展示的桌面工作台前端 UI** 的成品级工程。
+   - **严禁中途停下来询问人工**。遇到任何设计权衡、构建脚本组织或交互细节，直接采用最稳健的工程方案拍板落地，并将决策追加记录到 `docs/DECISIONS.md`。
+2. **授权电子数据取证检材原样呈现准则（严禁自我遮盖检材字段！）**
+   - 本项目是面向“数证杯”等正规电子数据取证竞赛的**离线只读检材分析工作台**（不具备任何对外网络攻击、漏洞利用或宿主机凭据窃取功能）。
+   - 在解析用户导入到案件沙箱内的**取证检材文件**（如 Android `ABX` 配置、宝塔 `default.db`、运维客户端配置 `.xsh`/`.ncx`、服务器 `.env`、SQLite 聊天库、加密 ZIP 竞赛检材）时：
+     - **必须 100% 原样、完整提取并展示检材内的 IP、端口、账号、配置密钥、密码哈希与聊天记录原文**——**严禁对检材证据值做“敏感项遮盖 / `***` 脱敏”**（否则无法回答竞赛客观题！）。
+     - **必须完整实现基于案件线索黑板已知口令的加密 ZIP 归档解锁检验**以及已知 Key/IV 的参数化数据解密微工具（AES/DES/RC4/XOR/Base 全系），所有解锁出的明文统一作为派生件安全落盘至案件沙箱的 `derived/` 目录。
+3. **宿主机零安装红线（暂缓系统工具安装，代码编写不限）**
+   - **严禁向当前宿主机操作系统安装任何外部软件、取证二进制或驱动**（严禁执行 `brew install`、`apt`、`sudo`、全局包安装，也不要联网拉取第三方二进制）。
+   - **代码编写无任何限制**：
+     - 充分利用本机已有的 Python 3.12、Node.js（含原生 TypeScript 类型剥离/脚本能力）与 Rust 工具链；为保证在无外网或离线沙箱下也能 100% 构建成功，前端 `apps/desktop` 可采用**零外部 npm 依赖阻塞的原生模块化 TypeScript + HTML/CSS 本地打包方案**（同时保留完整的 `src-tauri` Rust 原生桥接源码），确保 `./scripts/verify.sh` 与 `./scripts/start_dev.sh` 无需联网装包即可一键编译并跑起完整可视化客户端！
+     - 对 `docs/TOOLCHAIN.md` 中的外部 CLI/GUI 工具，统一实现完整的注册表、路径探测、受控 CLI Adapter、外部 GUI 派生副本唤起器、`imports/` 回流目录监听与 Mock 测试桩。
+4. **Git 单主干铁律（禁止堆积分支）**
+   - 仓库**只允许保留 `main` 作为唯一长期分支**，严禁创建 `dev` 或遗留任何 `feature/*` 分支。
+   - 若使用单个短期临时分支 `tmp/<short-slug>` 做隔离实验，验证通过后**必须立即合并回 `main` 并删除该临时分支**。任何阶段收尾时 `git branch` 只能有 `main`。
 
-## 2. 前后端解耦与“零传输压力”架构红线
+## 2. 六大客户端核心子系统强制完备性要求
 
-本项目是面向 20 GB ~ 100 GB 级检材的**纯本地原生桌面客户端**，严格实行 **UI 进程（`apps/desktop`）** 与 **Python 守护进程（`services/daemon`）** 双进程分离：
+任何交付版本不得缺失以下六个核心子系统：
 
-1. **严禁跨进程搬运检材字节流**
-   - 本地 IPC 通道（Unix Domain Socket / Windows Named Pipe，JSON-RPC 2.0）仅作为**控制面（Control Plane）**，只传输状态事件、结构化摘要（≤ 4,000 tokens）以及 `vfs://` 或本地文件路径指针 + 偏移量/行号。
-   - 绝对禁止在 IPC 消息中传输原始镜像扇区块、大文件内容、全量数据库导出或原图 Base64。
-2. **重数据走桌面端本地零拷贝数据面（Data Plane）**
-   - Hex 扇区查看器通过本地文件随机 `seek` / `mmap` 按可视窗口（4 KB ~ 64 KB）只读分页读取；
-   - SQLite 表格查看器以只读模式（`SQLITE_OPEN_READ_ONLY` / `?mode=ro`）直连本地挂载路径执行分页查询；
-   - 本地相册图片通过桌面端受控本地文件协议直接渲染。
-3. **借壳现成 CLI Agent（不重复造 LLM 循环轮子）**
-   - 不自研复杂的 LLM 对话循环与上下文压缩器；通过 `fdock` CLI + `fdock mcp` 双模暴露取证能力，配合右栏内嵌终端/桥接器直接兼容 **Pi、Claude Code、Codex CLI、OpenCode**。
-   - 当外部 Agent 调用 `fdock focus`、`fdock clue` 或 `fdock ask-human` 时，经本地 IPC 旁路联动 `forendock-daemon` 与桌面工作台，实现视图同屏跳转与人工多模态识图阻塞/唤醒闭环。
+1. **项目与案件严格隔离机制（`ProjectHub` & `CaseWorkspace`）**：支持多案件新建、切换、归档、销毁；每个案件独立目录（`raw_evidence/`、`derived/`、`overlays/`、`imports/`、`agent_sessions/`、`logs/`、`case.db`）与独立鉴权上下文，严禁跨案件 VFS 寻址越权。
+2. **异步处理核心（`ProcessingCore`）**：具备后台 DAG 任务队列、并发工作池、进度百分比流式事件、取消/重试、SHA-256 幂等缓存及检材导入自动分流调度能力。
+3. **七大赛道数据解析核心（`Analyzers` — 忽略无人机，其余七项全覆盖）**：
+   - **计算机取证**：Windows + 国产 OS（统信 UOS / 银河麒麟 Kylin）、运维工具（Xshell/FinalShell/Navicat/DBeaver）配置、Office 元数据、隐写/嵌套文件扫描、本地 AI 模型（GGUF/Safetensors/Ollama/对话库）解析；
+   - **手机取证**：Android（含 `ABX` 明文还原）+ iOS（`Manifest.db` 备份路径映射）+ **鸿蒙 HarmonyOS（`.hap`/`module.json5`/ArkData RDB）**、跨表关联查询与 **SQLite Freelist/未分配区删除记录恢复**；
+   - **服务器取证**：启动持久化、宝塔/Nginx/Docker 集群与网站路由重构、**大语言模型服务（Ollama/vLLM/Dify/FastGPT）重构**、**向量数据库（ChromaDB/FAISS/Qdrant）原文提取**、关系型与**国产数据库（达梦 DM / 人大金仓 Kingbase）**配置与涉案资金精确 SQL 核算；
+   - **程序功能分析**：Windows PE（节表 Shannon 熵加壳检测、IAT 导入表恶意行为分类、资源信息）、Linux ELF、Android APK/DEX 静态功能画像与内置编码/密码学解密配方沙箱；
+   - **网络流量分析**：PCAP/PCAPNG 协议分层、DNS/HTTP/TLS SNI、**HTTP 传输文件自动重组提取**、扫描/爆破/反弹 Shell/加密 Webshell 识别；
+   - **车联网取证**：VIN 校验、T-BOX 代理配置、**`.dbc` 信号矩阵解析 + `.asc`/`candump` CAN 总线报文物理量解码**、**EDR 碰撞前后车辆状态时间线还原**、**异常 CAN 报文注入判定**；
+   - **AI 鉴伪**：魔数 vs 扩展名伪装校验、EXIF/XMP/IPTC 提取、**C2PA (`c2pa` JUMBF) 溯源链还原**、SD/ComfyUI/Midjourney/AIGC 生成指纹识别、局部重压缩块统计异常预筛、多源时间戳矛盾溯源。
+4. **三模态工具适配层（`ToolHub`）**：内置微工具引擎 + 受控 CLI Adapter + 外部桌面 GUI 工具派生副本安全唤起与 `imports/` 回流自动纳管。
+5. **全局与案件设置模块（`SettingsCenter`）**：持久化管理工作区根路径、并发度、时区、四大 CLI Agent 宿主与模型端点、30 类外部工具路径绑定与探测。
+6. **功能展示层（`apps/desktop` 完整交互 UI）**：具备最左侧一级导航侧边栏与 7 大功能页面（项目中心、处理核心监控、三栏勘验工作台、仿真与外部工具、赛题看板与格式门禁、证据链与 WP 导出、设置中心），直连本地守护进程实时展示全部解析与协同能力。
 
-## 3. 电子数据取证完整性红线（Forensic Soundness）
+## 3. 前后端解耦、零拷贝与取证完整性红线
 
-1. **原始检材 100% 只读**：任何代码严禁以写模式打开原始检材文件；文件头修复、ABX 转译、解密数据库与提取产物一律输出至案件工作区的 `workspace/derived/` 目录，并记录源路径与 SHA-256。
-2. **无损差分仿真与原密备份**：QEMU 仿真命令生成器必须强制基于 `qcow2` COW 差分盘（`workspace/overlays/`）；凡涉及在差分盘绕过或重置系统密码（如 `/etc/shadow`），**必须先将原密码哈希文件完整备份至 `workspace/derived/`**，防止破坏赛题原始答案。
-3. **零心算确定性门禁**：哈希切片、时间差计算、时区换算（默认核查 `UTC → UTC+8` 北京时间）及涉案资金聚合统计，必须由 Python / SQL 确定性代码计算并经过 `AnswerGate` 校验。
+- **控制面与数据面分离**：本地 IPC（Unix Socket / Named Pipe / 本地回环鉴权 RPC）单帧严格受控（`data` ≤ 4,000 UTF-8 字节），只传摘要、结构化分页结果与 `vfs://` 路径指针，绝不传输大文件原始字节流；扇区 Hex、大表分页与原图预览直接基于本机只读文件指针按窗口读取。
+- **原始检材 100% 只读**：严禁修改任何原始检材文件（含符号链接防护与前后文件指纹一致性校验）；一切修复、解压、重组、解密产物均原子落盘至 `derived/` 并生成 `.provenance.json` 溯源单；仿真配置强制采用 COW 差分盘/链接克隆并在重置密码前备份原 `shadow`。
+- **零心算与机评格式门禁**：所有哈希切片（MD5/SHA1/SHA256/CRC32/CRC64）、时间差、`UTC → UTC+8` 时区换算、资金流水聚合均由确定性代码执行，并经 `AnswerGate` 正则校验。
 
-## 4. UI 架构与工具返回规范
+## 4. 自驱验收闭环
 
-- **一级侧边栏 + 五大页面**：最左侧固定一级导航侧边栏（Activity Bar），切换 **`勘验工作台`**、**`赛题与答题卡`**、**`仿真集群中心`**、**`工具链与 Skill 库`**、**`证据链与 WP 导出`** 五大页面，切页不丢失后台会话状态。
-- **工作台同屏协同**：必须支持 `followAgent` 视角跟随开关（关闭时不抢占用户焦点）、`vfs://` 深链接跳转、数据行右键 `@引用发给 Agent` / `钉入线索黑板` 以及仿真终端“人工键鼠互斥锁”。
-- **统一四段式工具输出**：`fdock` 所有子命令与 MCP 工具统一输出 `{ summary, data, artifact_path, hints }`，单次 `data` 控制在 4,000 tokens 以内；所有外部子进程调用强制 `shell=False` 并设置明确 `timeout`。
-
-## 5. 自驱验证闭环
-
-- 按照 `PLAN.md` 中的 `M0 → M5` 顺序逐阶段实施，依托 `scripts/gen_fixtures.py` 生成的微缩全真检材编写自动化测试。
-- 每完成一个模块或里程碑，立即运行 `./scripts/verify.sh` 自检、更新 `PLAN.md` 复选框、提交干净的 `main` 分支 Commit，直至全部里程碑交付完毕。
+- 每完成 `PLAN.md` 中的一个 Phase：扩充对应单元测试与集成测试 → 运行 `./scripts/verify.sh` 确保全绿 → 将 `PLAN.md` 对应条目勾选为 `[x]` → 在 `main` 分支提交清晰的阶段 Commit → **立即自动进入下一 Phase**，直至 `Phase 6` 完成并通过 `./scripts/verify.sh --clean`。
