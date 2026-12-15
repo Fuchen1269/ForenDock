@@ -11,10 +11,13 @@ import zipfile
 from datetime import UTC, datetime, timedelta
 
 from ..microtools import scan
+from ..native import evtx
 from ..native.archives import safe_path, zip_preflight
 from ..native.configs import port, safe_name
 from ..native.database import database
+from ..native.hive import Hive
 from ..native.media import exact
+from ..native.members import verified_stream
 from ..protocol import Fault
 from ..workspace import reader
 
@@ -83,11 +86,8 @@ def link_data(raw):
 
 
 def windows_registry(raw):
-    if raw.startswith(b"regf") and len(raw) >= 512:
-        seq, committed, modified = struct.unpack_from("<IIQ", raw, 4)
-        return {"format": "hive", "synchronized": seq == committed, "last_write": windows_time(modified),
-                "root_cell": int.from_bytes(raw[36:40], "little"),
-                "name": raw[48:112].decode("utf-16le", "replace").strip("\0")}
+    if raw.startswith(b"regf"):
+        return Hive(io.BytesIO(raw), len(raw), lambda: None).parse()[0]
     text = raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "utf8", "replace")
     if not text.lstrip("\ufeff").startswith(("Windows Registry Editor Version", "REGEDIT4")):
         raise Fault("未识别注册表导出版本")
@@ -97,6 +97,27 @@ def windows_registry(raw):
         if name in {"ProductName", "DisplayVersion", "CurrentBuild", "ComputerName", "InstallDate"}:
             info[name] = value
     return {"format": "reg", "keys": keys[:32], "properties": info}
+
+
+def windows_binary(ctx):
+    # Publish findings only after verifying the entire stream against the case identity.
+    size = ctx.node["size"]
+    with verified_stream(ctx.ws, ctx.node, ctx.check) as stream:
+        if ctx.head.startswith(b"regf"):
+            kind = "registry"
+            summary, rows = Hive(stream, size, ctx.check).parse()
+        else:
+            kind = "evtx"
+            summary, rows = evtx.parse(stream, size, ctx.check)
+    ctx.add(TRACK, kind, summary)
+    for fact, body, offset in rows:
+        ctx.add(TRACK, fact, body, offset=offset)
+    if summary.get("synchronized") is False:
+        ctx.flag("注册表头序号不一致，未重放事务日志")
+    if summary.get("next_offset") is not None:
+        ctx.flag("EVTX 达到解析预算，剩余记录请按摘要偏移复核")
+    if summary.get("invalid_chunks"):
+        raise Fault("EVTX 存在校验失败的块，仅收录通过校验的记录")
 
 
 def os_release(raw):
@@ -373,7 +394,9 @@ def analyze(ctx):
         ctx.add(TRACK, "os", os_release(head))
     elif name.endswith(".lnk"):
         ctx.add(TRACK, "shortcut", link_data(head))
-    elif name.endswith(".reg") or head.startswith(b"regf"):
+    elif head.startswith((b"regf", b"ElfFile\0")) or name.endswith(".evtx"):
+        windows_binary(ctx)
+    elif name.endswith(".reg"):
         ctx.add(TRACK, "registry", windows_registry(head))
     elif name in ("syslog", "messages", "boot.log", "kern.log"):
         lines = head.decode("utf8", "replace").splitlines()

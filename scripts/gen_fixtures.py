@@ -17,9 +17,11 @@ from struct import pack
 if __package__:
     from .fixture_disks import fat_image
     from .fixture_tracks import media_samples, tracks
+    from .fixture_windows import files as windows_files
 else:
     from fixture_disks import fat_image
     from fixture_tracks import media_samples, tracks
+    from fixture_windows import files as windows_files
 
 OUTPUT = Path(__file__).resolve().parents[1] / "tests/fixtures"
 EPOCH = 1_704_067_200
@@ -335,6 +337,7 @@ def generate(root=OUTPUT):
              "mobile.apk": apk(), "disk.raw": disk(), "metrics.sqlite": metrics()}
     files.update(tracks(EPOCH, png()))
     files["computer/volumes/campus.raw"] = fat_image()
+    files.update(windows_files())
     files.update(media_samples(exif(), jpeg()))
     files["network/events.pcapng"] = network_sample()
     files["network/keepalive.pcap"] = keepalive()
@@ -344,7 +347,12 @@ def generate(root=OUTPUT):
                 "sha256": {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}}
     # Preflight the full set before publishing. Preserve locally modified or unrelated files.
     existing = {}
+    spellings = {}
     for name in files:
+        # Keep the same canonical spellings on case-sensitive and case-preserving volumes.
+        for part in (Path(name), *Path(name).parents):
+            if spellings.setdefault(str(part).casefold(), part) != part:
+                raise ValueError(f"样本路径大小写不一致 {part}")
         path = target / name
         if path.resolve() != path or not path.is_relative_to(target):
             raise ValueError("fixture path outside sample")

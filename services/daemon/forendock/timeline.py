@@ -14,6 +14,10 @@ FIELDS = {
     "shortcut": (("created_utc", "快捷方式 · 目标创建", "iso"), ("modified_utc", "快捷方式 · 目标修改", "iso"),
                  ("accessed_utc", "快捷方式 · 目标访问", "iso")),
     "registry": (("last_write", "注册表 · 最后写入", "iso"),),
+    "registry_value": (("last_write", "注册表 · 所属键最后写入", "iso"),),
+    "registry_run": (("last_write", "启动项 · 所属键最后写入", "iso"),),
+    "sam_rid": (("last_write", "本地用户 · 所属键最后写入", "iso"),),
+    "windows_event": (("epoch", "Windows 事件", "unix"),),
     "office": (("properties.created", "文档 · 创建", "iso"), ("properties.modified", "文档 · 修改", "iso")),
     "pe": (("linker_utc", "PE · 链接时间声明", "iso"),),
     "history": (("first_utc", "命令历史 · 首条", "unix"), ("last_utc", "命令历史 · 末条", "unix")),
@@ -75,13 +79,13 @@ class Timeline:
             CREATE INDEX IF NOT EXISTS clock_source ON clock_events(uri);
             CREATE INDEX IF NOT EXISTS clock_track ON clock_events(track,sec,nano,entity,field);
         """)
-        if ws.get("schema", "timeline") != 1:
+        if ws.get("schema", "timeline") != 2:
             with ws.transaction():
                 ws.db.execute("DELETE FROM clock_events")
                 for entity, uri, kind, body in ws.db.execute("SELECT id,uri,kind,body FROM entities"):
                     if kind in FIELDS:
                         ws.db.executemany(INSERT, events(entity, uri, json.loads(body)))
-                ws.put("schema", "timeline", 1)
+                ws.put("schema", "timeline", 2)
 
     def replace(self, uri, pairs):
         # Called inside the same transaction as publishing these entities.

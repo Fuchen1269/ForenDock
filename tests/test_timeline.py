@@ -62,6 +62,21 @@ class TimeIndexTests(unittest.TestCase):
             self.s.ws.retire(mobile["uri"])
         self.assertFalse(self.rows(track="mobile"))
 
+    def test_windows_event_100ns_sorted_inclusive_and_backfill(self):
+        self.assertEqual(self.ingest("computer/Windows")["warnings"], 0)
+        log = self.rows(track="computer", filter="System.evtx")
+        self.assertEqual([e["data"]["epoch"] for e in log], ["1704067200.1234567", "1704067200.1234568"])
+        self.assertEqual(log[0]["data"]["local"], "2024-01-01T08:00:00.1234567+08:00")
+        self.assertEqual(self.rows(uri=log[0]["uri"], since="1704067200.123456701"), log[1:])
+        self.assertEqual(self.rows(uri=log[0]["uri"], until="1704067200.1234567"), log[:1])
+        self.assertEqual({row["data"]["kind"] for row in self.rows()},
+                         {"shortcut", "registry", "registry_run", "registry_value", "sam_rid", "windows_event"})
+        self.s.ws.put("schema", "timeline", 1)
+        self.s.ws.db.execute("DELETE FROM clock_events")
+        self.s.close()
+        self.s = Service(self.root)
+        self.assertEqual(self.rows(filter="System.evtx"), log)
+
     def test_backfill_and_invalid_filters(self):
         self.ingest("trace.pcap")
         saved = self.rows()
