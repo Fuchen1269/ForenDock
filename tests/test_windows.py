@@ -92,17 +92,20 @@ class HiveTests(unittest.TestCase):
 
     def test_nonstandard_root_dirty_state_and_review_pointer(self):
         tree = {"Software": {"Wow6432Node": {"Microsoft": {"Windows": {
-            "CurrentVersion": {"Run": {"Viewer": r"C:\Lab\Viewer.exe /open=a.txt"}}}}}}}
+            "CurrentVersion": {"Run": {"Viewer": r"C:\Lab\Viewer.exe /open=a.txt",
+                                       "Opaque": "bad\x07cmd"}}}}}}}
         raw = bytearray(fixture.hive("Live copy", tree))
         raw[4] += 1
         fixture.checksum(raw)
         summary, rows = parse_hive(raw)
         self.assertFalse(summary["synchronized"])
-        (kind, row, pos), = rows
-        self.assertEqual(kind, "registry_run")
-        self.assertEqual(raw[pos:pos+2], b"vk")
-        self.assertTrue(row["review"])
-        self.assertNotIn("value", row)
+        by_name = {row["name"]: (kind, row, pos) for kind, row, pos in rows}
+        self.assertEqual(by_name["Viewer"][0], "registry_run")
+        self.assertEqual(raw[by_name["Viewer"][2]:by_name["Viewer"][2]+2], b"vk")
+        self.assertEqual(by_name["Viewer"][1]["value"], r"C:\Lab\Viewer.exe /open=a.txt")
+        self.assertNotIn("review", by_name["Viewer"][1])
+        self.assertTrue(by_name["Opaque"][1]["review"])
+        self.assertNotIn("value", by_name["Opaque"][1])
 
     def test_conflicting_control_sets_have_separate_provenance(self):
         tree = {f"ControlSet{n:03d}": {"Control": {"ComputerName": {"ComputerName": {

@@ -93,8 +93,8 @@ class MediaTest(unittest.TestCase):
                       b"\xff\xff\0\1x" + data + b"\x33\0\0\x11")
             self.assertEqual(translate(sample)[1].get("x"), expected)
         info, root = translate(abx().replace(b"site", b"token").replace(b"\0\4token", b"\0\5token"))
-        self.assertEqual(root[0].text, "[已隐去]")
-        self.assertEqual(info["redactions"], 1)
+        self.assertEqual(root[0].text, "西湖 & 西溪")
+        self.assertEqual(info["redactions"], 0)
 
     def test_abx_metrics_preserve_newlines(self):
         data = abx().replace(b"\0\4site", b"\0\x0btoken_count").replace(b" & ", b"\r\n ")

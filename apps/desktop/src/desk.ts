@@ -432,12 +432,19 @@ export class Desk {
       case "pin-ref":
         modal("钉入线索黑板",h`<form class="stack" data-form="save-clue">
           ${this.reference&&h`<div class="notice">${icon("evidence")}${this.name(this.reference.uri)}</div>`}
-          <label>线索内容<textarea required name="text" autofocus rows="4" placeholder="记录观察和证据位置">${this.reference?.text||""}</textarea></label>
+          <label>线索内容<textarea required name="text" autofocus rows="4" placeholder="记录观察、证据位置或归档口令">${this.reference?.text||""}</textarea></label>
           ${this.qidPicker()}
-          ${field("分类","tag","观察")}<footer>${submit("钉入本案黑板","pin")}</footer></form>`);return
-      case "save-clue":
-        await this.api.get("clue.add",{text:v.text,tag:v.tag||"观察",qid:v.qid||undefined,...this.pointer(this.reference)})
-        closeModal();toast("已钉入本案黑板");await this.reload();return
+          ${field("分类","tag","观察")}
+          <small>分类填“密码”或“口令”时，会自动尝试只读解锁待复核加密 ZIP 并派生入库。</small>
+          <footer>${submit("钉入本案黑板","pin")}</footer></form>`);return
+      case "save-clue": {
+        const saved=await this.api.get("clue.add",{text:v.text,tag:v.tag||"观察",qid:v.qid||undefined,...this.pointer(this.reference)})
+        const count=saved.unlocked_jobs?.length||0
+        if(count)this.work.invalidate()
+        closeModal()
+        toast(count?`已钉入黑板并自动解锁 ${count} 个加密归档`:"已钉入本案黑板")
+        await this.reload();return
+      }
       case "bind-ref": if(this.reference) await this.bind(this.reference);return
       case "agent-ref": if(this.reference) await this.work.compose(this.reference);return
       case "refresh": await this.reload();toast("已刷新当前案件");return

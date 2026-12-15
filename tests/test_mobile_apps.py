@@ -427,3 +427,44 @@ class MobileAppsTests(unittest.TestCase):
         rows = MobileStore(service.ws).observations(source_uri=summary["uri"])
         self.assertEqual(len(rows), summary["data"]["candidates"])
         self.assertTrue(all(REQUIRED <= r.keys() and r["source_kind"] == "page_residual" for r in rows))
+
+    def test_audit_s12_s15_s17_and_mcp_vm_operation(self):
+        from forendock.mcp import Session
+        # AG05 / S7: fdock_vm MCP control parameter must not collide with action selector.
+        session = Session(self.root / "case")
+        session.control("initialize", {"protocolVersion": "2025-11-25"})
+        tools = {t["name"]: t for t in session.control("tools/list", {})["tools"]}
+        self.assertEqual(tools["fdock_vm"]["inputSchema"]["properties"]["action"]["enum"],
+                         ["detail", "plan", "list", "control"])
+        method, args = session.control("tools/call", {
+            "name": "fdock_vm",
+            "arguments": {"action": "control", "node": "vm1", "operation": "start", "actor": "agent"},
+        })
+        self.assertEqual((method, args), ("vm.control", {"node": "vm1", "action": "start", "actor": "agent"}))
+        # S12 & S17: empty messages_v2/ZASSET must not swallow WeChat message, and drafts must not match fts.
+        mixed = self.db("com.tencent.mm/MicroMsg.db", """
+            CREATE TABLE messages_v2(mid INTEGER PRIMARY KEY, uid, date, body);
+            CREATE TABLE ZASSET(Z_PK INTEGER PRIMARY KEY, ZUUID, ZFILENAME);
+            CREATE TABLE message(msgId INTEGER PRIMARY KEY, talker, content, createTime);
+            INSERT INTO message VALUES (1, 'wxid_demo', '真实消息', 1700000000);
+            CREATE TABLE drafts(msgId INTEGER PRIMARY KEY, talker, content);
+            INSERT INTO drafts VALUES (99, 'wxid_demo', '未发草稿');
+        """)
+        parsed = self.parse(mixed)
+        texts = [o["body_text"] for o in parsed["observations"]]
+        self.assertEqual(texts, ["真实消息"])
+        # S15: late non-empty rollback journal must retire old active mobile run and mark submitted question STALE.
+        svc = self.service()
+        self.submit(svc, mixed)
+        uri = svc.ws.nodes()["data"]["items"][0]["uri"]
+        svc.call("questions.import", {"text": "Q1 [手机] 核对微信消息正文"})
+        svc.call("answer.submit", {"qid": "Q1", "value": "真实消息", "uri": uri, "command": "mobile.messages"})
+        self.assertEqual(svc.call("questions.list", {})["data"]["items"][0]["state"], "SUBMITTED")
+        journal = Path(str(mixed) + "-journal")
+        journal.write_bytes(b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7" + bytes(504))
+        late_job = svc.engine.submit(journal, wait=True)["data"]
+        self.assertEqual(late_job["warnings"], 1)
+        self.assertEqual(svc.call("mobile.messages", {})["data"]["items"], [])
+        self.assertEqual(svc.call("questions.list", {})["data"]["items"][0]["state"], "STALE")
+        with self.assertRaises(Fault):
+            svc.call("report.export", {"format": "md"})

@@ -7,7 +7,6 @@ import re
 from collections import Counter
 from pathlib import PurePosixPath
 
-from ..board import SENSITIVE
 from ..protocol import Fault
 
 LIMIT = 512 * 1024
@@ -36,9 +35,12 @@ def environment(rows, *, docker=False):
             k = re.sub(r"^export[ \t]+", "", k.strip())
             if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k):
                 continue
+        else:
+            k = k.strip()
         count += 1
-        if (not sep or k not in RUNTIME_KEYS or len(entries) >= MAX_RECORDS or len(v) > 2048
-                or not re.fullmatch(r"[\w.\-+=/: ,#'\"\[\]$\\{};\t]*", v) or SENSITIVE.search(v)):
+        if (not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k)
+                or len(entries) >= MAX_RECORDS or len(v) > 2048
+                or any(ord(ch) < 32 and ch != "\t" or ord(ch) == 127 for ch in v)):
             if len(review) < MAX_RECORDS:
                 review.append(line)
             continue
@@ -150,15 +152,11 @@ def docker(raw):
 
 
 def command_entry(line, number, *, scheduled=False):
-    """Never interpret shell text. Unrecognized forms retain their source line for review."""
+    """Never interpret shell text. Retain full printable command lines from forensic artifacts."""
     words = line.split()
     verb = words[0].rsplit("/", 1)[-1] if words else ""
     entry = {"line": number, "verb": verb if verb in ALLOWED_VERBS else "other"}
-    ordinary = (verb in ("ls", "pwd", "date", "cd", "whoami", "head", "tail", "df", "du", "uname", "uptime", "stat") or
-                words[:2] in (["docker", "ps"], ["docker", "images"], ["systemctl", "status"]) or
-                (scheduled and words and words[0].startswith("/") and
-                 all(w in ("--daily", "--weekly", "--monthly", "--quiet", "--verbose") for w in words[1:])))
-    if ordinary and re.fullmatch(r"[\w .:/,+\t\-]{1,2048}", line) and not SENSITIVE.search(line):
+    if 0 < len(line) <= 2048 and not any(ord(ch) < 32 and ch != "\t" or ord(ch) == 127 for ch in line):
         entry["command"] = line
     else:
         entry["review"] = True
@@ -265,7 +263,7 @@ def config(name, raw):
                          "try_files", "proxy_pass", "fastcgi_pass", "charset", "include", "ssl_protocols",
                          "ssl_certificate", "rewriteengine", "allowoverride"):
                     setting = directive.strip().split(None, 1)[1]
-                    if (len(settings) < MAX_RECORDS and not SENSITIVE.search(setting)
+                    if (len(settings) < MAX_RECORDS
                             and safe_name(setting, r'[\w ./\-$:*"\[\],=+]{1,1024}')):
                         settings.append({"key": fields[0], "value": setting, "line": number})
                 if k in ("server_name", "servername", "serveralias"):

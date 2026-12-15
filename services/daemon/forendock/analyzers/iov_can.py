@@ -376,8 +376,16 @@ def analyze(ctx):
         data = json.loads(ctx.read(2**20))
         result = vin_info(str(data.get("vin", "")))
         for k in ("tsp", "proxy", "broker"):
-            if isinstance(data.get(k), str):
-                result[k] = host_value(data[k])
+            val = data.get(k)
+            if isinstance(val, str):
+                result[k] = host_value(val)
+                if 0 < len(val) <= 512 and all(c.isprintable() for c in val) and ("@" in val or "?" in val):
+                    result[k + "_url"] = val
+        for k in ("iccid", "imei", "imsi", "apn", "sn", "firmware", "client_id",
+                  "username", "password", "token", "secret", "key"):
+            val = data.get(k)
+            if isinstance(val, str) and 0 < len(val) <= 512 and all(c.isprintable() for c in val):
+                result[k] = val
         ctx.add(TRACK, "tbox", result)
     if (name.endswith((".asc", ".candump")) or (name.endswith(".log") and DUMP.match(
             ctx.head[:512].decode("ascii", "replace").strip())) or

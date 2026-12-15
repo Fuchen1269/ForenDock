@@ -193,6 +193,22 @@ class MobileStore:
             invalidate_stale_questions(self.ws, changed_uris=[uri, *replaced])
             return dict(run, active=True)
 
+    def retire_source(self, uri):
+        """Deactivate prior mobile runs when a re-ingest with updated sidecars fails."""
+        from .invalidation import invalidate_stale_questions
+
+        with self._write():
+            row = self.db.execute("SELECT 1 FROM mobile_runs WHERE source_uri=? AND active=1", (uri,)).fetchone()
+            if not row:
+                return False
+            self.db.execute("UPDATE mobile_runs SET active=0 WHERE source_uri=? AND active=1", (uri,))
+            self._advance(self.version())
+            main = self.ws.node(uri)
+            replaced = [r[0] for r in self.db.execute(
+                "SELECT uri FROM nodes WHERE path=? AND is_current=0", (main["path"],))]
+            invalidate_stale_questions(self.ws, changed_uris=[uri, *replaced])
+            return True
+
     def _rows(self, table, *, source_uri=None, run_id=None, obs_id=None, query="", history=False,
               cursor=0, limit=None, focus=None):
         where, args = [], []

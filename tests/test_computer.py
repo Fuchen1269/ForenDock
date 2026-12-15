@@ -48,6 +48,9 @@ class ComputerTests(unittest.TestCase):
                 s.close()
 
     def test_bad_bounds(self):
+        from forendock.analyzers.computer import connections
+        xsh = b"[CONNECTION]\nHost=192.0.2.9\nPort=22\n[CONNECTION:AUTHENTICATION]\nUserName=root\nPassword=ENC_BLOB_17\n"
+        self.assertEqual(connections("prod.xsh", xsh)[0]["password"], "ENC_BLOB_17")
         for func, args in [(gguf, (b"GGUF",)), (link_data, (b"not a link",)),
                            (safetensors, (b"\xff"*8, 10))]:
             with self.assertRaises(Fault):

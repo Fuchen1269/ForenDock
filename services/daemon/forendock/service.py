@@ -24,6 +24,7 @@ class Service:
         self.board = Blackboard(self.ws)
         self.tools = ToolHub(self.ws, settings=self.settings, **tool_options)
         self.engine = ProcessingCore(self.ws, self.board, self.settings, watch, tools=self.tools)
+        self.board.on_password = self.engine.unlock_pending
         self.mobile = MobileService(self.ws, self.engine)
         self.database = DatabaseService(self.ws)
         self.gate = AnswerGate(self.ws, self.engine.file_hash)

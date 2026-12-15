@@ -8,8 +8,7 @@ import struct
 import zlib
 from datetime import UTC, datetime
 
-from ..board import SENSITIVE
-from ..native.media import Tiff, protected_name
+from ..native.media import Tiff
 from ..native.provenance import iptc, jumbf
 from ..native.raster import bmp_grid, inflate, jpeg_grid, png_grid
 from ..protocol import Fault
@@ -95,7 +94,7 @@ def xmp(raw):
             if tag.lower() in ("creator", "creatortool", "createdate", "modifydate", "metadatadate",
                                "digitalsourcetype", "aigc", "label", "description", "software", "li",
                                "documentid", "instanceid", "history", "generativeai", "datecreated"):
-                if v.strip() and not SENSITIVE.search(v):
+                if v.strip():
                     if tag not in out:
                         out[tag] = v
                     else:
@@ -106,8 +105,6 @@ def xmp(raw):
 
 
 def generation(label, text):
-    if SENSITIVE.search(text):
-        return None
     lower = (label + " " + text[:65536]).lower()
     markers = set()
     if "comfyui" in lower or ("class_type" in lower and label.lower() in ("prompt", "workflow")):
@@ -217,11 +214,6 @@ def inspect_image(ctx, raw, kind):
                     continue
                 remaining -= record["bytes"]
                 name, text = record["label"], record["text"]
-                if (protected_name(name) or protected_name(record.get("translated_label", ""))
-                        or any(SENSITIVE.search(v) for v in record.values() if isinstance(v, str))):
-                    ctx.add(TRACK, "png_text", {"chunk": record["chunk"], "bytes": record["bytes"],
-                                                "review": True}, offset=offset)
-                    continue
                 if "xmp" not in name.lower():
                     ctx.add(TRACK, "png_text", record, offset=offset)
                 markers.append((name, text, offset))

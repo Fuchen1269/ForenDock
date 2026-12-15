@@ -222,3 +222,9 @@
 临时卷可用约 329.2 GiB。两档新案最慢导入分别为 3.846 和 23.073 s，均无失败或跳过。每类查询测 100 个单命中样本。Python 分配峰值用独立导入测量，RSS 覆盖同进程驱动与案件服务。
 
 仅替换微信 WAL 后两档分别耗时 16.426 和 28.343 ms，Telegram Desktop 无关文件缓存命中 5/5 和 21/21，重复行与原件变更均为 0。暂存 64 行后取消分别耗时 3.861 和 3.569 ms，重开均未发布中止批次。以上仅覆盖合成样本。
+
+## 2026-12-15 · 原始证据无损保真与黑板口令联动（v3.22）
+
+- 分析器版本升至 `3.22`。解除检材证据字段脱敏与表列屏蔽：黑板允许原样记录口令、令牌与哈希线索；SQLite 只读查询对普通表的 `password`、`token`、`hash`、`session` 等列全量放行（仍隔离视图与 `sqlite_*` 系统表）；Android `ABX`、PNG `tEXt`/`zTXt`/`iTXt`、XMP、AIGC 元数据、容器与 `.env` 全量键值、`.bash_history`/`.zsh_history`/`crontab` 命令行、`.xsh`/`.ncx` 连接凭据、Windows 注册表 `Run` 命令、T-BOX MQTT/SOCKS5 远程代理及认证字段、ChromaDB/FAISS 向量文档、`prompt.txt`、HTTP 完整请求路径及 `text/plain`/`text/csv` 载荷文件均按原值无损保留。
+- 黑板联动待复核加密 ZIP 自动试密：当线索以 `password`、`passwd`、`pwd`、`zip_password`、`archive_password`、`密码`、`口令`、`解压密码` 标签钉入黑板时，`ProcessingCore.unlock_pending` 先对待复核加密 ZIP 执行只读流预校验，口令匹配后自动派生至 `derived/`、写入溯源单并触发下游实体入库。
+- 宿主引导说明消除提取凭据自我审查提示，明确保留防范检材内 Prompt Injection、禁止直接执行样本及禁止修改原件的安全边界。内置微工具编解码上限提升至 3,200 字节、对称解密上限提升至 1,600 字节，并在可打印 UTF-8 明文场景下同步返回 `text` 与 `hex` 双视图。

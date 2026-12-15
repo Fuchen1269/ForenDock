@@ -181,6 +181,41 @@ class ProcessingCore:
             raise Fault("请输入已知的归档口令，最多 512 字节")
         return self._container(node, "archive", wait, password=password)
 
+    def unlock_pending(self, password, uri=None):
+        """Attempt read-only unlocking of pending encrypted ZIPs when a password clue is pinned."""
+        if not isinstance(password, str) or not password or len(password.encode()) > 512:
+            return []
+        candidates = []
+        if uri:
+            try:
+                node = self.ws.node(uri)
+                self.ws.resolve(uri)
+                if node["kind"] == "zip" and node["size"] <= 64*1024**2:
+                    candidates.append(node)
+            except Fault:
+                pass
+        if not candidates:
+            for item in self.ws.docs("review"):
+                if item.get("status") != "pending":
+                    continue
+                try:
+                    node = self.ws.node(item["uri"])
+                    self.ws.resolve(node["uri"])
+                except Fault:
+                    continue
+                if node["kind"] == "zip" and node["size"] <= 64*1024**2 and not self.ws.outputs(node["uri"]):
+                    candidates.append(node)
+        jobs = []
+        for node in candidates:
+            try:
+                with verified_stream(self.ws, node, lambda: None) as stream:
+                    zip_members(stream, password, lambda: None)
+                job = self.unlock(node["uri"], password, wait=True)
+                jobs.append(job["data"]["id"])
+            except Exception:
+                continue
+        return jobs
+
     def extract(self, uri, offset, wait=False, *, retry_of=None):
         node = self.ws.node(uri)
         self.ws.resolve(uri)
@@ -552,6 +587,9 @@ class ProcessingCore:
                     publish_batch()
                 outputs = self.ws.outputs(uri)
                 self.ws.put("cache", cache_key, {"stamp": node["stamp"], "outputs": outputs})
+            elif self.ws.get("mobile_meta", "state_version"):
+                from .mobile.store import MobileStore
+                MobileStore(self.ws).retire_source(uri)
         return False, warning
 
     def _log(self, id):

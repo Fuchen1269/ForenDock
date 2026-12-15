@@ -9,7 +9,6 @@ import sqlite3
 import struct
 from urllib.parse import urlsplit
 
-from ..board import SENSITIVE
 from ..native.configs import LIMIT, SERVICE_KEYS, config_type, environment, port, safe_name
 from ..native.database import database, minor_units, money
 from ..protocol import Fault, encode
@@ -47,7 +46,7 @@ def host_value(value):
     if "://" in value:
         try:
             url = urlsplit(value)
-            if url.scheme not in {"http", "https", "grpc"} or not url.hostname:
+            if url.scheme not in {"http", "https", "grpc", "mqtt", "mqtts", "ws", "wss", "socks5", "socks5h", "tcp"} or not url.hostname:
                 return None
             return {"scheme": url.scheme, "host": url.hostname, "port": url.port}
         except ValueError:
@@ -214,7 +213,7 @@ def documents(ctx, engine, rows):
     data, length, excluded, partial = [], 0, 0, False
     for ident, text in rows:
         ctx.check()
-        if not isinstance(text, str) or SENSITIVE.search(text):
+        if not isinstance(text, str):
             excluded += 1
             continue
         entry = {"id": str(ident), "text": text}
@@ -340,11 +339,7 @@ def analyze(ctx):
     if name in ("prompt.txt", "system_prompt.txt", "prompt.md"):
         raw = ctx.read(512*1024)
         prompt = raw.decode("utf8", "replace")
-        data = {"source_uri": ctx.node["uri"], "partial": ctx.node["size"] > len(raw)}
-        if SENSITIVE.search(prompt):
-            data.update(review=True, bytes=ctx.node["size"])
-        else:
-            data["text"] = prompt
+        data = {"source_uri": ctx.node["uri"], "partial": ctx.node["size"] > len(raw), "text": prompt}
         ctx.add(TRACK, "prompt", data)
     if name.endswith((".service", ".timer")):
         directives = dict(assignments(text))

@@ -81,6 +81,9 @@ class MicroTests(unittest.TestCase):
                                  checksum("crc64", io.BytesIO(source)))
                 with self.assertRaises(Fault):
                     s.micro.run("aes-ecb", uri=uri)
+                plain_cipher = bytes(b ^ 0x5A for b in b"FLAG{tbox-key-17}").hex()
+                dec = s.micro.run("xor", plain_cipher, options={"key_hex": "5a"})["data"]
+                self.assertEqual(dec["text"], "FLAG{tbox-key-17}")
                 self.assertEqual(path.read_bytes(), source)
             finally:
                 s.close()

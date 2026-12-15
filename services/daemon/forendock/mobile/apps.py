@@ -81,8 +81,12 @@ def read_database(batch, db, *, harmony=False):
         ios_harmony.manifest(batch, tables)
         return
     if "zasset" in names:
+        before = len(batch.observations)
         ios_harmony.photos(batch, tables)
-        return
+        if len(batch.observations) > before and not (
+                names & {"messages_v2", "message", "messages", "msg", "chatmsg", "wa_contacts", "troop", "multimsg"}
+                or any(t in tables.fts or chats.FTS_TABLE.search(t) or t.startswith(("chat_", "mr_")) for t in names)):
+            return
     if harmony or batch.context["platform"] == "harmony":
         for table in names:
             for loc, row in tables.rows(table):
@@ -103,21 +107,28 @@ def read_database(batch, db, *, harmony=False):
             for loc, row in tables.rows(table):
                 exports.report(batch, row, loc)
         return
+    wechat_tables = names & {"message", "msg", "messages", "chatmsg", "rcontact", "chatroom"}
+    has_wechat = (("micromsg" in name or "wechat" in path or family == "wechat")
+                  and (wechat_tables or any(t in tables.fts or chats.FTS_TABLE.search(t) or t.startswith("chat_") for t in names))
+                  or any({"talker", "strtalker"} & {c.lower() for c in tables.columns(t)} for t in wechat_tables)
+                  or any(t.startswith("fts5indexmessage") for t in names))
     if "messages_v2" in names or name == "cache4.db" or family == "telegram" and "messages" in names:
+        before = len(batch.observations)
         chats.telegram(batch, tables)
-        return
+        if len(batch.observations) > before and not has_wechat:
+            return
     if (name in {"msgstore.db", "wa.db"} or family == "whatsapp" and names & {"message", "messages", "jid"}
             or "wa_contacts" in names
             or any("key_remote_jid" in {c.lower() for c in tables.columns(t)} for t in names & {"message", "messages"})):
+        before = len(batch.observations)
         chats.whatsapp(batch, tables)
-        return
-    wechat_tables = names & {"message", "msg", "messages", "chatmsg", "rcontact", "chatroom"}
-    if (("micromsg" in name or "wechat" in path or family == "wechat")
-            and (wechat_tables or any("fts" in t or t.startswith("chat_") for t in names))
-            or any({"talker", "strtalker"} & {c.lower() for c in tables.columns(t)} for t in wechat_tables)
-            or any(t.startswith("fts5indexmessage") for t in names)):
+        if len(batch.observations) > before and not has_wechat:
+            return
+    if has_wechat:
+        before = len(batch.observations)
         chats.wechat(batch, tables)
-        return
+        if len(batch.observations) > before:
+            return
     if (family == "qq" and names & {"msg", "messages"} or "troop" in names or "multimsg" in names or any(n.startswith("mr_") for n in names)
             or "msg" in names and {"frienduin", "senderuin", "multimsg", "msgtype"} &
             {c.lower() for c in tables.columns("msg")}):

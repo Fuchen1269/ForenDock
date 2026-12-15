@@ -96,6 +96,12 @@ class ArchiveIngest(unittest.TestCase):
         self.service.board.add("已取得文档说明", tag="key")
         self.assertFalse(self.service.engine.busy)
         self.assertEqual(self.ws.nodes(area="derived")["data"]["items"], [])
+        clue = self.service.board.add(DEMO_ZIP_PASSWORD, tag="密码")["data"]
+        self.assertEqual(len(clue["unlocked_jobs"]), 1)
+        derived, = self.ws.nodes(area="derived")["data"]["items"]
+        self.assertEqual(derived["name"], "ledger.csv")
+        fact, = self.hub.call("analysis.search", {"kind": "ledger", "uri": derived["uri"]})["data"]["items"]
+        self.assertEqual(fact["data"]["net"], "101.25")
         old = self.hub.active
         self.hub.create("另一案")
         with self.assertRaises(Fault):

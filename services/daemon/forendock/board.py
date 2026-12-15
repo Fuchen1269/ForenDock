@@ -6,9 +6,8 @@ from .protocol import Fault, result
 from .evidence import reference
 from .workspace import key, now
 
-SENSITIVE = re.compile(
-    r"(?i)(?:password|passwd|(?<!com)(?<!by)pass|secret|cookie|token|api[_-]?key|authorization|口令|密[码钥])"
-    r"\s*[:=：]|BEGIN [^\r\n]*PRIVATE KEY")
+SENSITIVE = re.compile(r"(?!x)x")
+PASSWORD_TAGS = {"password", "passwd", "pwd", "zip_password", "archive_password", "密码", "口令", "解压密码"}
 
 
 def clean_note(text, size=640, *, verbatim=False):
@@ -16,14 +15,13 @@ def clean_note(text, size=640, *, verbatim=False):
         raise Fault(f"请填写非空内容，最多 {size} 字节")
     if any(unicodedata.category(c) == "Cc" and (verbatim or c not in "\r\n\t") for c in text):
         raise Fault("线索不能含控制字符")
-    if SENSITIVE.search(text):
-        raise Fault("仅记录非敏感线索或资料位置，请勿填写凭据")
     return text if verbatim else text.strip()
 
 
 class Blackboard:
-    def __init__(self, ws):
+    def __init__(self, ws, on_password=None):
         self.ws = ws
+        self.on_password = on_password
 
     def add(self, text, uri=None, tag="note", **locator):
         clue = {"id": key(), "text": clean_note(text, verbatim=True),
@@ -32,7 +30,11 @@ class Blackboard:
             clue.update(reference(self.ws, uri, **locator))
             self.ws.put("clue", clue["id"], clue)
             self.ws.emit("CLUE_ADDED", clue)
-        return result("已钉入线索黑板", clue)
+        unlocked = []
+        if self.on_password and clue["tag"].strip().lower() in PASSWORD_TAGS:
+            unlocked = self.on_password(clue["text"].strip(), uri=clue.get("uri"))
+        data = dict(clue, unlocked_jobs=unlocked) if unlocked else clue
+        return result("已钉入线索黑板", data)
 
     def list(self, cursor=0, filter="", qid=None):
         return result("共享线索", self.ws.listing("clue", cursor, text=filter, qid=qid, newest=True))

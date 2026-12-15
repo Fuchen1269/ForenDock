@@ -85,8 +85,7 @@ class MoneyTests(unittest.TestCase):
             """)
         finally:
             db.close()
-        with self.assertRaises(Fault):
-            aggregate(other, "SELECT max(token) FROM sample")
+        self.assertEqual(aggregate(other, "SELECT max(token) FROM sample")["rows"], [["unused"]])
         with self.assertRaises(Fault):
             aggregate(other, "SELECT count(*) FROM hidden")
         self.assertEqual(finance(other, "sample", "cash", unit="yuan")["net"], "0.30")

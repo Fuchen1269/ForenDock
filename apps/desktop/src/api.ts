@@ -23,7 +23,7 @@ export interface EvidenceLink {
   uri?:string, sha256?:string, qid?:string, entity?:string,
   location?:{table?:string,line?:number,offset?:number}
 }
-export interface Clue extends EvidenceLink { id:string, text:string, ts:string, tag:string }
+export interface Clue extends EvidenceLink { id:string, text:string, ts:string, tag:string, unlocked_jobs?:string[] }
 export interface Review { id:string, uri:string, reason:string, status:string, note?:string }
 export interface Question { qid:string, text:string, state:string, rule:Dict, track:Track, value?:string, answer_id?:string, stale_reason?:string }
 export interface Answer {

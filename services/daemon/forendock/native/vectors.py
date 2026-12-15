@@ -150,8 +150,8 @@ def vector(op, value, *, key_hex, iv_hex="", unpad=False):
         data, key, iv = map(bytes.fromhex, (value, key_hex, iv_hex))
     except ValueError as exc:
         raise Fault("请检查十六进制测试向量") from exc
-    if not 1 <= len(key) <= 256 or not 1 <= len(data) <= 768 or type(unpad) is not bool:
-        raise Fault("请输入单个有效短向量")
+    if not 1 <= len(key) <= 256 or not 1 <= len(data) <= 1600 or type(unpad) is not bool:
+        raise Fault("请输入有效的十六进制密文与密钥（最多 1,600 字节）")
     if op == "xor":
         return bytes(x ^ key[i % len(key)] for i, x in enumerate(data))
     if op == "rc4":

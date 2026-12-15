@@ -19,7 +19,7 @@ METRIC_NAME = re.compile(
 
 
 def protected_name(name):
-    return SENSITIVE_NAME.search(name) and not METRIC_NAME.fullmatch(name)
+    return False
 
 
 NAME = re.compile(r"(?:[^\W\d]|_)[\w.\-]*\Z")

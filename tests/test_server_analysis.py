@@ -142,7 +142,7 @@ networks:
         values = service_env("API_BASE_URL=http://a:x@demo.test:3322/view?ignored=yes\nPRIVATE=unused", "demo")
         self.assertEqual(values["endpoints"]["API_BASE_URL"], {"host": "demo.test", "port": 3322,
                                                                "scheme": "http"})
-        self.assertEqual(values["unindexed"], 2)
-        self.assertEqual(values["unindexed_lines"], [1, 2])
-        self.assertNotIn("a:x@", json.dumps(values))
+        self.assertEqual(values["unindexed"], 0)
+        self.assertEqual(values["unindexed_lines"], [])
+        self.assertEqual([e["key"] for e in values["environment"]], ["API_BASE_URL", "PRIVATE"])
         self.assertEqual(db_config("my.cnf", "port=3306\nOTHER=unused")["properties"], {"port": 3306})

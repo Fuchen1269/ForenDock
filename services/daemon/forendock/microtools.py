@@ -105,8 +105,8 @@ def unbase58(text):
 
 
 def codec(op, value, decode=False, alphabet=None):
-    if not isinstance(value, str) or type(decode) is not bool or len(value.encode()) > 2000:
-        raise Fault("仅支持 2,000 字节内的短文本")
+    if not isinstance(value, str) or type(decode) is not bool or len(value.encode()) > 3200:
+        raise Fault("仅支持 3,200 字节内的文本")
     if op == "rot13":
         return codecs.decode(value, "rot_13")
     if op == "unicode":
@@ -241,7 +241,14 @@ class Microtools:
                 text = clock(value, **{"zone": self.settings.current()["timezone"], **opts})
             elif op in VECTORS:
                 data = vector(op, value, **opts)
-                return result("已知输入变换完成", {"hex": data.hex(), "length": len(data)})
+                out = {"hex": data.hex(), "length": len(data)}
+                try:
+                    decoded = data.decode("utf8")
+                    if decoded and all(c.isprintable() or c in "\t\r\n" for c in decoded):
+                        out["text"] = decoded
+                except UnicodeError:
+                    pass
+                return result("已知输入变换完成", out)
             else:
                 text = codec(op, value, **opts)
             return result("本地计算完成", {"op": op, "value": text})

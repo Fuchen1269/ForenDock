@@ -27,7 +27,7 @@ def catalogue(scoped):
         notes = []
         for action, method in actions.items():
             args = fields(method)
-            if group == "mobile" and "action" in args:
+            if group in ("mobile", "vm") and "action" in args:
                 # The MCP group selector already occupies "action".
                 args["operation"] = args.pop("action")
             mandatory = [k for k in args if not k.endswith("?")]
@@ -106,7 +106,7 @@ class Session:
             if not isinstance(action, str) or action not in actions:
                 raise Fault("工具操作无效")
             method = actions[action]
-            if method.startswith("mobile.") and "action" in fields(method) and "operation" in args:
+            if method.startswith(("mobile.", "vm.")) and "action" in fields(method) and "operation" in args:
                 args["action"] = args.pop("operation")
             return method, args
         raise Fault("未知 MCP 方法", -32601)

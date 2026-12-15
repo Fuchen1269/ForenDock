@@ -77,10 +77,12 @@ class ArchiveTest(unittest.TestCase):
                          (1, "#1704067200", 2, "  df -h  "))
 
     def test_metadata_only(self):
-        docs = [config("config.v2.json", b'{"Config":{"Env":["OTHER=HIDDEN"]}}'),
-                config(".bash_history", b"echo HIDDEN\nunknown HIDDEN"),
-                config("etc/crontab", b"0 * * * * user echo HIDDEN"),
-                config("www/server/panel/data/domain.conf", b"example.com?x=HIDDEN"),
+        self.assertEqual(config("config.v2.json", b'{"Config":{"Env":["OTHER=HIDDEN"]}}')["environment"],
+                         [{"line": 1, "key": "OTHER", "value": "HIDDEN"}])
+        self.assertEqual([c["command"] for c in config(".bash_history", b"echo HIDDEN\nunknown HIDDEN")["commands"]],
+                         ["echo HIDDEN", "unknown HIDDEN"])
+        self.assertEqual(config("etc/crontab", b"0 * * * * user echo HIDDEN")["entries"][0]["command"], "echo HIDDEN")
+        docs = [config("www/server/panel/data/domain.conf", b"example.com?x=HIDDEN"),
                 network_literals(b"https://example.test/path?s=HIDDEN\0 203.0.113.12\x00")]
         self.assertNotIn("HIDDEN", json.dumps(docs))
         self.assertIsNone(config("etc/shadow", b"unused"))

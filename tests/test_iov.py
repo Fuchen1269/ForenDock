@@ -92,5 +92,15 @@ class VehicleTests(unittest.TestCase):
                 self.assertEqual(rows[0]["line"], 1001)
                 self.assertEqual(rows[-1]["line"], 11001)
                 self.assertEqual([row["line"] for row in rows if row["data"]["signals"]["Impact"] == "1"], [6001])
+                (directory/"vehicle.json").write_text(json.dumps({
+                    "vin": "1M8GDM9AXKP042788", "broker": "mqtts://veh01:sec17@tsp.example.test:8883",
+                    "proxy": "socks5://198.51.100.10:1080", "iccid": "8986000017", "token": "TBOX_TOK_17",
+                }))
+                s.engine.submit(directory/"vehicle.json", wait=True)
+                tbox = [f["data"] for f in s.engine.index.search(kind="tbox")["data"]["items"]][0]
+                self.assertEqual((tbox["broker"]["scheme"], tbox["broker"]["port"]), ("mqtts", 8883))
+                self.assertEqual(tbox["proxy"]["scheme"], "socks5")
+                self.assertEqual((tbox["iccid"], tbox["token"]), ("8986000017", "TBOX_TOK_17"))
+                self.assertIn("veh01:sec17@", tbox["broker_url"])
             finally:
                 s.close()

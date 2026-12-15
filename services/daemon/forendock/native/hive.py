@@ -7,7 +7,6 @@ from datetime import UTC, datetime, timedelta
 from functools import reduce
 from operator import xor
 
-from ..board import SENSITIVE
 from ..protocol import Fault, encode
 
 BLOCK = 4096
@@ -193,7 +192,7 @@ class Hive:
                 value = raw.decode("utf-16le").removesuffix("\0")
             except UnicodeError as exc:
                 raise Fault("注册表字符串编码无效") from exc
-            if target == "startup" and (not STARTUP.fullmatch(value) or SENSITIVE.search(value)):
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in value) or len(value) > 2048:
                 row["review"] = True
             else:
                 row["value"] = value

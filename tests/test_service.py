@@ -94,10 +94,11 @@ class Workspace(Base):
         finally:
             other.close()
         self.service.board.delete(clue["id"])
-        with self.assertRaises(Fault):
-            self.service.board.add("password: fixture")
+        pwd_clue = self.service.board.add("password: fixture")["data"]
+        self.assertEqual(pwd_clue["text"], "password: fixture")
+        self.service.board.delete(pwd_clue["id"])
         self.assertEqual([r["kind"] for r in self.ws.poll()["data"]["items"]],
-                         ["CLUE_ADDED", "CLUE_DELETED"])
+                         ["CLUE_ADDED", "CLUE_DELETED", "CLUE_ADDED", "CLUE_DELETED"])
 
     def test_board_preserves_text_without_controls(self):
         text = "  compass: 17° · file_hash=12AB  "

@@ -23,3 +23,5 @@ tests/fixtures/*
 !tests/fixtures/README.md
 test-results/
 playwright-report/
+tmp_unpack/
+tmp_*/

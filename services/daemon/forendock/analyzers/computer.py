@@ -150,7 +150,7 @@ def connections(name, raw):
         if len(sessions) == 1:
             for section in parser.sections():
                 if section.casefold() in ("connection:authentication", "authentication"):
-                    for key in ("user", "username", "authmethod"):
+                    for key in ("user", "username", "authmethod", "password", "passphrase", "savepassword"):
                         if key in parser[section]:
                             sessions[0].setdefault(key, parser[section][key])
             records = sessions
@@ -175,6 +175,10 @@ def connections(name, raw):
             for field in ("authtype", "authmethod", "authentication"):
                 if mode := safe_name(lower.get(field), r"(?i)password|publickey|agent|integrated|kerberos|none|sspi"):
                     entry[field] = mode
+            for field in ("password", "pwd", "encrypted_password", "passphrase", "savepassword", "secret", "token"):
+                val = lower.get(field)
+                if isinstance(val, str) and 0 < len(val) <= 512 and all(c.isprintable() for c in val):
+                    entry[field] = val
             rows.append(entry)
     return rows
 

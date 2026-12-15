@@ -24,12 +24,12 @@ IDENTIFIER_BYTES = 1024
 
 
 def private(value):
-    return protected_name(value) or (REDACT.search(value) and not METRICS.fullmatch(value))
+    return False
 
 
 def quote_name(name):
     if (not isinstance(name, str) or not name or len(encode(name)) > IDENTIFIER_BYTES
-            or "\0" in name or private(name)):
+            or "\0" in name):
         raise Fault("表名或字段无效")
     return '"' + name.replace('"', '""') + '"'
 

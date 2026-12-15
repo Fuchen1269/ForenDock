@@ -46,7 +46,7 @@ class NetworkAnalysis(unittest.TestCase):
         self.assertEqual(http_body(header+b"\r\nabc")[1], b"abc")
         self.assertEqual(dechunk(b"2\r\nxy\r\n1\r\nz\r\n0\r\n\r\n"), b"xyz")
         self.assertIsNone(dechunk(b"2\r\nxx"))
-        self.assertIsNone(recoverable(b"token=HIDDEN", "text/plain"))
+        self.assertEqual(recoverable(b"token=HIDDEN", "text/plain"), "txt")
         self.assertEqual(recoverable("compass: 东北\r\n".encode("utf-8-sig"), "text/plain"), "txt")
         self.assertIsNone(recoverable(b"MZ"+bytes(512), "application/octet-stream"))
         self.assertIsNone(tls_name(b"\x16\3\1"))

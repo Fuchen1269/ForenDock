@@ -8,7 +8,6 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from ..board import SENSITIVE
 from ..protocol import Fault
 from .headers import MAGIC, PCAP
 from .media import exact
@@ -36,22 +35,13 @@ def iso(ns):
 
 
 def text(raw):
-    value = raw.decode("utf8", "replace")
-    return "[已隐去]" if SENSITIVE.search(value) else value
+    return raw.decode("utf8", "replace")
 
 
 def route(target):
-    # Never persist a query string, request body, unrestricted path values or auth headers.
-    path = target.split(b"?", 1)[0].split(b"#", 1)[0]
-    if not path.startswith(b"/"):
-        return "[已隐去]"
-    safe = []
-    for part in path.split(b"/")[1:7]:
-        if re.fullmatch(rb"[a-zA-Z._-]{0,24}|v[0-9]{1,2}", part):
-            safe.append(part.decode("ascii"))
-        else:
-            safe.append("{…}")
-    return "/" + "/".join(safe)
+    decoded = target.decode("utf8", "replace")
+    clean = "".join(ch if ch >= " " and ch != "\x7f" else "?" for ch in decoded)
+    return clean[:512] if clean.startswith("/") else "/" + clean[:511]
 
 
 @dataclass

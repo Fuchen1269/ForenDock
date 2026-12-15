@@ -9,6 +9,8 @@ from .exports import embedded
 from .formats import safe_xml
 from .observations import blob, pick
 
+FTS_TABLE = re.compile(r"(?:^|_)fts(?:[345]|5?index|meta)?(?:_|\d|$)|^fts5index", re.I)
+
 
 def telegram(batch, tables):
     names = {}
@@ -31,6 +33,8 @@ def telegram(batch, tables):
                 batch.unknown(item, **error)
 
     for table in ("messages_v2", "messages", "media_v2"):
+        if table == "messages" and table in tables.names and {"talker", "strtalker"} & {c.lower() for c in tables.columns(table)}:
+            continue
         for loc, row in tables.rows(table):
             is_media = table == "media_v2"
             data = blob(pick(row, "data"))
@@ -117,7 +121,7 @@ def wechat(batch, tables):
                       chat_id=user, chat_name=name)
     pc = bool(re.search(r"(?:^|[/_-])(?:pc|pcbackup|windows)(?:[/_.-]|$)", batch.node["relative"], re.I))
     for table in tables.names:
-        fts = table in tables.fts or "fts" in table
+        fts = table in tables.fts or bool(FTS_TABLE.search(table))
         if not fts and table not in ("message", "messages", "msg", "chatmsg") and not table.startswith("chat_"):
             continue
         for loc, row in tables.rows(table):

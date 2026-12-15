@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from email import policy
 from email.parser import BytesParser
 
-from ..board import SENSITIVE
 from ..native import pcap
 from ..native.headers import identify
 from ..workspace import reader
@@ -240,7 +239,7 @@ def recoverable(data, mime):
             text = data.decode("utf-8-sig")
         except UnicodeError:
             return None
-        if not SENSITIVE.search(text) and all(c.isprintable() or c in "\t\r\n" for c in text):
+        if all(c.isprintable() or c in "\t\r\n" for c in text):
             return "txt" if mime == "text/plain" else "csv"
     return None
 
