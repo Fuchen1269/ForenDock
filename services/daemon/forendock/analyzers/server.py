@@ -210,18 +210,22 @@ def document_rows(name, raw):
 
 
 def documents(ctx, engine, rows):
-    """Keep long original document text on the data plane, only a short preview in the index."""
-    data, length, excluded = [], 0, 0
+    """Keep accepted text searchable and derive a line-addressable, same-order copy."""
+    data, length, excluded, partial = [], 0, 0, False
     for ident, text in rows:
+        ctx.check()
         if not isinstance(text, str) or SENSITIVE.search(text):
             excluded += 1
             continue
-        length += len(text.encode()) + len(str(ident).encode())
+        entry = {"id": str(ident), "text": text}
+        length += len(encode(entry))+1
         if length > 4*1024**2 or len(data) >= 512:
+            partial = True
             break
-        data.append({"id": str(ident), "text": text})
+        data.append(entry)
     if not data:
-        ctx.add(TRACK, "vector_store", {"engine": engine, "documents": 0, "excluded": excluded})
+        ctx.add(TRACK, "vector_store", {"engine": engine, "documents": 0, "excluded": excluded,
+                                       "partial": partial})
         return
 
     def write(out):
@@ -230,10 +234,10 @@ def documents(ctx, engine, rows):
     item = ctx.ws.derive(ctx.node["uri"], f"{engine.lower()}-documents.jsonl", write, "jsonl")
     ctx.add(TRACK, "vector_store", {"engine": engine, "documents": len(data),
                                     "derived": item["uri"], "excluded": excluded,
-                                    "partial": len(data) >= 512 or length > 4*1024**2})
+                                    "partial": partial})
     for i, entry in enumerate(data, 1):
-        ctx.add(TRACK, "document", {"engine": engine, "id": entry["id"], "text": entry["text"][:400],
-                                    "derived": item["uri"], "derived_line": i}, line=i)
+        ctx.add(TRACK, "document", {"engine": engine, "id": entry["id"], "text": entry["text"],
+                                    "derived": item["uri"], "derived_line": i})
 
 
 def sqlite_analysis(ctx, name):

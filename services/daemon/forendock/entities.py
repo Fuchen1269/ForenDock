@@ -7,7 +7,9 @@ import os
 import tempfile
 from pathlib import Path
 
+from .evidence import lineage
 from .protocol import SPEC, Fault, encode, page, result
+from .reports import preview
 from .timeline import Timeline
 from .workspace import now
 
@@ -44,17 +46,21 @@ class AnalysisContext:
 def compact(data):
     if len(encode(data)) <= 2150:
         return data
-    out = {"partial": True}
+    out = {}
     for k, value in data.items():
         if len(encode(value)) > 700:
             if isinstance(value, list):
-                out[k + "_count"] = len(value)
+                # Never replace an analyzer's total with its shorter sample length.
+                if k + "_count" not in data and len(encode(out)) < 1950:
+                    out[k + "_count"] = len(value)
                 value = value[:2]
+            if isinstance(value, str) and k == "text":
+                value = value[:100]
             if len(encode(value)) > 700:
                 continue
         if len(encode({**out, k: value})) <= 2100:
             out[k] = value
-    return out
+    return {**out, "partial": True, "detail_paged": True}
 
 
 class EntityIndex:
@@ -130,16 +136,33 @@ class EntityIndex:
                  WHERE n.is_current=1 AND (? IS NULL OR e.track=?) AND (? IS NULL OR e.uri=?) AND (? IS NULL OR e.kind=?)
                    AND (?='' OR instr(lower(e.body),lower(?)) OR instr(lower(n.relative),lower(?)))
                  ORDER BY e.rowid LIMIT 51 OFFSET ?"""
-        with self.ws.lock:
-            rows = self.ws.db.execute(sql, (track, track, uri, uri, kind, kind, filter, filter, filter, cursor)).fetchall()
-
         def expose(row):
             fact = json.loads(row["body"])
             return dict(fact, id=row["id"], uri=row["uri"], name=row["name"][:120], relative=row["relative"][-120:],
                         data=compact(fact["data"]))
 
-        return result("赛道解析结果", page((expose(row) for row in rows), cursor),
-                      self.path if self.path.exists() else None)
+        with self.ws.lock:
+            rows = self.ws.db.execute(sql, (track, track, uri, uri, kind, kind, filter, filter, filter, cursor))
+            summary = page(map(expose, rows), cursor)
+        return result("赛道解析结果", summary, self.path if self.path.exists() else None)
+
+    def detail(self, id, cursor=0):
+        """Page a single indexed fact by Unicode character, checking the source on every page."""
+        with self.ws.lock:
+            row = self.ws.db.execute(
+                """SELECT e.uri, length(e.body), substr(e.body,?,3450)
+                   FROM entities e JOIN nodes n USING(uri) WHERE e.id=? AND n.is_current=1""",
+                (cursor+1, id)).fetchone()
+            if not row:
+                raise Fault("本案索引记录已失效或不存在")
+            lineage(self.ws, row[0])
+            if cursor > row[1]:
+                raise Fault("记录游标越界")
+            text = preview(row[2])["text"]
+            end = cursor+len(text)
+        return result("索引记录详情", {"id": id, "text": text, "total": row[1],
+                      "next": end if end < row[1] else None}, self.path if self.path.exists() else None,
+                      hints=["按返回的 next 游标读取后续内容，拼接所有 text 后得到单条完整 JSON 记录。"])
 
     def stats(self):
         with self.ws.lock:

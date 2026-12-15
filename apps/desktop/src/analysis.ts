@@ -1,7 +1,7 @@
 import type {Entity,Dict} from "./api.js"
 import type {Desk, Values} from "./desk.js"
 import {trackButtons} from "./desk.js"
-import {h,icon,ib,button,badge,empty,option,pretty,rows,trackName,modal,submit} from "./ui.js"
+import {h,icon,ib,button,badge,empty,option,pretty,rows,trackName,modal,submit,put,message} from "./ui.js"
 import type {Track} from "./protocol.js"
 
 const labels:Record<string,string>={
@@ -100,7 +100,8 @@ function details(fact:Entity) {
   if(fact.type==="block_grid") return grid(d)
   if(fact.type==="c2pa") return h`<div class="claim">${Array.isArray(d.actions)&&d.actions.map(a=>h`${badge(a,"green")}${icon("chevron",12)}`)}${badge("签名未验证","amber")}</div>${keyValues({claims:d.claims,sha256:d.sha256})}`
   if(fact.type==="section") return h`<div class="entropy"><b>${d.name}</b><div class="progress"><i style="width:${Number(d.entropy)*12.5}%"></i></div>${d.entropy} / 8</div>${keyValues({offset:d.offset,size:d.size})}`
-  if(fact.type==="document"||fact.type==="prompt") return h`<blockquote>${d.text}</blockquote><small>${d.engine} ${d.id}</small>`
+  if(fact.type==="document"||fact.type==="prompt") return h`<blockquote>${d.review?"此记录需要人工复核":d.text}</blockquote>
+    <small>${d.engine} ${d.id} ${d.derived_line&&"· 派生件第 "+d.derived_line+" 行"}</small>`
   if(fact.type==="capture")return keyValues({format:d.format,packets:d.packets,duration:d.duration,protocols:d.protocols,
     applications:d.applications,start_utc:d.start_utc,end_utc:d.end_utc,first_epoch:d.first_epoch,last_epoch:d.last_epoch},9)
   if(fact.type==="http_file"||fact.type==="tcp"){
@@ -250,12 +251,45 @@ export class Analysis {
     return h`<article class="finding ${warn?"hint":""}" data-row="entity" data-index="${this.entries.indexOf(e)}">
       <header><div class="grow"><h3>${warn&&icon("warn",15)}${labels[e.type]||e.type}</h3>
         <button class="source" data-act="fact-source" data-id="${e.id}" title="${e.uri}">${e.relative||e.name} · ${e.line?"行 "+e.line:"0x"+e.offset.toString(16)}</button></div>
-        ${ib("fact-pin","钉入黑板","pin",e.id)}${ib("fact-bind","绑定到赛题","evidence",e.id)}${ib("fact-view","查看完整摘要","more",e.id)}</header>
+        ${ib("fact-pin","钉入黑板","pin",e.id)}${ib("fact-bind","绑定到赛题","evidence",e.id)}${ib("fact-view","查看索引详情","more",e.id)}</header>
       ${details(e)}
-      ${typeof derived==="string"&&h`<div class="row">${button("open-file",e.data.mapped_uri?"打开映射原件":"查看派生件","open",derived,"small subtle")}</div>`}
+      ${typeof derived==="string"&&h`<div class="row">${e.type==="document"&&e.data.derived_line?
+        button("fact-document","定位派生文档","open",e.id,"small subtle"):
+        button("open-file",e.data.mapped_uri?"打开映射原件":"查看派生件","open",derived,"small subtle")}</div>`}
       ${e.type==="disk_entry"&&e.data.on_demand===true&&button("fact-extract","提取并解析","file",e.id,"small")}
-      ${e.data.partial===true&&h`<small>部分摘要，完整解析记录见案件清单。</small>`}
+      ${e.data.detail_paged===true?button("fact-view","分页查看索引全文","more",e.id,"small"):
+        e.data.partial===true&&h`<small>仅解析部分内容，请结合原件复核。</small>`}
     </article>`
+  }
+  private showFact(e:Entity){
+    const paged=e.data.detail_paged===true
+    modal(labels[e.type]||e.type,h`<code>${e.relative||e.name} · ${e.id}</code>
+      ${paged?h`<div class="index-pages" aria-live="polite"></div>`:h`<pre class="readout">${pretty(e)}</pre>`}
+      <footer>${button("fact-agent","@ 发给 Agent","send",e.id)}${button("fact-bind","绑定到赛题","evidence",e.id,"primary")}</footer>`,true)
+    if(!paged)return
+    const dialog=document.querySelector<HTMLDialogElement>("dialog[open]")!
+    const panel=dialog.querySelector<HTMLElement>(".index-pages")!
+    const controller=new AbortController()
+    const {signal}=controller,previous:number[]=[]
+    dialog.addEventListener("close",()=>controller.abort(),{once:true})
+    const load=async(cursor:number)=>{
+      panel.textContent="正在读取索引…"
+      try{
+        const {data}=await this.app.api.call("analysis.detail",{id:e.id,cursor},signal)
+        if(signal.aborted||!panel.isConnected||!dialog.open)return
+        const end=data.next??data.total
+        put(panel,h`<pre class="readout">${data.text}</pre><div class="row">
+          <button type="button" class="btn small prev" ${!previous.length&&"disabled"}>上一段</button>
+          <small>${cursor+1}–${end} / ${data.total} 字符</small>
+          <button type="button" class="btn small next" ${data.next===null&&"disabled"}>下一段</button>
+        </div>`)
+        panel.querySelector<HTMLButtonElement>(".prev")!.onclick=()=>{if(previous.length)void load(previous.pop()!)}
+        panel.querySelector<HTMLButtonElement>(".next")!.onclick=()=>{
+          if(data.next!==null&&data.next>cursor){previous.push(cursor);void load(data.next)}
+        }
+      }catch(error){if(!signal.aborted)panel.textContent=message(error)}
+    }
+    void load(0)
   }
   async act(action:string,id:string,v:Values) {
     switch(action){
@@ -280,7 +314,10 @@ export class Analysis {
             return
           }
           if(action==="fact-source")await this.app.jump(ref)
-          if(action==="fact-view")modal(labels[e.type]||e.type,h`<pre class="readout">${pretty(e)}</pre><footer>${button("fact-agent","@ 发给 Agent","send",id)}${button("fact-bind","绑定到赛题","evidence",id,"primary")}</footer>`,true)
+          if(action==="fact-view")this.showFact(e)
+          if(action==="fact-document"&&typeof e.data.derived==="string"&&typeof e.data.derived_line==="number"){
+            await this.app.jump({uri:e.data.derived,view:"text",line:e.data.derived_line})
+          }
           if(action==="fact-bind"){document.querySelector<HTMLDialogElement>("dialog[open]")?.close();await this.app.bind(ref)}
           if(action==="fact-pin"){this.app.reference=ref;await this.app.action("pin-ref","",{},document.body)}
           if(action==="fact-agent")await this.app.work.compose(ref)

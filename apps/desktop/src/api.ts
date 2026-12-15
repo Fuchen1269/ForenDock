@@ -74,6 +74,7 @@ interface Replies {
   "job.retry": Job
   "analysis.stats": Stats
   "analysis.search": Page<Entity>
+  "analysis.detail": TextPage & {id:string,total:number}
   "analysis.timeline": Page<Entity>
   "manifest.get": Page<Dict>
   "vfs.list": Page<VfsNode>

@@ -73,6 +73,7 @@ class Service:
             "manifest.get": self.engine.index.manifest,
             "analysis.stats": self.engine.index.stats,
             "analysis.search": self.engine.index.search,
+            "analysis.detail": self.engine.index.detail,
             "analysis.timeline": self.engine.index.timeline.search,
             "sql.schema": self.database.describe,
             "sql.query": self.database.query,

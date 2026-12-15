@@ -383,6 +383,10 @@ figure .photo img{max-width:100%;max-height:370px;min-width:160px}
 .host-config summary{cursor:pointer}
 .host-config details>div{margin-top:8px}
 .host-config [role=status]{color:#217060}
+.index-pages{margin-top:12px;overflow-wrap:anywhere}
+.index-pages .row{justify-content:space-between}
+.index-pages .readout{overflow-wrap:anywhere;word-break:break-word}
+.finding blockquote{white-space:pre-wrap;overflow-wrap:anywhere}
 .console-input{display:flex;align-items:center;gap:4px;padding:8px 9px;font-family:var(--mono);border-top:1px solid var(--line)}
 .console-input span{color:var(--accent)}
 #popup{position:fixed;z-index:1000;width:230px;max-height:65vh;overflow:auto;border-radius:10px;border:1px solid var(--line);box-shadow:0 10px 32px #0e303923;background:white;padding:6px}

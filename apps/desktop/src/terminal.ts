@@ -21,7 +21,7 @@ type Operation={method:Method,params:Params[Method]}
 interface Entry {
   id:number, command:string, text:string, error?:boolean, next?:Operation, job?:string, uri?:string
 }
-const paged=new Set<Method>(["analysis.search","analysis.timeline","manifest.get","vfs.list","job.list","clue.list",
+const paged=new Set<Method>(["analysis.search","analysis.detail","analysis.timeline","manifest.get","vfs.list","job.list","clue.list",
   "review.list","questions.list","human.list","answer.list","agent.list","sql.schema","tools.list","tools.native",
   "skills.list","skills.get","report.preview","vm.list"])
 

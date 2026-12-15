@@ -23,6 +23,7 @@
     "job.retry": {"id": "string"},
     "imports.scan": {},
     "analysis.search": {"track?": "string", "kind?": "string", "filter?": "string", "uri?": "string", "cursor?": "integer"},
+    "analysis.detail": {"id": "string", "cursor?": "integer"},
     "analysis.stats": {},
     "analysis.timeline": {"track?": "string", "uri?": "string", "filter?": "string", "since?": "string", "until?": "string", "cursor?": "integer"},
     "micro.run": {"op": "string", "value?": "string", "uri?": "string", "options?": "object", "background?": "boolean"},
