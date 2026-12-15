@@ -71,6 +71,12 @@ document.addEventListener("contextmenu",e=>{
 document.addEventListener("keydown",e=>{
   if(e.key==="Escape")hidePopup()
   if($("#modal").hasAttribute("open"))return
+  if(active&&!e.isComposing&&!e.altKey&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&
+     e.target instanceof HTMLInputElement&&e.target.id==="command"&&["ArrowUp","ArrowDown"].includes(e.key)){
+    e.preventDefault()
+    active.work.terminal.recall(e.target,e.key==="ArrowUp"?-1:1)
+    return
+  }
   if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="k"){e.preventDefault();void run("search")}
   if(e.altKey&&/^Digit[1-7]$/.test(e.code)){
     e.preventDefault()

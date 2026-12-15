@@ -1,13 +1,13 @@
 import type {Desk,Jump,Ref,Values,Panel} from "./desk.js"
-import type {VfsNode,Track,HumanCard,Method,Params} from "./protocol.js"
-import {methods} from "./protocol.js"
+import type {VfsNode,Track,HumanCard} from "./protocol.js"
+import {CaseTerminal,hostConfig} from "./terminal.js"
 import {Analysis} from "./analysis.js"
 import {Timeline} from "./timeline.js"
 import {Viewer} from "./viewer.js"
 import {Micro} from "./micro.js"
 import {DatabasePane} from "./database.js"
 import {h,put,icon,button,ib,empty,fileIcon,fileOpts,option,options,badge,submit,message,modal,closeModal,toast,
-  stateBadge,hosts,pretty,short,time,$} from "./ui.js"
+  stateBadge,hosts,short,time,$} from "./ui.js"
 
 const tabs={analysis:"赛道解析",timeline:"时间线",file:"文件",sql:"SQLite",micro:"微工具",human:"协查"}
 const tabIcons={analysis:"layers",timeline:"clock",file:"hash",sql:"db",micro:"tools",human:"eye"}
@@ -33,9 +33,10 @@ export class Workbench implements Panel {
   private photoVersion=0
   private pick:VfsNode[]=[]
   private nextImage:number|null=null
-  output:{command:string,text:string,error:boolean}[]=[]
+  readonly terminal:CaseTerminal
   constructor(app:Desk){
     this.app=app
+    this.terminal=new CaseTerminal(app)
     this.analysis=new Analysis(app)
     this.timeline=new Timeline(app)
     this.db=new DatabasePane(app)
@@ -57,6 +58,12 @@ export class Workbench implements Panel {
   setTrack(track:Track,kind="",uri=""){
     this.tab="analysis"
     this.analysis.select(track,kind,uri)
+  }
+  get currentUri(){
+    if(this.tab==="sql")return this.db.uri
+    if(this.tab==="file")return this.viewer.uri
+    if(this.tab==="analysis"&&this.analysis.uri)return this.analysis.uri
+    return this.uri
   }
   async refresh(reason:string) {
     if(this.tab==="timeline"&&(reason!=="events"||this.timeline.dirty||this.timeline.items[0]?.data.zone!==this.timeline.zone)){
@@ -135,7 +142,7 @@ export class Workbench implements Panel {
   }
   file(n:VfsNode){
     const notes:Record<string,string>={repair:"已派生修复",extension_mismatch:"扩展名与签名不符",review:"待复核",warning:"解析提示",trailing_data:"尾部附加"}
-    return h`<button class="tree-file ${this.uri===n.uri?"on":""}" title="${n.relative||n.name}" data-act="open-file" data-id="${n.uri}" data-ref="${n.uri}">
+    return h`<button class="tree-file ${this.currentUri===n.uri?"on":""}" title="${n.relative||n.name}" data-act="open-file" data-id="${n.uri}" data-ref="${n.uri}">
       ${icon(fileIcon(n.kind),15)}<span class="clip">${n.name}</span>
       ${n.badges?.length?h`<i title="${n.badges.map(b=>notes[b]||b).join(" · ")}">${icon("warn",13)}</i>`:
         h`<small>${n.kind!=="unknown"&&n.kind.toUpperCase()}</small>`}</button>`
@@ -168,7 +175,7 @@ export class Workbench implements Panel {
             groups.get(group)!.push(n)
           }
           return h`<details open data-state="tree-${area}-${this.filter}"><summary>${icon("chevron",13)}${icon(area==="derived"?"layers":"locked",15)}${area==="derived"?"派生文件":"只读原件"}<small>${files.length}</small></summary>
-            ${Array.from(groups).filter(([g])=>g).sort(([a],[b])=>a.localeCompare(b)).map(([g,items])=>h`<details class="subfolder" data-state="tree-${g}-${this.filter}" ${(this.filter||items.some(i=>i.uri===this.uri))&&"open"}>
+            ${Array.from(groups).filter(([g])=>g).sort(([a],[b])=>a.localeCompare(b)).map(([g,items])=>h`<details class="subfolder" data-state="tree-${g}-${this.filter}" ${(this.filter||items.some(i=>i.uri===this.currentUri))&&"open"}>
             <summary title="${g}">${icon("chevron",12)}${icon("folder",15)}<span class="clip">${g}</span><small>${items.length}</small></summary>${items.map(n=>this.file(n))}</details>`)}
             ${(groups.get("")||[]).sort((a,b)=>a.name.localeCompare(b.name)).map(n=>this.file(n))}
           </details>`
@@ -248,12 +255,9 @@ export class Workbench implements Panel {
         </div>
         <form class="composer" data-form="work-send" data-keep="composer-${host}">
           <textarea name="text" id="composer" rows="3" placeholder="添加分析任务…" required></textarea>
-          <div class="row">${this.uri?button("work-reference","引用当前文件","evidence",this.uri,"small subtle"):h`<small>本地队列</small>`}
+          <div class="row">${this.currentUri?button("work-reference","引用当前文件","evidence",this.currentUri,"small subtle"):h`<small>本地队列</small>`}
           ${submit("发送","send","small primary")}</div>
-        </form>`:h`<div class="terminal" data-scroll="console"><div class="terminal-title">本地 fdock · ${short(d.status.name)}</div>
-          ${this.output.map(item=>h`<div class="cmd">$ ${item.command}</div><pre class="${item.error?"error":""}">${item.text}</pre>`)}
-          ${!this.output.length&&h`<p>输入 help 查看命令</p>${["case status","analyze stats","job list"].map(k=>button("work-example",k,"chevron",k,"small"))}`}
-        </div><form class="console-input" data-form="work-command" data-keep="console"><span>$</span><input type="text" id="command" name="text" placeholder="fdock help" autocomplete="off" required>${ib("console-clear","清空记录","trash")}${submit("执行","","small primary")}</form>`}
+        </form>`:this.terminal.render()}
     </aside>`
   }
   render(){
@@ -267,30 +271,9 @@ export class Workbench implements Panel {
       ${this.rightBar()}
     </div>`
   }
-  async command(text:string) {
-    const d=this.app
-    try {
-      const request=await d.api.call("agent.command",{text})
-      const method=request.data.method as Method
-      if(method==="archive.unlock"){
-        const {uri}=request.data.params as {uri:string}
-        await this.archivePrompt(uri)
-        return
-      }
-      const result=typeof method==="string"&&methods.includes(method)?
-        await d.api.call(method, request.data.params as Params[Method]):request
-      this.output.push({command:text,text:pretty(result),error:false})
-    }catch(e){this.output.push({command:/\bunlock\b|--password/i.test(text)?"archive unlock":text,text:message(e),error:true})}
-    this.output=this.output.slice(-40)
-    d.paint()
-    const terminal=document.querySelector(".terminal")
-    if(terminal) terminal.scrollTop=terminal.scrollHeight
-    document.getElementById("command")?.focus()
-  }
-
-
-  async archivePrompt(uri:string){
+  async archivePrompt(uri:string,signal?:AbortSignal){
     const node=await this.app.file(uri)
+    signal?.throwIfAborted()
     if(node.kind!=="zip")throw new Error("请选择本案 ZIP 文件")
     modal("解压选定归档",h`<form class="stack" data-form="archive-open" data-id="${node.uri}" autocomplete="off">
       <strong>${node.name}</strong><code>${node.sha256}</code>
@@ -404,11 +387,8 @@ export class Workbench implements Panel {
         return
       case "agent-config":{
         const out=await api.get("agent.setup",{host:d.prefs.values.agent})
-        modal("本案宿主配置",h`<div class="stack"><div>${badge(hosts[out.host],"blue")} ${badge(out.available?"本机已发现":"未探测到宿主",out.available?"green":"amber")}</div>
-          <p>从独立会话目录启动，使用本案 MCP。命令只供复制，未自动启动宿主。</p>
-          <div class="pathbox"><code>${out.command}</code>${ib("copy","复制启动命令","copy",out.command)}</div>
-          <small>配置与引导 · ${out.skills.length} 个技能</small>
-          <code>${out.config}</code><code>${out.guide}</code></div>`,true);return
+        hostConfig(out)
+        return
       }
       case "work-reference":await this.compose({uri:id,text:d.name(id)});return
       case "task-cancel":await api.get("agent.update",{id,state:"CANCELLED"});await d.reload();return
@@ -421,9 +401,16 @@ export class Workbench implements Panel {
         this.right="tasks";toast("已加入 "+hosts[host]+" 本案队列")
         await d.reload();return
       }
-      case "work-command":$<HTMLInputElement>("#command").value="";return this.command(v.text)
-      case "work-example":return this.command(id)
-      case "console-clear":this.output=[];break
+      case "work-command":
+        if(!v.text.trim())return
+        $<HTMLInputElement>("#command").value=""
+        return this.terminal.run(v.text)
+      case "work-example":return this.terminal.run(id)
+      case "console-next":return this.terminal.more(id)
+      case "console-clear":
+        this.terminal.clear()
+        $<HTMLInputElement>("#command").value=""
+        break
     }
     d.paint()
   }

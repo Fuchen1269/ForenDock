@@ -20,6 +20,32 @@ HOSTS = {
     "pi": ("pi", ".pi/mcp.json", ".pi", "AGENTS.md"),
 }
 SKILLS = ROOT / "skills"
+TERMINAL_ALIASES = {"stats": ("analyze", "stats"), "search": ("analyze", "search"),
+                    "timeline": ("analyze", "timeline"), "schema": ("sql", "schema"),
+                    "jobs": ("job", "list")}
+
+
+def terminal_allowed(method):
+    return not method.startswith("project.") and method not in {
+        "agent.command", "tools.launch", "tools.run", "tools.set_path", "settings.reset",
+        "settings.update", "human.respond", "human.cancel",
+    }
+
+
+def terminal_help(group=None):
+    from .commands import ACTIONS, GROUPS, fields
+
+    available = {key: {verb: method for verb, method in actions.items() if terminal_allowed(method)}
+                 for key, actions in ACTIONS.items()}
+    if group:
+        if not available.get(group):
+            raise Fault("此命令请在对应管理页使用")
+        return result(GROUPS[group][0], {verb: fields(method) for verb, method in available[group].items()},
+                      hints=["必填参数可按顺序输入。可用 @current 表示当前检材 URI，偏移可用 0x 十六进制。"])
+    return result("本案 fdock 终端 · 输入 help 加命令组查看参数",
+                  {key: list(actions) for key, actions in available.items() if actions},
+                  hints=["简写可用 stats、search、timeline、schema、jobs 和 unlock。",
+                         "search --uri @current", "sql schema @current", "archive unlock @current"])
 
 
 def local_skills():
@@ -106,25 +132,53 @@ class AgentBridge:
                 "config": str(path), "guide": str(folder / guide), "skills": copied}
         return result("案件会话已就绪", data, path, [] if entry else ["未探测到该宿主，可使用 fdock CLI"])
 
-    def command(self, text):
+    def command(self, text, current=None):
+        """Parse a typed operation only. The active desktop executes the validated RPC."""
         from .cli import parse
         from .protocol import validate
-        argv = shlex.split(text)
+        try:
+            argv = shlex.split(text)
+        except ValueError as exc:
+            raise Fault("引号或转义符不完整，请核对命令") from exc
         if argv and argv[0] in ("fdock", "./fdock"):
             argv.pop(0)
-        parsed = parse(argv)
+        help_words = ("help", "--help", "-h")
+        if not argv or argv[0] in help_words:
+            group = argv[1] if len(argv) > 1 else None
+            group = {"unlock": "archive", "analysis": "analyze"}.get(group, group)
+            return terminal_help(TERMINAL_ALIASES[group][0] if group in TERMINAL_ALIASES else group)
+        if argv[0] in TERMINAL_ALIASES:
+            prefix = TERMINAL_ALIASES[argv[0]]
+            if len(argv) == 2 and argv[1] in help_words:
+                return terminal_help(prefix[0])
+            argv[:1] = prefix
+        try:
+            parsed = parse(argv.copy())
+        except Fault:
+            raise
+        except ValueError as exc:
+            raise Fault("请核对命令参数类型") from exc
         if isinstance(parsed, dict):
-            return parsed
+            return terminal_help({"analysis": "analyze", "question": "questions"}.get(argv[0], argv[0]))
         method, params = parsed
+        if not terminal_allowed(method):
+            raise Fault("此操作请在对应管理页完成")
+        # Only bind typed URI fields. A quoted SQL literal, filter or note is never rewritten.
+        if params.get("uri") == "@current" or (isinstance(params.get("uris"), list) and "@current" in params["uris"]):
+            if not current:
+                raise Fault("请先在工作台选择本案检材，或直接输入 VFS 指针")
+            self.ws.resolve(current)
+            uri = self.ws.node(current)["uri"]
+            if params.get("uri") == "@current":
+                params["uri"] = uri
+            if "uris" in params:
+                params["uris"] = [uri if item == "@current" else item for item in params["uris"]]
         if method == "archive.unlock":
             uri = params.get("uri")
             if not uri or self.ws.node(uri)["kind"] != "zip":
                 raise Fault("请指定已登记的 ZIP 指针")
             self.ws.resolve(uri)
             return result("请在桌面窗口输入已知口令", {"method": method, "params": {"uri": uri}})
-        if method.startswith("project.") or method in ("agent.command", "tools.launch", "tools.run",
-                "tools.set_path", "settings.reset", "settings.update", "human.respond", "human.cancel"):
-            raise Fault("此操作请在对应管理页完成")
         if method == "human.ask":
             params.pop("wait", None)
             params.pop("timeout", None)

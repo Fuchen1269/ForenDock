@@ -1,3 +1,4 @@
+import {hostConfig} from "./terminal.js"
 
 import type {Desk,Panel,Values} from "./desk.js"
 import type {Builtin,Dict,Tool,VM,Preferences,Skill,TextPage} from "./api.js"
@@ -373,8 +374,8 @@ export class SettingsPage implements Panel {
           <footer>${button("close-modal","取消")}${button("pref-reset-confirm","确认重置","refresh",this.scope,"danger")}</footer>`);return
       case "pref-reset-confirm":await api.get("settings.reset",{scope:id});this.revision++;closeModal();await d.load();toast("已重置设置");break
       case "pref-setup":{
-        const result=await api.call("agent.setup",{host:id})
-        await d.showOutput("已生成本案配置 · "+hosts[id],[...result.hints,result.data.command,result.data.guide].join("\n"),result.artifact_path);return
+        hostConfig(await api.get("agent.setup",{host:id}))
+        return
       }
       case "tool-filter":this.category=id;d.paint();return
       case "tool-bind":{

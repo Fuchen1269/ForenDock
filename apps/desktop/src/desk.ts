@@ -161,6 +161,7 @@ export class Desk {
 
   disconnect() {
     this.api.close()
+    this.work.terminal.clear()
     this.work.viewer.clearSpectrum()
     this.work.clearPhotos()
     if(this.scheduled!==undefined)window.clearTimeout(this.scheduled)
@@ -225,6 +226,7 @@ export class Desk {
     const panel=this.panels[this.page]
     const el=$("#page-"+this.page)
     mount(el,panel.render())
+    if(this.page!=="bench"||this.work.right!=="console")this.work.terminal.cancel()
     this.work.viewer.syncSpectrum()
   }
   async go(page:Route) {
@@ -368,6 +370,12 @@ export class Desk {
       case "open-micro": this.work.tab="micro";await this.go("bench");return
       case "close-modal": closeModal();return
       case "copy": await copy(id);return
+      case "host-copy":{
+        const status=el.closest(".host-config")?.querySelector('[role="status"]')
+        await copy(id)
+        if(status&&active===this)status.textContent="已复制"+el.title.replace(/^复制/,"")
+        return
+      }
       case "export": await this.export(id||this.prefs.values.export_format);return
       case "import": {
         modal("导入本地检材",h`<form data-form="do-import" class="stack">

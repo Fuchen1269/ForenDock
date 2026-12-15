@@ -69,7 +69,7 @@ export interface Params {
   "vm.control": { node: string, action: string, actor: string, name?: string }
   "skills.list": { cursor?: number }
   "skills.get": { id: string, cursor?: number }
-  "agent.command": { text: string }
+  "agent.command": { text: string, current?: string }
   "agent.setup": { host: string }
   "agent.task": { host: string, text: string, uri?: string, qid?: string, offset?: number, line?: number, table?: string, entity?: string }
   "agent.list": { cursor?: number, host?: string, qid?: string }

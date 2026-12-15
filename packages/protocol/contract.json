@@ -69,7 +69,7 @@
     "vm.control": {"node": "string", "action": "string", "actor": "string", "name?": "string"},
     "skills.list": {"cursor?": "integer"},
     "skills.get": {"id": "string", "cursor?": "integer"},
-    "agent.command": {"text": "string"},
+    "agent.command": {"text": "string", "current?": "string"},
     "agent.setup": {"host": "string"},
     "agent.task": {"host": "string", "text": "string", "uri?": "string", "qid?": "string", "offset?": "integer", "line?": "integer", "table?": "string", "entity?": "string"},
     "agent.list": {"cursor?": "integer", "host?": "string", "qid?": "string"},

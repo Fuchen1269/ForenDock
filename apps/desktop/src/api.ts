@@ -150,8 +150,11 @@ export class Client {
   close(){this.session.abort()}
   resume(){if(this.session.signal.aborted)this.session=new AbortController()}
   constructor(project:string|null=null) { this.project = project }
-  call<K extends Method>(method:K, params:Params[K]):Promise<Result<Data<K>>> {
-    return bridge(this.session.signal,"rpc", {method, params, project:this.project})
+  private scoped(signal?:AbortSignal){
+    return signal?AbortSignal.any([this.session.signal,signal]):this.session.signal
+  }
+  call<K extends Method>(method:K, params:Params[K],signal?:AbortSignal):Promise<Result<Data<K>>> {
+    return bridge(this.scoped(signal),"rpc", {method, params, project:this.project})
   }
   async get<K extends Method>(method:K, params:Params[K]):Promise<Data<K>> {
     return (await this.call(method,params)).data
@@ -175,9 +178,7 @@ export class Client {
     return bridge(this.session.signal,"locate",{uri,line,project:this.project})
   }
   async window(uri:string,offset=0,length=4096,signal?:AbortSignal):Promise<Uint8Array> {
-    const session=this.session.signal
-    const active=signal?AbortSignal.any([session,signal]):session
-    return new Uint8Array(await bridge<ArrayBuffer>(active,"window",{uri,offset,length,project:this.project},true))
+    return new Uint8Array(await bridge<ArrayBuffer>(this.scoped(signal),"window",{uri,offset,length,project:this.project},true))
   }
   async image(uri:string,kind:string):Promise<string> {
     const bytes = await bridge<ArrayBuffer>(this.session.signal,"image",{uri,project:this.project},true)

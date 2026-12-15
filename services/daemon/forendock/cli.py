@@ -36,6 +36,11 @@ def scalar(value):
     return decode(value.encode())
 
 
+def offset(value):
+    """Use decimal by default and accept the 0x offsets displayed on finding cards."""
+    return int(value, 16 if value.lower().startswith("0x") else 10)
+
+
 def parse(argv):
     if not argv or argv[0] in ("-h", "--help", "help"):
         return usage(argv[1] if len(argv) > 1 else None)
@@ -76,7 +81,7 @@ def parse(argv):
         if kind == "boolean":
             parser.add_argument("--"+name, action=argparse.BooleanOptionalAction)
         else:
-            parser.add_argument("--"+name, type=types[kind])
+            parser.add_argument("--"+name, type=offset if name == "offset" else types[kind])
     if method == "human.ask":
         parser.add_argument("--uri", action="append")
     parser.add_argument("args", nargs="*")
@@ -93,7 +98,8 @@ def parse(argv):
             if kind == "strings":
                 params[field], positional = positional, []
             else:
-                params[field] = types[kind](positional.pop(0))
+                convert = offset if field == "offset" else types[kind]
+                params[field] = convert(positional.pop(0))
         if positional:
             raise Fault("多余的位置参数")
     except argparse.ArgumentError as exc:
