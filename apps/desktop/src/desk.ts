@@ -162,8 +162,7 @@ export class Desk {
   disconnect() {
     this.api.close()
     this.work.terminal.clear()
-    this.work.viewer.clearSpectrum()
-    this.work.clearPhotos()
+    this.work.leave()
     if(this.scheduled!==undefined)window.clearTimeout(this.scheduled)
     this.scheduled=undefined
     this.revision++
@@ -199,9 +198,15 @@ export class Desk {
     const current=new Set(to.map(n=>n.uri))
     for(const node of nodes) if(!current.has(node.uri)) { to.push(node);current.add(node.uri) }
   }
-  async file(uri:string) {
+  async file(uri:string,signal?:AbortSignal) {
+    signal?.throwIfAborted()
     let item=this.node(uri)
-    if(!item) { item=await this.api.get("vfs.resolve",{uri}); this.addFiles(this.files,[item]);this.pinned.set(item.uri,item) }
+    if(!item) {
+      item=await this.api.get("vfs.resolve",{uri},signal)
+      signal?.throwIfAborted()
+      this.addFiles(this.files,[item])
+      this.pinned.set(item.uri,item)
+    }
     return item
   }
   mount() {
@@ -227,11 +232,12 @@ export class Desk {
     const el=$("#page-"+this.page)
     mount(el,panel.render())
     if(this.page!=="bench"||this.work.right!=="console")this.work.terminal.cancel()
-    this.work.viewer.syncSpectrum()
+    if(this.page==="bench"&&this.work.tab==="file")this.work.viewer.sync()
   }
   async go(page:Route) {
-    this.page=page
     if(active!==this) return
+    if(page!=="bench")this.work.leave()
+    this.page=page
     hidePopup()
     for(const panel of document.querySelectorAll<HTMLElement>(".page")) panel.hidden=panel.id!=="page-"+page
     this.paint()
@@ -282,6 +288,7 @@ export class Desk {
         this.online=false; this.header()
         try {
           const status=await new Client().get("case.status",{})
+          if(active!==this||generation!==serial)return
           if(status.project!==this.api.project||status.seq<this.seq) {
             this.seq=0
             await connect(status.project)
@@ -300,8 +307,7 @@ export class Desk {
       await this.go("lab")
       return
     }
-    await this.work.open(ref)
-    if(active===this) await this.go("bench")
+    if(await this.work.open(ref)&&active===this)await this.go("bench")
   }
   async track(track:Track) {
     this.work.setTrack(track)

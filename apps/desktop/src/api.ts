@@ -157,14 +157,16 @@ export class Client {
   call<K extends Method>(method:K, params:Params[K],signal?:AbortSignal):Promise<Result<Data<K>>> {
     return bridge(this.scoped(signal),"rpc", {method, params, project:this.project})
   }
-  async get<K extends Method>(method:K, params:Params[K]):Promise<Data<K>> {
-    return (await this.call(method,params)).data
+  async get<K extends Method>(method:K, params:Params[K],signal?:AbortSignal):Promise<Data<K>> {
+    return (await this.call(method,params,signal)).data
   }
-  async page<K extends Paged>(method:K, params:Params[K], cap=200):Promise<Page<Row<K>>> {
+  async page<K extends Paged>(method:K, params:Params[K], cap=200,signal?:AbortSignal):Promise<Page<Row<K>>> {
+    const scope=this.scoped(signal)
     const items:Row<K>[]=[]
     let cursor = "cursor" in params && typeof params.cursor==="number" ? params.cursor : 0
     while (true) {
-      const page:Page<unknown> = await this.get(method, {...params,cursor})
+      const page:Page<unknown> = await this.get(method, {...params,cursor},scope)
+      scope.throwIfAborted()
       if(!Array.isArray(page.items)) throw new Error("返回的分页记录无效")
       items.push(...page.items as Row<K>[])
       if (page.next===null || items.length>=cap) return {items,next:page.next}
@@ -175,14 +177,16 @@ export class Client {
   table(uri:string,table:string,offset=0,limit=50):Promise<TablePage> {
     return bridge(this.session.signal,"table",{uri,table,offset,limit,project:this.project})
   }
-  locate(uri:string,line:number):Promise<{offset:number,encoding:string}> {
-    return bridge(this.session.signal,"locate",{uri,line,project:this.project})
+  locate(uri:string,line:number,signal?:AbortSignal):Promise<{offset:number,encoding:string}> {
+    return bridge(this.scoped(signal),"locate",{uri,line,project:this.project})
   }
   async window(uri:string,offset=0,length=4096,signal?:AbortSignal):Promise<Uint8Array> {
     return new Uint8Array(await bridge<ArrayBuffer>(this.scoped(signal),"window",{uri,offset,length,project:this.project},true))
   }
-  async image(uri:string,kind:string):Promise<string> {
-    const bytes = await bridge<ArrayBuffer>(this.session.signal,"image",{uri,project:this.project},true)
+  async image(uri:string,kind:string,signal?:AbortSignal):Promise<string> {
+    const scope=this.scoped(signal)
+    const bytes = await bridge<ArrayBuffer>(scope,"image",{uri,project:this.project},true)
+    scope.throwIfAborted()
     return URL.createObjectURL(new Blob([bytes],{type:"image/"+kind}))
   }
 }

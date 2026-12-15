@@ -19,7 +19,8 @@ export class Workbench implements Panel {
   viewer:Viewer
   db:DatabasePane
   micro:Micro
-  tab:keyof typeof tabs="analysis"
+  private activeTab:keyof typeof tabs="analysis"
+  private opening?:AbortController
   uri=""
   filter=""
   private remote:VfsNode[]=[]
@@ -30,7 +31,7 @@ export class Workbench implements Panel {
   humanId=""
   pictures=new Map<string,string>()
   private failedPictures=new Map<string,string>()
-  private photoVersion=0
+  private photoRequest?:AbortController
   private pick:VfsNode[]=[]
   private nextImage:number|null=null
   readonly terminal:CaseTerminal
@@ -43,16 +44,45 @@ export class Workbench implements Panel {
     this.viewer=new Viewer(app)
     this.micro=new Micro(app)
   }
+  get tab(){return this.activeTab}
+  set tab(value:keyof typeof tabs){
+    this.opening?.abort()
+    this.selectTab(value)
+  }
+  private selectTab(value:keyof typeof tabs){
+    if(this.activeTab==="file"&&value!=="file")this.viewer.suspend()
+    if(this.activeTab==="human"&&value!=="human")this.clearPhotos()
+    this.activeTab=value
+  }
+  leave(){
+    this.opening?.abort()
+    this.viewer.suspend()
+    this.clearPhotos()
+  }
   async open(ref:Jump){
-    const n=await this.app.file(ref.uri)
-    this.uri=n.uri
-    if(ref.view==="pcap"){this.setTrack("network_pcap","",n.uri)}
-    else if(ref.view==="sqlite"||(!ref.view&&n.kind==="sqlite"&&ref.offset===undefined)){
-      this.tab="sql"
-      await this.db.open(n.uri,ref.table,ref.line)
-    } else {
-      this.tab="file"
-      await this.viewer.open({...ref,uri:n.uri})
+    // A VFS lookup outside the loaded page can finish after a newer, cached file.
+    this.opening?.abort()
+    const request=this.opening=new AbortController(),signal=request.signal
+    try{
+      const n=await this.app.file(ref.uri,signal)
+      if(signal.aborted)return false
+      this.uri=n.uri
+      if(ref.view==="pcap"){
+        this.selectTab("analysis")
+        this.analysis.select("network_pcap","",n.uri)
+      }else if(ref.view==="sqlite"||(!ref.view&&n.kind==="sqlite"&&ref.offset===undefined)){
+        this.selectTab("sql")
+        await this.db.open(n.uri,ref.table,ref.line)
+      }else{
+        this.selectTab("file")
+        await this.viewer.open(ref,n,signal)
+      }
+      return !signal.aborted
+    }catch(e){
+      if(signal.aborted)return false
+      throw e
+    }finally{
+      if(this.opening===request)this.opening=undefined
     }
   }
   setTrack(track:Track,kind="",uri=""){
@@ -75,19 +105,21 @@ export class Workbench implements Panel {
     }
     if(this.filter&&this.app.moreFiles!==null)await this.filterFiles()
     if(this.tab==="sql"&&!this.db.uri&&this.db.sources.length)await this.db.open(this.db.sources[0].uri)
-    if(this.tab==="human") await this.photos()
+    if(this.tab==="human"&&this.app.page==="bench") await this.photos()
   }
   private indexCount=-1
   invalidate(){this.indexCount=-1;this.timeline.invalidate()}
   clearPhotos(){
-    this.photoVersion++
+    this.photoRequest?.abort()
+    this.photoRequest=undefined
     for(const url of this.pictures.values())URL.revokeObjectURL(url)
     this.pictures.clear()
     this.failedPictures.clear()
   }
   get human(){return this.app.humans.find(c=>c.id===this.humanId)||this.app.pending[0]||this.app.humans[0]}
   async photos(){
-    const version=++this.photoVersion
+    this.photoRequest?.abort()
+    const {signal}=this.photoRequest=new AbortController()
     const card=this.human
     this.failedPictures.clear()
     for(const [uri,url] of this.pictures) if(!card?.uris.includes(uri)) {
@@ -97,14 +129,14 @@ export class Workbench implements Panel {
     for(const uri of card.uris){
       if(this.pictures.has(uri))continue
       try{
-        const n=await this.app.file(uri)
-        const url=await this.app.api.image(uri,n.kind)
-        if(version===this.photoVersion&&this.human?.id===card.id)this.pictures.set(uri,url)
+        const n=await this.app.file(uri,signal)
+        const url=await this.app.api.image(uri,n.kind,signal)
+        if(!signal.aborted&&this.human?.id===card.id)this.pictures.set(uri,url)
         else URL.revokeObjectURL(url)
       }catch(e){
-        if(version===this.photoVersion)this.failedPictures.set(uri,message(e))
+        if(!signal.aborted)this.failedPictures.set(uri,message(e))
       }
-      if(version!==this.photoVersion)return
+      if(signal.aborted)return
     }
   }
   rowMenu(kind:string,index:number,x:number,y:number){
@@ -308,6 +340,7 @@ export class Workbench implements Panel {
   }
   async act(a:string,id:string,v:Values,el:HTMLElement){
     const d=this.app,api=d.api
+    if(a==="viewer-close"||a==="db-open")this.opening?.abort()
     if(/^(fact-|analysis-|edr-|clear-facts)/.test(a))return this.analysis.act(a,id,v)
     if(a.startsWith("viewer-"))return this.viewer.act(a,id,v,el)
     if(a.startsWith("time-"))return this.timeline.act(a,id,v)

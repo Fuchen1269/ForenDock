@@ -132,7 +132,7 @@ def servers():
         "server/dify/.env": b"VECTOR_STORE=qdrant\nQDRANT_URL=http://vectors.example.test:6333\nOLLAMA_BASE_URL=http://models.example.test:11434\nMODEL_NAME=westlake-mini\n",
         "server/dify/docker-compose.yml": b"services:\n  api:\n    image: lab/dify:1\n    depends_on: [vectors, model]\n    networks: [backend]\n    ports:\n      - '8001:5001'\n  model:\n    image: ollama/ollama:latest\n    networks: [backend]\n  vectors:\n    image: qdrant/qdrant:latest\n    networks: [backend]\n",
         "server/dify/prompt.txt": "只回答演示手册中的设备编号。".encode(),
-        "server/notes/prompt.md": ("  设备编号核对手册\n"+"西区水位档案 🧭\n"*160+"请核对观测站尾号 086。  ").encode(),
+        "server/notes/prompt.md": ("  设备编号核对手册\n"+"西区水位档案 🧭\n"*180+"请核对观测站尾号 086。  ").encode(),
         "server/vLLM/.env": b'SERVED_MODEL_NAME=westlake-mini\nPORT=8000\nMODE="test #1"\nMODE=offline\n',
         "server/lab/.zsh_history": b": 1704067205:2;ls -la /srv\n: 1704067210:0;docker ps --all\n",
         "server/FastGPT/.env": b"API_BASE_URL=http://models.example.test:8000/v1\nDB_HOST=data.example.test\n",
