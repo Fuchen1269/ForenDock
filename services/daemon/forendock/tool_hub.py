@@ -266,14 +266,14 @@ class ToolHub(ToolRegistry):
 
     @staticmethod
     def _list_volumes(adapter, copy, stamp, details, progress):
-        from .native.fat import is_fat, partitions
+        from .native.fat import partitions
         from .native.headers import disk_summary
 
         size = copy.stat().st_size
         with reader(copy) as stream:
             head = stream.read(65536)
-            layout = {} if is_fat(head[:512]) else disk_summary("raw", head, b"", size)
-            volumes = list(partitions(stream, size, layout))
+            layout = disk_summary("raw", head, b"", size)
+            volumes = list(partitions(stream, size, layout, lambda: progress("invoke", 0)))
         sector = layout.get("sector_size", 512)
         results = []
         for number, offset, length in volumes[:16]:

@@ -47,6 +47,18 @@ def entropy(sample: bytes) -> float:
                       for n in Counter(sample).values()), 4)
 
 
+def is_fat(boot):
+    """Recognize a volume boot sector before interpreting its bootstrap bytes as an MBR."""
+    if (boot[510:512] != b"\x55\xaa" or boot[:1] not in (b"\xeb", b"\xe9")
+            or boot[3:11] in (b"EXFAT   ", b"NTFS    ", b"-FVE-FS-")):
+        return False
+    bps, _, reserved, copies = struct.unpack_from("<HBHB", boot, 11)
+    tagged = boot[54:57] == b"FAT" or boot[82:85] == b"FAT"
+    # Geometry, FAT capacity and the media descriptor are checked by the volume reader.
+    return (bps in (512, 1024, 2048, 4096) and copies in (1, 2) and bool(reserved)) or (
+        tagged and (bps in (512, 1024, 2048, 4096) or copies in (1, 2)))
+
+
 def identify(head: bytes, tail: bytes = b"", suffix="") -> Identification:
     if (head[8:16] == b"\0\0\0\rIHDR" and len(head) >= 33
             and zlib.crc32(head[12:29]) == int.from_bytes(head[29:33], "big")):
@@ -63,6 +75,8 @@ def identify(head: bytes, tail: bytes = b"", suffix="") -> Identification:
         return Identification("wav")
     if tail[-512:-504] == b"conectix":
         return Identification("vhd")
+    if is_fat(head):
+        return Identification("raw", reason="FAT BPB")
     if (head[510:512] == b"\x55\xaa" and (head[512:520] == b"EFI PART"
                                          or any(head[450:510:16]))):
         return Identification("raw", reason="MBR")
@@ -143,6 +157,9 @@ def disk_summary(kind, head, tail, size):
     elif kind == "raw":
         out.update(capacity=size, partitions=[])
         if head[510:512] != b"\x55\xaa":
+            return out
+        if is_fat(head):
+            out.update(scheme="superfloppy", sector_size=int.from_bytes(head[11:13], "little"))
             return out
         out.update(scheme="MBR", sector_size=512)
         for sector in (512, 4096):

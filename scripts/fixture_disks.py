@@ -99,3 +99,56 @@ def fat_image(*, wide=False, gpt=False, bare=False, flaw=""):
     image[data+2*512:data+3*512] = REPORT[:512]
     image[data+6*512:data+5*512+len(REPORT)] = REPORT[512:]
     return bytes(image)
+
+
+def directory_image(*, extra=0, split=False, gbk=False):
+    """Place directory continuations at cluster 9, away from both report fragments."""
+    image = bytearray(fat_image())
+    table = (8+1)*SECTOR
+    data = table+(17+2)*SECTOR
+    start = data+SECTOR
+    length = next(i for i in range(0, SECTOR, 32) if not image[start+i])
+    rows = image[start:start+length]
+    if split:
+        rows[64:64] = (b"\xe5"+bytes(31))*13
+    if gbk:
+        rows.extend(entry("报告".encode("gbk").ljust(8, b" ")+b"CSV", 0))
+    for i in range(extra):
+        rows.extend(entry(f"{i:08d}TXT".encode(), 0))
+    chain = [3]+list(range(9, 9+(len(rows)-1)//SECTOR))
+    for i, cluster in enumerate(chain):
+        next_cluster = chain[i+1] if i < len(chain)-1 else 0xffff
+        struct.pack_into("<H", image, table+2*cluster, next_cluster)
+        offset = data+(cluster-2)*SECTOR
+        image[offset:offset+SECTOR] = rows[i*SECTOR:(i+1)*SECTOR].ljust(SECTOR, b"\0")
+    return bytes(image)
+
+
+def extended_image(flaw=""):
+    """Three logical FAT16 volumes distinguish EBR-relative data from base-relative links."""
+    volume = fat_image(bare=True)
+    base = 8
+    span = base+len(volume)//SECTOR
+    image = bytearray((base+3*span)*SECTOR)
+
+    def record(sector, slot, code, relative, count):
+        pos = sector*SECTOR
+        image[pos+510:pos+512] = b"\x55\xaa"
+        struct.pack_into("<B3xII", image, pos+450+slot*16, code, relative, count)
+
+    record(0, 0, 0x0f, base, 3*span)
+    for i in range(3):
+        cursor = base+i*span
+        length = span-base
+        if (i == 0 and flaw == "overlap") or (i == 2 and flaw == "outside"):
+            length += 1
+        record(cursor, 0, 0x06, base, length)
+        if i < 2:
+            record(cursor, 1, 0x05, (i+1)*span, span*(2-i)+int(flaw == "link"))
+        elif flaw == "cycle":
+            record(cursor, 1, 0x05, span, span)
+        start = (cursor+base)*SECTOR
+        image[start:start+len(volume)] = volume
+    if flaw == "signature":
+        image[base*SECTOR+510] = 0
+    return bytes(image)

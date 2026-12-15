@@ -51,6 +51,8 @@ const fields:Record<string,string>={
   sha256:"SHA-256",path:"逻辑路径",page:"页码",files:"文件数",candidates:"候选数",partial:"部分结果",
   partition:"分区号",cluster:"起始簇",clusters:"簇数",cluster_size:"每簇字节数",data_offset:"数据起点",attributes:"属性位",
   short_name:"短文件名",deferred:"有未自动提取项",invalid_long_name:"长文件名校验失败",command:"命令行",schedule:"调度规则",
+  short_name_hex:"短名原始字节",short_name_codepage:"短名码页",short_name_gbk:"GBK 候选",long_name_offsets:"长名目录项偏移",
+  logical_partitions:"逻辑分区",limit_offset:"预算停止位置",scheme:"分区方案",sector_size:"扇区字节数",
   epoch:"Unix 时间戳",last_write:"最后写入 UTC",reg_type:"注册表类型",value:"值",value_bytes:"值字节数",signed_minutes:"有符号偏移（分）",
   username:"用户名",rid:"RID",rid_offset:"RID 偏移",key_offset:"键偏移",value_offset:"值偏移",synchronized:"序列号一致",
   bins:"数据块",keys_visited:"已遍历键",entries:"结果数",root_cell:"根单元",conflicting_fields:"冲突字段",

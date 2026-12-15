@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 from ..protocol import Fault
 from ..workspace import reader
-from .headers import disk_summary
+from .headers import disk_summary, is_fat
 from .members import Member, publish, verified_stream
 
 AUTO_SIZE = 4*1024**2
@@ -18,6 +18,12 @@ MAX_ENTRIES = 2048
 MAX_FILES = 128
 MAX_CLUSTERS = 131072
 MAX_DEPTH = 16
+MAX_PARTITIONS = 128
+EXTENDED = {"0x05", "0x0f", "0x85"}
+
+
+class ClusterLimit(Exception):
+    """Stop enumeration without mistaking an unfinished file for a complete member."""
 
 
 def read_at(stream, start, size):
@@ -50,15 +56,29 @@ def long_name(slots, short):
     return value or None
 
 
-def short_name(entry):
+def short_name(entry, encoding="cp437"):
     raw = (b"\xe5"+entry[1:11]) if entry[0] == 5 else entry[:11]
-    base = raw[:8].rstrip(b" ").decode("cp437")
-    ext = raw[8:].rstrip(b" ").decode("cp437")
+    base = raw[:8].rstrip(b" ").decode(encoding)
+    ext = raw[8:].rstrip(b" ").decode(encoding)
     if entry[12] & 8:
         base = base.lower()
     if entry[12] & 16:
         ext = ext.lower()
     return base+("."+ext if ext else "")
+
+
+def name_details(entry, offsets):
+    # FAT carries no OEM code page. Keep original bytes, mark the fallback and show a
+    # separately labelled GBK alternative when the short alias is valid in both encodings.
+    info = {"short_name_hex": entry[:11].hex(), "short_name_codepage": "cp437"}
+    if offsets:
+        info["long_name_offsets"] = offsets
+    if entry[0] == 5 or not entry[:11].isascii():
+        try:
+            info["short_name_gbk"] = short_name(entry, "gbk")
+        except UnicodeDecodeError:
+            pass
+    return info
 
 
 @dataclass
@@ -73,6 +93,15 @@ class Walk:
     clusters: int = 0
     partial: bool = False
 
+    def defer(self, reason, offset=None):
+        self.partial = True
+        info = self.volumes[-1]
+        info["partial"] = True
+        if reason not in info["reasons"]:
+            info["reasons"].append(reason)
+        if offset is not None:
+            info.setdefault("limit_offset", offset)
+
     def select(self, item):
         if self.target is not None:
             if item["offset"] != self.target:
@@ -83,8 +112,8 @@ class Walk:
         if (len(self.members) >= MAX_FILES or item["bytes"] > AUTO_SIZE or
                 self.data_bytes+item["bytes"] > TOTAL_SIZE):
             item["on_demand"] = item["bytes"] <= TOTAL_SIZE
-            item["reason"] = "超过自动提取预算"
-            self.partial = True
+            item["reason"] = "超过自动提取预算" if item["on_demand"] else "超过按需提取上限 32 MiB"
+            self.defer(item["reason"])
             return False
         return True
 
@@ -126,7 +155,8 @@ class Volume:
         self.used = set()
         self.cache = {}
         state.volumes.append({"partition": self.number, "format": self.format, "offset": self.start,
-                              "cluster_size": self.cluster_size, "clusters": count, "bytes": total*bps})
+                              "cluster_size": self.cluster_size, "clusters": count, "bytes": total*bps,
+                              "partial": False, "reasons": []})
 
     def read(self, offset, size):
         if offset < 0 or size < 0 or offset+size > self.length:
@@ -157,10 +187,12 @@ class Volume:
             offset = self.cluster_offset(cluster)
             if cluster in self.used:
                 raise Fault("FAT 簇链有环或交叉引用")
+            if self.state.clusters >= MAX_CLUSTERS:
+                reason = "FAT 遍历簇数达到上限"
+                self.state.defer(reason, self.start+offset)
+                raise ClusterLimit(reason)
             self.used.add(cluster)
             self.state.clusters += 1
-            if self.state.clusters > MAX_CLUSTERS:
-                raise Fault("FAT 遍历簇数超限")
             yield offset
             cluster = self.next_cluster(cluster)
             if cluster >= self.mask-7:
@@ -200,32 +232,38 @@ class Volume:
         if parent is None:
             parent = f"p{self.number}"
             cluster = self.root_cluster if self.bits == 32 else None
-        slots, seen = [], set()
+        slots, locations, seen = [], [], set()
         done = False
         for offset, size in self.dir_blocks(cluster):
-            self.state.dir_bytes += size
-            if self.state.dir_bytes > MAX_DIR_BYTES:
-                raise Fault("FAT 目录读取超限")
+            self.state.check()
             if done:
                 continue
-            raw = self.read(offset, size)
+            size_read = min(size, (MAX_DIR_BYTES-self.state.dir_bytes)//32*32)
+            self.state.dir_bytes += size_read
+            raw = self.read(offset, size_read)
             for i in range(0, len(raw), 32):
+                if not i % 4096:
+                    self.state.check()
                 entry = raw[i:i+32]
                 if entry[0] == 0:
                     done = True
                     break
                 if entry[0] == 0xe5:
                     slots.clear()
+                    locations.clear()
                     continue
                 if entry[11] == 0x0f:
                     if entry[0] & 0x40:
                         slots.clear()
+                        locations.clear()
                     if len(slots) < 21:
                         slots.append(entry)
+                        locations.append(self.start+offset+i)
                     continue
                 long = long_name(slots, entry[:11])
                 invalid_lfn = bool(slots and not long)
-                slots.clear()
+                lfn_offsets = locations
+                slots, locations = [], []
                 if entry[11] & 8:
                     continue
                 short = short_name(entry)
@@ -237,8 +275,6 @@ class Volume:
                         or any(ord(c) < 32 for c in name) or len(path) > 1024 or name.casefold() in seen):
                     raise Fault("FAT 目录成员名称不安全或重复")
                 seen.add(name.casefold())
-                if len(self.state.entries) >= MAX_ENTRIES:
-                    raise Fault("FAT 目录项数量超过读取预算")
                 start, length = struct.unpack_from("<HI", entry, 26)
                 if self.bits == 32:
                     start |= (struct.unpack_from("<H", entry, 20)[0] & 0xfff) << 16
@@ -248,20 +284,94 @@ class Volume:
                         "offset": self.start+offset+i, "attributes": entry[11]}
                 if start or directory or length:
                     fact["data_offset"] = self.start+self.cluster_offset(start)
+                    if start in self.used:
+                        raise Fault("FAT 簇链有环或交叉引用")
+                if len(self.state.entries) >= MAX_ENTRIES:
+                    self.state.defer("FAT 目录项数量达到上限", fact["offset"])
+                    done = True
+                    break
                 if invalid_lfn:
                     fact["invalid_long_name"] = True
                 if long:
                     fact["short_name"] = short
+                # Keep display metadata separate so existing member proof records remain reusable.
+                display = name_details(entry, lfn_offsets)
                 self.state.entries.append(fact)
                 if directory:
-                    self.walk(path, start, depth+1)
-                elif self.state.select(fact):
-                    self.file(fact)
+                    fact.update(display)
+                    if depth >= MAX_DEPTH:
+                        fact.update(partial=True, reason="FAT 目录递归层数达到上限")
+                        self.state.defer(fact["reason"], fact["data_offset"])
+                    else:
+                        self.walk(path, start, depth+1)
+                    continue
+                if self.state.select(fact):
+                    try:
+                        self.file(fact)
+                    except ClusterLimit as exc:
+                        fact.update(display, reason=str(exc), on_demand=True)
+                        raise
+                fact.update(display)
+            if not done and size_read < size:
+                self.state.defer("FAT 目录读取字节数达到上限", self.start+offset+size_read)
+                done = True
 
 
-def partitions(stream, size, layout):
+def logical_partitions(stream, container, sector, check):
+    """An EBR volume is relative to that EBR, its link is relative to the extended partition."""
+    base, last = container["start"], container["end"]
+    current, limit = base, last
+    seen, logical = set(), []
+    while True:
+        check()
+        if current in seen or len(seen) >= MAX_PARTITIONS:
+            raise Fault("EBR 链有环或数量超限")
+        if not base <= current <= limit <= last:
+            raise Fault("EBR 链超出扩展分区")
+        seen.add(current)
+        block = read_at(stream, current*sector, 512)
+        if block[510:512] != b"\x55\xaa":
+            raise Fault("EBR 分区表签名无效")
+        link = volume = None
+        for pos in range(446, 510, 16):
+            status, code, rel, length = struct.unpack_from("<B3xB3xII", block, pos)
+            if not code and not rel and not length:
+                continue
+            if status not in (0, 128) or not code or not length or not rel or code == 0xee:
+                raise Fault("EBR 分区记录无效")
+            kind = f"0x{code:02x}"
+            if kind in EXTENDED:
+                if link is not None or base+rel+length-1 > last:
+                    raise Fault("EBR 后继指针重复或越界")
+                link = base+rel, base+rel+length-1
+            else:
+                start = current+rel
+                end = start+length-1
+                if volume is not None or end > limit:
+                    raise Fault("EBR 逻辑分区重复或越界")
+                volume = {"index": 5+len(logical), "type": kind, "start": start, "end": end,
+                          "offset": start*sector, "valid": True, "ebr_offset": current*sector,
+                          "container": container["index"]}
+        if volume is not None:
+            logical.append(volume)
+        if link is None:
+            break
+        current, limit = link
+    # Never hand a filesystem reader an overlapping volume or a sector containing an EBR.
+    ranges = [(n, n) for n in seen]+[(p["start"], p["end"]) for p in logical]
+    previous = base-1
+    for start, end in sorted(ranges):
+        if start <= previous:
+            raise Fault("EBR 与逻辑分区重叠")
+        previous = end
+    return logical
+
+
+def partitions(stream, size, layout, check=lambda: None):
     parts = layout.get("partitions", [])
     sector = layout.get("sector_size", 512)
+    if sector not in (512, 1024, 2048, 4096):
+        raise Fault("扇区大小无效")
     if layout.get("warning"):
         raise Fault(layout["warning"])
     if layout.get("scheme") == "GPT":
@@ -275,41 +385,67 @@ def partitions(stream, size, layout):
     elif any(p["type"] == "0xee" for p in parts):
         raise Fault("保护性 MBR 缺少有效 GPT")
     end = sector
+    extended = None
+    usable = []
     for part in sorted(parts, key=lambda p: p["start"]):
-        if not part["valid"] or part["offset"] < end or len(parts) > 128:
+        check()
+        if (not part["valid"] or part["offset"] < end or len(parts) > MAX_PARTITIONS
+                or part["start"]*sector != part["offset"] or part["start"] > part["end"]
+                or (part["end"]+1)*sector > size):
             raise Fault("分区重叠、越界或数量超限")
         end = (part["end"]+1)*sector
-        yield part["index"], part["offset"], end-part["offset"]
+        if part["type"] in EXTENDED:
+            if extended is not None:
+                raise Fault("MBR 含多个扩展分区")
+            extended = part
+        else:
+            usable.append(part)
+    if extended is not None:
+        logical = logical_partitions(stream, extended, sector, check)
+        if len(usable)+len(logical) > MAX_PARTITIONS:
+            raise Fault("MBR 与逻辑分区数量超限")
+        layout["logical_partitions"] = logical
+        usable.extend(logical)
+    for part in sorted(usable, key=lambda p: p["start"]):
+        yield part["index"], part["offset"], (part["end"]-part["start"]+1)*sector
     if not parts and size >= 512 and layout.get("scheme") != "GPT":
         yield 0, 0, size
 
 
-def is_fat(boot):
-    return (boot[510:512] == b"\x55\xaa" and boot[:1] in (b"\xeb", b"\xe9") and
-            boot[3:11] not in (b"EXFAT   ", b"NTFS    ", b"-FVE-FS-") and
-            (boot[54:57] == b"FAT" or boot[82:85] == b"FAT" or
-             (boot[16] in (1, 2) and boot[11:13] in (b"\0\2", b"\0\4", b"\0\10", b"\0\20"))))
+def fat_volumes(stream, size, layout, check):
+    candidates = []
+    for partition in partitions(stream, size, layout, check):
+        check()
+        if is_fat(read_at(stream, partition[1], 512)):
+            candidates.append(partition)
+    return candidates
 
 
 def scan(ws, node, check, target=None, layout=None):
     state = Walk(check, target)
     check()
     with reader(ws.resolve(node["uri"])) as stream:
-        if node["size"] >= 512 and is_fat(read_at(stream, 0, 512)):
-            layout = {"partitions": []}
         if layout is None:
-            stream.seek(0)
             layout = disk_summary("raw", stream.read(65536), b"", node["size"])
-        candidates = []
-        for partition in partitions(stream, node["size"], layout):
-            check()
-            boot = read_at(stream, partition[1], 512)
-            if is_fat(boot):
-                candidates.append(partition)
-    if candidates:
+        extended = any(p["type"] in EXTENDED for p in layout.get("partitions", []))
+        candidates = [] if extended else fat_volumes(stream, node["size"], layout, check)
+    if candidates or extended:
+        inspected = dict(layout)
         with verified_stream(ws, node, check) as stream:
+            if extended:
+                candidates = fat_volumes(stream, node["size"], inspected, check)
             for partition in candidates:
-                Volume(stream, partition, state).walk()
+                check()
+                volume = Volume(stream, partition, state)
+                try:
+                    volume.walk()
+                except ClusterLimit as exc:
+                    if target is not None and not state.members:
+                        raise Fault(str(exc)) from exc
+        # The initial disk fact references layout. Do not expose EBR results until the
+        # post-read SHA and file identity checks have succeeded.
+        if extended:
+            layout["logical_partitions"] = inspected["logical_partitions"]
     if target is not None and len(state.members) != 1:
         raise Fault("该偏移不对应可提取的 FAT 文件")
     return state
@@ -323,7 +459,7 @@ def analyze(ctx, layout):
     outputs = {n["relative"]: n for n in children}
     ctx.members.extend(children)
     for info in state.volumes:
-        ctx.add("computer", "filesystem", dict(info, deferred=state.partial), offset=info["offset"])
+        ctx.add("computer", "filesystem", dict(info, deferred=info["partial"]), offset=info["offset"])
     for item in state.entries:
         if child := outputs.get(item["path"]):
             item.update(derived=child["uri"], sha256=child["sha256"])
