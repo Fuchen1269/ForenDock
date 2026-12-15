@@ -8,13 +8,13 @@
 
 | 分类 | 参考项 | Tier 0 本机能力与入口 |
 | --- | --- | --- |
-| 计算机与恢复 `computer_binary` | 2 计算机、7 Office、11 二进制、15 哈希、16 数据恢复、18 编码 | `builtin-hex-magic` 只读窗口和派生修复，`builtin-binwalk-lite` 嵌套偏移与切分，`builtin-codec-hash` 哈希与校验，`builtin-codecs` 编码，`builtin-clocks` 时间换算，`builtin-office-meta` 文档属性与媒体，`builtin-os` 系统痕迹，`builtin-ai-model-inspector` 模型头与清单 |
+| 计算机与恢复 `computer_binary` | 2 计算机、7 Office、11 二进制、15 哈希、16 数据恢复、18 编码 | `builtin-hex-magic` 只读窗口和派生修复，`builtin-binwalk-lite` 嵌套偏移与切分，`builtin-codec-hash` 哈希与校验，`builtin-codecs` 编码，`builtin-clocks` 时间换算，`builtin-office-meta` 文档属性与媒体，`builtin-os` 系统痕迹，同赛道支持 FAT 镜像、Windows Hive 与 EVTX，`builtin-ai-model-inspector` 模型头与清单 |
 | 手机 `mobile_forensics` | 1 手机、5 模拟器 | `builtin-android-parser` ABX 与应用包，`builtin-ios-backup` 路径映射，`builtin-harmony-parser` HAP 和 RDB，`builtin-sqlite-recovery` 删除残留候选 |
 | 服务器与数据库 `server_database` | 6 数据库管理、8 终端、24 服务器、27 数据库工具 | `builtin-sqlite-workbench` 同案只读关联与资金核算，`builtin-ops-topology` 运维配置与站点，`builtin-llm-vectordb` 模型服务与向量库文档，`builtin-rdbms-domestic` 达梦、人大金仓等配置与 SQL 转储结构 |
 | 程序分析 `reverse_program` | 9 逆向、17 PE 资源、19 编程、23 Python、25 脚本 | `builtin-pe-elf-cff` PE/ELF/DEX/APK 静态结构、节熵和导入分类，`builtin-crypto-recipes` 短输入已知参数校验 |
-| 加密容器 `crypto_container` | 10 解密、14 容器、28 密码工具 | `builtin-volume-detector` ZIP 加密标记、BitLocker、LUKS 与高熵候选，支持登记复核结论和独立明文回流 |
+| 加密容器 `crypto_container` | 10 解密、14 容器、28 密码工具 | `builtin-volume-detector` ZIP 加密标记、BitLocker、LUKS 与高熵候选，支持登记复核结论、选定 ZIP 交互解压和独立明文回流 |
 | 网络流量 `network_pcap` | 13 流量分析 | `builtin-pcap-engine` 协议统计、DNS、TLS SNI、HTTP 对象重组与会话复核 |
-| 车联网与媒体 `iov_aigc` | 20 音频、22 车联网、29 元数据与 AI 鉴伪 | `builtin-iov-can-edr` VIN、矩阵解码与碰撞状态，`builtin-ai-authenticity` 来源声明、生成指纹和统计网格，`builtin-audio-inspector` WAV 结构与能量摘要 |
+| 车联网与媒体 `iov_aigc` | 20 音频、22 车联网、29 元数据与 AI 鉴伪 | `builtin-iov-can-edr` VIN、ASC/candump/BLF 矩阵解码与碰撞状态，`builtin-ai-authenticity` 来源声明、生成指纹和统计网格，`builtin-audio-inspector` WAV 结构与能量摘要，文件查看器提供 Canvas 语谱图 |
 | 仿真 `simulation` | 3 系统仿真、4 虚拟机、26 服务器仿真 | `builtin-sim-planner` 生成 QEMU COW 和 VMware 受保护磁盘预演配置 |
 
 内置微工具支持 MD5、SHA-1/256/512、CRC32、CRC64-ECMA、Base16/32/58/64/85、Hex、URL、Unicode、ROT13、Unix、FILETIME、WebKit、Cocoa 与 ISO 8601。XOR、RC4、AES 和 DES 用于独立短输入校验，不能使用线索池或批量导入检材。已登记的标准加密 ZIP 可通过桌面或交互终端对单个归档输入已知口令。不会使用线索池试密、收集系统认证文件或重置登录信息。
@@ -34,7 +34,7 @@
 | 车联网与媒体 | `exiftool` 读机型、拍摄时间和 GPS | — |
 | 仿真 | `qemu-img` 读取镜像格式与容量信息 | `qemu-nbd`、`qemu-system-x86_64`、`tmux` |
 
-`tools run` 只接受已登记 URI。模板校验格式，创建并核验临时副本，按固定参数和 15 秒超时运行，再检查副本身份。模板输出最多保留前 64 KiB，派生报告带工具、来源和截断标记。没有对应模板的同族程序只显示状态。这里不挂载文件系统、不执行样本或任意命令行。
+`tools run` 只接受已登记 URI。模板校验格式，创建并核验临时副本，按固定参数和 15 秒超时运行，再检查副本身份。普通模板保留前 64 KiB 输出，`tsk-fls` 按分区分别限 64 KiB，派生报告带工具、来源和截断标记。没有对应模板的同族程序只显示状态。这里不挂载文件系统、不执行样本或任意命令行。
 
 ## Tier 1B · 桌面工具与回流
 

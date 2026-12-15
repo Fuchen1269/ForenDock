@@ -14,11 +14,15 @@
 
 v2 由项目中心路由。请求顶层 auth 来自本地描述文件，桌面并发请求可另带 project 校验当前案件，切换后过期请求会失败。项目级凭据只允许操作绑定案件，不能切案、代答人工问题、修改全局配置或启动外部工具。案件目录与项目根目录的描述文件生命周期不同。上例仅示意方法字段，实际由客户端自动封装鉴权。
 
-处理任务按 discover → fingerprint → analyze → publish 推进。JOB_PROGRESS 含任务 id、状态、阶段、百分比与计数，job.get 提供阶段耗时。长任务通过 job.list 和 job.get 查询，case.import 的 wait 最多等待 20 秒。analysis.search 返回可绑定检材 URI 和偏移的赛道实体，partial 表示完整记录保存在本地案件清单中。
+处理任务按 discover → fingerprint → analyze → publish 推进。JOB_PROGRESS 含任务 id、状态、阶段、百分比与计数，job.get 提供阶段耗时。长任务通过 job.list 和 job.get 查询，case.import 的 wait 最多等待 20 秒。`analysis.search` 返回可定位的赛道实体。`partial` 可表示采样、格式解析或响应大小受限。若 `data.detail_paged=true`，使用 `analysis.detail(id,cursor)` 读取完整的索引记录。游标从 0 开始，`total` 与 `next` 按 Unicode 字符计数。按页拼接 `text` 后再解析 JSON。每页都要复核本案来源，切案或来源过期后丢弃未拼完的结果。
+
+`disk.extract(uri,offset,wait)` 的 `offset` 是当前镜像内已索引的 FAT 文件目录项字节偏移，来自 `disk_entry` 实体。服务重新遍历并校验相应条目，拒绝目录和未登记的偏移。`archive.unlock` 限本地交互客户端选定一个 ZIP 并提供一次已知口令，MCP 与案件级 Agent 不可调用。两种任务成功后返回成员与分析进度，可按任务 ID 查询。口令不随任务保存，解压任务无法直接重试。
+
+右栏 `agent.command` 解析 `text`，可携带 `current` 供 URI 参数 `@current` 使用。返回的类型化操作由当前桌面会话发起。解压命令会单独提示输入。命令文本不交给系统 shell。
 
 vfs.list 可选 kinds 数组至多八个格式标识，检索只返回当前版本。JOB_PROGRESS 的 stages 为已完成阶段的毫秒数，dependencies 记录关联文件数，related 记录补查文件数，layers 为并行批次。普通 human.list 先列待办，再列历史，human.ask 传 1 至 4 个不同的本案图片 URI，第一个是主图，image_sha256 按相同顺序给出摘要。
 
-tools.run 与 tools.launch 可选 background。对大文件自动返回 {queued,job}，预览仍直接返回。轮询 job.get，完成后 artifact_path 指向已生成的交接文件或派生报告，output_uri 可用于定位报告。
+tools.run 与 tools.launch 可选 background。对大文件自动返回 {queued,job}，预览仍直接返回。轮询 job.get，完成后 artifact_path 指向已生成的交接文件或派生报告，output_uri 可用于定位报告。`tools.launch` 默认预览，`prepare=true` 生成独立工作副本和交接清单，`execute=true` 需要显式绑定可用路径，受[工具策略](../../docs/TOOLCHAIN.md)限制。
 
 clue.add 与 agent.task 支持可选 qid、uri、offset、line、table、entity。除题号外的位置参数需要 URI，实体须与原件、偏移及行号匹配。非空位置返回在 location 对象内，证据摘要单列 sha256。clue.list 和 agent.list 可用 qid 筛选。
 
