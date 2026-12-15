@@ -7,11 +7,40 @@ from collections import defaultdict
 from graphlib import TopologicalSorter
 from pathlib import Path, PurePosixPath
 
+from .mobile.context import ATTACHMENT_DIRS, report_path
 from .protocol import Fault
 
 SQLITE_SIDECARS = ("-wal", "-journal", "-shm")
 CAN_EXT = {".asc", ".log", ".csv", ".candump", ".blf"}
 FILE_ID = re.compile(r"[a-fA-F0-9]{40}")
+
+
+MEDIA_SUFFIXES = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".mov", ".mp4", ".gif", ".dng",
+                  ".webp", ".tiff", ".m4v", ".avi", ".3gp", ".bmp"}
+
+
+def mobile_root(path, node):
+    if path.name.lower() == "photos.sqlite":
+        return path.parent.parent if path.parent.name.lower() == "photodata" else path.parent
+    if report_path(node):
+        return path.parent
+    return None
+
+
+def mobile_attachment(path):
+    return (path.suffix.lower() in MEDIA_SUFFIXES | {".pdf", ".doc", ".docx", ".zip"}
+            or any(p.lower() in ATTACHMENT_DIRS for p in path.parent.parts))
+
+
+def attachment_for(target, root, path):
+    if not path.is_relative_to(root) or target == path:
+        return False
+    relative = path.relative_to(root)
+    if target.name.lower() == "photos.sqlite":
+        return relative.suffix.lower() in MEDIA_SUFFIXES
+    if len(relative.parts) == 1:
+        return path.suffix.lower() in MEDIA_SUFFIXES | {".pdf", ".doc", ".docx", ".zip"}
+    return relative.parts[0].lower() in ATTACHMENT_DIRS
 
 
 def ios_root(path):
@@ -116,7 +145,8 @@ class AnalysisGraph:
                 link(log, matrices[folder])
         for folder, group in manifests.items():
             for manifest in group:
-                link(manifest, payloads[folder])
+                path = Path(manifest["path"])
+                link(manifest, [*payloads[folder], *sidecars.pop(path, [])])
         for path, sides in sidecars.items():
             with ws.lock:
                 db = ws.db.execute("""SELECT * FROM nodes WHERE path=? AND kind='sqlite'
@@ -124,7 +154,44 @@ class AnalysisGraph:
             if db:
                 link(dict(db), sides)
 
+        self._mobile(ws, check, include, link)
         self._prepare()
+
+    def _mobile(self, ws, check, include, link):
+        # Only the case index is consulted. A late relative file also invalidates
+        # its registered report or Photos.sqlite, including an existing WAL group.
+        changed = {Path(n["path"]): n for n in self.nodes.values()}
+        if not any(mobile_root(p, n) is not None or mobile_attachment(p) for p, n in changed.items()):
+            return
+        with ws.lock:
+            targets = ws.db.execute("""SELECT * FROM nodes WHERE is_current=1 AND area='raw_evidence'
+                AND (lower(name)='photos.sqlite' OR lower(name) LIKE '%.json' OR lower(name) LIKE '%.jsonl'
+                OR lower(name) LIKE '%.html' OR lower(name) LIKE '%.htm' OR lower(name) LIKE '%.csv'
+                OR lower(name) LIKE '%.tsv' OR lower(name) LIKE '%.xlsx')""").fetchall()
+        folders = {}
+        for row in targets:
+            check()
+            target = Path(row["path"])
+            root = mobile_root(target, dict(row))
+            if root is None or (target not in changed and not any(attachment_for(target, root, p) for p in changed)):
+                continue
+            if root not in folders:
+                prefix = str(root / "_")[:-1]
+                upper = prefix[:-1] + chr(ord(os.sep) + 1)
+                with ws.lock:
+                    folders[root] = [dict(r) for r in ws.db.execute("""SELECT * FROM nodes
+                        WHERE is_current=1 AND area='raw_evidence' AND path>=? AND path<? ORDER BY path""",
+                                                                   (prefix, upper))]
+            refs = []
+            for ref in folders[root]:
+                path = Path(ref["path"])
+                if attachment_for(target, root, path) and include(ref):
+                    refs.append(ref)
+                if (row["kind"] == "sqlite" and target not in changed and path.parent == target.parent
+                        and path.name in {target.name + s for s in SQLITE_SIDECARS} and include(ref)):
+                    refs.append(ref)
+            known = {n["uri"] for n in self.inputs[row["uri"]]}
+            link(dict(row), [n for n in refs if n["uri"] not in known])
 
     def _members(self, batch):
         folders = defaultdict(list)
@@ -145,8 +212,15 @@ class AnalysisGraph:
                                     and ios_root(PurePosixPath(n["relative"])) == directory)
                     self.inputs[node["uri"]] = refs
 
+        for node in batch:
+            path = PurePosixPath(node["relative"])
+            if (root := mobile_root(path, node)) is not None:
+                self.inputs[node["uri"]].extend(n for n in batch if n["source"] == node["source"]
+                                                 and attachment_for(path, root, PurePosixPath(n["relative"])))
+
     def _prepare(self):
         for uri in self.nodes:
+            self.inputs[uri].sort(key=lambda n: n["relative"])
             parents = [n["uri"] for n in self.inputs[uri] if n["uri"] in self.nodes]
             self.sorter.add(uri, *parents)
             self.edges += len(self.inputs[uri])

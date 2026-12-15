@@ -74,6 +74,7 @@ class _Row:
     key: dict
     values: dict
     first_seen: int
+    rowid: int | None = None
 
 
 @dataclass(slots=True)
@@ -130,7 +131,7 @@ def _read_table(db, name, info, rows, index, row_limit, budget):
             if budget.remaining_bytes < 0:
                 return "byte_limit"
             budget.rows -= 1
-            rows[identity] = _Row(key, values, index)
+            rows[identity] = _Row(key, values, index, record[0] if alias else None)
     finally:
         db.text_factory = old_factory
         db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, old_limit)

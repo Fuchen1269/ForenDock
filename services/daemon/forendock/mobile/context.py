@@ -68,7 +68,8 @@ def classify_source(node, files=None):
     elif ios_manifest or has_manifest or {"ios", "iphone", "mobilesync"}.intersection(dirs) or base in {
             "photos.sqlite", "sms.db"} or any(p.startswith("appdomain") for p in dirs):
         platform = "ios"
-    elif {"harmony", "harmonyos", "ohos", "鸿蒙"}.intersection(dirs) or base.endswith((".hap", ".rdb")):
+    elif ({"harmony", "harmonyos", "ohos", "鸿蒙", "el1", "el2", "kvstore"}.intersection(dirs)
+          or base.endswith((".hap", ".rdb")) or base.startswith("backup_info")):
         platform = "harmony"
     elif ("android" in dirs or package or space != "unknown" or base in {"packages.xml", "build.prop"}
           or node.get("kind") in {"abx", "apk", "axml", "dex"}):
@@ -107,3 +108,24 @@ def classify_source(node, files=None):
     group = [node.get("source"), str(origin.parent), main_name]
     context["source_group"] = node.get("source_group") or hashlib.sha256(encode(group)).hexdigest()[:24]
     return context
+
+
+REPORT_SUFFIXES = {".csv", ".tsv", ".xlsx", ".html", ".htm", ".json", ".jsonl"}
+ATTACHMENT_DIRS = {"attachments", "media", "files", "photos", "video_files", "voice_messages",
+                   "audio_files", "stickers", "附件"}
+
+
+def report_path(node, context=None):
+    path = PurePosixPath(node["relative"].lower())
+    if path.suffix not in REPORT_SUFFIXES:
+        return False
+    if path.name == "result.json":
+        return True
+    dirs = set(path.parent.parts)
+    if dirs & ATTACHMENT_DIRS:
+        return False
+    platform = (context or classify_source(node))["platform"]
+    return (platform in {"report", "desktop_export", "android", "ios"}
+            or bool(dirs & {"mobile", "exports", "export", "reports", "vendor", "competition"})
+            or any(word in path.name for word in ("chat", "report", "export", "messages", "报告", "导出"))
+            or path.suffix in {".xlsx", ".tsv"})
