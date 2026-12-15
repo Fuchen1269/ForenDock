@@ -50,12 +50,14 @@ export class Workbench implements Panel {
     this.selectTab(value)
   }
   private selectTab(value:keyof typeof tabs){
+    if(this.activeTab==="analysis"&&value!=="analysis")this.analysis.cancel()
     if(this.activeTab==="file"&&value!=="file")this.viewer.suspend()
     if(this.activeTab==="human"&&value!=="human")this.clearPhotos()
     this.activeTab=value
   }
   leave(){
     this.opening?.abort()
+    this.analysis.cancel()
     this.viewer.suspend()
     this.clearPhotos()
   }

@@ -15,6 +15,7 @@ const labels:Record<string,string>={
   llm_service:"模型服务",compose_service:"服务编排",service_link:"服务依赖",prompt:"提示词配置",document:"向量库文档",vector_store:"向量存储",vector_index:"向量索引",
   rdbms:"数据库实例",database:"SQLite 表",sql_dump:"SQL 结构",ledger:"资金流水",startup:"启动项",web:"站点配置",proxy:"反向代理",panel:"宝塔面板",
   panel_site:"建站记录",docker:"Docker 容器",cron:"定时计划",timezone:"系统时区",history:"操作统计",
+  environment:"部署环境",environment_entry:"环境变量",web_directive:"站点指令",
   pe:"PE 文件画像",imports:"导入表",section:"节表熵值",elf:"ELF 文件画像",apk:"APK 包结构",dex:"DEX 常量与校验",network_literals:"网络常量",
   capture:"流量概览",dns:"DNS 查询",tcp:"TCP 会话",tls_sni:"TLS 主机名",http_file:"重组 HTTP 文件",traffic_review:"流量复核信号",
   pcap_note:"PCAPNG 注释与系统信息",stream_limit:"流量读取限制",
@@ -27,7 +28,7 @@ const kinds:Record<Track,string[]>={
   computer:["model","model_manifest","ollama","local_chat","os","boot_log","connection","shortcut","registry","registry_value",
     "registry_run","sam_rid","evtx","windows_event","office","pdf","disk","filesystem","disk_entry","embedded_signature","review"],
   mobile:["abx","ios_file","ios_backup","harmony_module","arkdata","residual","sqlite_pages","android_build","android_package","android_boot"],
-  server:["service_link","llm_service","compose_service","prompt","document","vector_store","vector_index","rdbms","ledger","panel_site","web","proxy","docker","startup","database","cron","cron_entry","history","history_entry"],
+  server:["service_link","llm_service","compose_service","prompt","document","vector_store","vector_index","rdbms","ledger","panel_site","panel","web","proxy","docker","startup","database","cron","cron_entry","history","history_entry","environment","environment_entry","web_directive"],
   binary_program:["pe","section","imports","elf","apk","dex","network_literals"],
   network_pcap:["capture","traffic_review","http_file","pcap_note","dns","tls_sni","tcp","stream_limit"],
   iov_can:["edr","can_summary","can_review","can_pending","can_frame","blf_frame","tbox","dbc"],
@@ -71,6 +72,10 @@ const fields:Record<string,string>={
   roots:"文档根目录",route:"路由",upstream:"反向代理目标",documents:"文档数",
   chunk:"数据块",label:"标签",language:"语言",translated_label:"本地化标签",omitted:"未收录条数",
   interface:"接口序号",section:"段序号",omitted_annotations:"未收录注释数",
+  environment:"部署变量",environment_count:"共计变量",unindexed:"未展开项",unindexed_lines:"待复核行或条目序号",
+  environment_partial:"序号未全部列出",mounts:"挂载映射",mount_count:"挂载总数",mounts_partial:"部分挂载",directives:"站点指令",
+  working_dir:"工作目录",hostname:"主机名",verb:"命令类型",commands:"按序记录",schedules:"调度时间",key:"键名",
+  timestamp_line:"时间戳行",timestamp_text:"原始时间标记",duration_seconds:"命令耗时（秒）",source_line:"原始记录",
 }
 const flags:Record<string,string>={rate_change:"频率突变",jump:"信号跳变",range:"超出量程",unknown_id:"未知帧 ID",out_of_order:"时间倒序",short_payload:"载荷短于 DBC"}
 const frameGroup=(e:Entity)=>JSON.stringify([e.uri,e.data.channel,e.data.id])
@@ -129,18 +134,36 @@ export class Analysis {
   next:number|null=null
   matrixUri=""
   signal=""
-  private rev=0
+  private request?:AbortController
   constructor(app:Desk) {this.app=app}
+  cancel(){
+    this.request?.abort()
+    this.request=undefined
+  }
   select(track:Track,kind="",uri="") {
+    this.cancel()
     Object.assign(this,{track,kind,uri,term:"",next:null,entries:[],signal:"",matrixUri:""})
   }
-  async load(append=false) {
-    const rev=++this.rev
-    const page=await this.app.api.page("analysis.search",{track:this.track,kind:this.kind||undefined,
-      filter:this.term,uri:this.uri||undefined,cursor:append?(this.next??0):0},append?64:Math.max(this.track==="iov_can"?200:80,this.entries.length))
-    if(rev!==this.rev) return
-    this.entries=append?[...this.entries,...page.items]:page.items
-    this.next=page.next
+  async load(append=false,reset=false) {
+    this.cancel()
+    const request=this.request=new AbortController(),{signal}=request
+    if(reset){
+      this.entries=[]
+      this.next=null
+      this.app.paint()
+    }
+    try{
+      const page=await this.app.api.page("analysis.search",{track:this.track,kind:this.kind||undefined,
+        filter:this.term,uri:this.uri||undefined,cursor:append?(this.next??0):0},
+        append?64:Math.max(this.track==="iov_can"?200:80,this.entries.length),signal)
+      if(signal.aborted)return
+      this.entries=append?[...this.entries,...page.items]:page.items
+      this.next=page.next
+    }catch(error){
+      if(!signal.aborted)throw error
+    }finally{
+      if(this.request===request)this.request=undefined
+    }
   }
   private priority(e:Entity) {
     const rank=kinds[this.track].indexOf(e.type)
@@ -256,7 +279,8 @@ export class Analysis {
       </div>
       <div class="bench-scroll" data-scroll="results-${this.track}-${this.kind}-${this.term}">
         ${this.chart()}${this.deployments()}${sorted.map(e=>this.card(e))}
-        ${this.entries.length===0&&empty(this.app.busy.length?"正在生成赛道索引":"此范围暂无解析结果",this.app.totalFiles?"选择其他类型或清除筛选":button("import","导入检材","upload"),"search")}
+        ${this.entries.length===0&&(this.request?empty("正在读取索引…"):
+          empty(this.app.busy.length?"正在生成赛道索引":"此范围暂无解析结果",this.app.totalFiles?"选择其他类型或清除筛选":button("import","导入检材","upload"),"search"))}
         ${this.next!==null&&button("analysis-more","加载更多","down","","full")}
       </div>
     </div>`
@@ -341,7 +365,7 @@ export class Analysis {
         }
       }
     }
-    await this.load(action==="analysis-more")
-    this.app.paint()
+    try{await this.load(action==="analysis-more",action!=="analysis-more")}
+    finally{this.app.paint()}
   }
 }

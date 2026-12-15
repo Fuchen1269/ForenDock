@@ -6,6 +6,7 @@ import {h,icon,button,ib,empty,fileIcon,size,option,badge,submit,message} from "
 
 const hex=(n:number,width=2)=>n.toString(16).toUpperCase().padStart(width,"0")
 const textFile=(name:string,kind:string)=>["xml","json","jsonl","text"].includes(kind)||
+  /^\.env\./i.test(name)||
   /\.(?:txt|md|csv|tsv|asc|log|dbc|json[5l]?|ndjson|xml|ini|conf|reg|env|properties|ya?ml|service|sql|pl|candump)$/i.test(name)
 
 // Adjacent pages use the same boundary for a given byte position, even in reverse.
@@ -112,7 +113,7 @@ export class Viewer {
     this.paused=false
     this.uri=item.uri
     if(!this.openTabs.includes(this.uri))this.openTabs=[...this.openTabs.slice(-6),this.uri]
-    this.mode=ref.view==="hex"?"hex":ref.view==="text"?"text":fileIcon(item.kind)==="image"&&!item.badges?.includes("repair")?"image":
+    this.mode=ref.view==="hex"?"hex":ref.view==="text"||ref.line?"text":fileIcon(item.kind)==="image"&&!item.badges?.includes("repair")?"image":
       textFile(item.name,item.kind)?"text":"hex"
     this.offset=0;this.focusAt=ref.offset??0;this.line=ref.line??0
     this.encodingKnown=false

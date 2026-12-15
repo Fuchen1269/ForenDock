@@ -11,38 +11,46 @@ from ..board import SENSITIVE
 from ..protocol import Fault
 
 LIMIT = 512 * 1024
-ALLOWED_VERBS = frozenset("cd ls pwd cat grep find tar cp mv rm echo docker nginx systemctl crontab date whoami tail head".split())
+ALLOWED_VERBS = frozenset(("cd ls pwd cat grep find tar cp mv rm echo docker nginx systemctl crontab "
+                           "date whoami tail head df du uname uptime stat").split())
 SERVICE_KEYS = {"HOST", "PORT", "MODEL", "MODEL_NAME", "VECTOR_STORE", "EMBEDDING_MODEL",
                 "SERVED_MODEL_NAME", "OLLAMA_HOST", "OLLAMA_MODELS", "OLLAMA_BASE_URL",
                 "QDRANT_URL", "CHROMA_HOST", "CHROMA_PORT", "VLLM_ENDPOINT", "API_BASE_URL",
-                "DB_HOST", "DB_PORT", "REDIS_HOST", "REDIS_PORT", "DIFY_PORT", "FASTGPT_PORT"}
+                "DB_HOST", "DB_PORT", "REDIS_HOST", "REDIS_PORT", "DIFY_PORT", "FASTGPT_PORT",
+                "APP_HOST", "APP_PORT", "SERVER_HOST", "SERVER_PORT", "HTTP_PORT", "HTTPS_PORT"}
 RUNTIME_KEYS = SERVICE_KEYS | {"TZ", "LANG", "LC_ALL", "PATH", "MODE", "APP_ENV", "APP_NAME", "VERSION",
                                "NODE_ENV", "LOG_LEVEL", "WORKERS", "DEBUG", "BIND_ADDRESS", "DATA_DIR",
-                               "VECTOR_DIM", "MAX_TOKENS", "CUDA_VISIBLE_DEVICES", "REGION"}
+                               "VECTOR_DIM", "MAX_TOKENS", "CUDA_VISIBLE_DEVICES", "REGION", "PYTHONPATH",
+                               "APP_VERSION", "MODEL_PATH", "MAX_MODEL_LEN", "WEB_CONCURRENCY", "DB_NAME",
+                               "OLLAMA_NUM_PARALLEL", "COMPOSE_PROJECT_NAME", "COMPOSE_PROFILES"}
 MAX_RECORDS = 512
 
 
-def environment(rows):
+def environment(rows, *, docker=False):
     """Keep source ordering, duplicate assignments and quoted values, without expanding variables."""
-    entries = []
+    entries, review = [], []
     count = 0
     for line, raw in enumerate(rows, 1):
-        if not isinstance(raw, str):
-            continue
-        k, sep, v = raw.lstrip().removeprefix("export ").partition("=")
-        k = k.rstrip()
-        if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k):
-            continue
+        k, sep, v = raw.partition("=") if isinstance(raw, str) else ("", "", "")
+        if not docker:
+            k = re.sub(r"^export[ \t]+", "", k.strip())
+            if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k):
+                continue
         count += 1
-        if (k not in RUNTIME_KEYS or len(entries) >= MAX_RECORDS or len(v) > 2048
-                or not re.fullmatch(r"[\w.\-+=/: ,#'\"\[\]]*", v) or SENSITIVE.search(v)):
+        if (not sep or k not in RUNTIME_KEYS or len(entries) >= MAX_RECORDS or len(v) > 2048
+                or not re.fullmatch(r"[\w.\-+=/: ,#'\"\[\]$\\{};\t]*", v) or SENSITIVE.search(v)):
+            if len(review) < MAX_RECORDS:
+                review.append(line)
             continue
         entries.append({"line": line, "key": k, "value": v})
-    return {"environment": entries, "environment_count": count, "unindexed": count-len(entries)}
+    return {"environment": entries, "environment_count": count, "unindexed": count-len(entries),
+            "unindexed_lines": review, "environment_partial": count > len(entries)+len(review)}
 
 
 def config_type(name):
     name = "/" + name.lower().lstrip("/")
+    if name.endswith(".env") or PurePosixPath(name).name.startswith(".env."):
+        return "environment"
     if name.endswith("/etc/timezone"):
         return "timezone"
     if name.endswith(("/.bash_history", "/.zsh_history", "/.ash_history")):
@@ -85,10 +93,16 @@ def mount_rows(doc):
             for bind in obj["Binds"]:
                 if not isinstance(bind, str):
                     continue
-                parts = bind.split(":", 2)
-                if len(parts) >= 2:
-                    yield None, {"Type": "bind", "Source": parts[0], "Destination": parts[1],
-                                 "Mode": parts[2] if len(parts) > 2 else ""}
+                # A Windows drive letter is part of the path, not a field separator.
+                start = 2 if re.match(r"^[A-Za-z]:[/\\]", bind) else 0
+                split = bind.find(":", start)
+                if split > 0:
+                    target = bind[split+1:]
+                    start = 2 if re.match(r"^[A-Za-z]:[/\\]", target) else 0
+                    end = target.find(":", start)
+                    yield None, {"Type": "bind", "Source": bind[:split],
+                                 "Destination": target if end == -1 else target[:end],
+                                 "Mode": "" if end == -1 else target[end+1:]}
 
 
 def docker(raw):
@@ -97,19 +111,18 @@ def docker(raw):
     env = cfg["Env"] if isinstance(cfg.get("Env"), list) else []
     data = {"name": safe_name(doc.get("Name")), "image": safe_name(cfg.get("Image")),
             "hostname": safe_name(cfg.get("Hostname")), "working_dir": safe_name(cfg.get("WorkingDir")),
-            **environment(env)}
-    data["environment_count"] = len(env)
-    data["unindexed"] = len(env)-len(data["environment"])
+            **environment(env, docker=True)}
     mounts = []
     mount_count = 0
     for dest, mount in mount_rows(doc):
         mount_count += 1
         if not isinstance(mount, dict) or len(mounts) >= MAX_RECORDS:
             continue
-        mapping = {"Destination": dest, **mount}
+        mapping = {"Destination": dest, **object_of(mount.get("Spec")), **mount}
         row = {k: v for k, v in mapping.items()
                if k in {"Type", "Source", "Destination", "Target", "Name", "Driver", "Mode", "Propagation",
-                        "RW", "ReadOnly"} and (type(v) is bool or safe_name(v, r"[\w .:/\\,\-]{1,1024}"))}
+                        "RW", "ReadOnly"} and (type(v) is bool or (k == "Mode" and v == "") or
+                                              safe_name(v, r"[\w .:/\\,\-()]{1,1024}"))}
         if row:
             mounts.append(row)
     data.update(mounts=mounts, mount_count=mount_count, mounts_partial=len(mounts) != mount_count)
@@ -141,9 +154,10 @@ def command_entry(line, number, *, scheduled=False):
     words = line.split()
     verb = words[0].rsplit("/", 1)[-1] if words else ""
     entry = {"line": number, "verb": verb if verb in ALLOWED_VERBS else "other"}
-    ordinary = (verb in ("ls", "pwd", "date", "cd", "whoami", "head", "tail") or
+    ordinary = (verb in ("ls", "pwd", "date", "cd", "whoami", "head", "tail", "df", "du", "uname", "uptime", "stat") or
                 words[:2] in (["docker", "ps"], ["docker", "images"], ["systemctl", "status"]) or
-                (scheduled and len(words) == 1 and words[0].startswith("/")))
+                (scheduled and words and words[0].startswith("/") and
+                 all(w in ("--daily", "--weekly", "--monthly", "--quiet", "--verbose") for w in words[1:])))
     if ordinary and re.fullmatch(r"[\w .:/,+\t\-]{1,2048}", line) and not SENSITIVE.search(line):
         entry["command"] = line
     else:
@@ -156,18 +170,18 @@ def history(text):
     pending = None
     for number, line in enumerate(text.splitlines(), 1):
         if re.fullmatch(r"#\d{9,11}", line):
-            pending = int(line[1:])
+            pending = (int(line[1:]), number, line)
             continue
         if not line.strip():
             continue
         extended = re.fullmatch(r": (\d{1,11}):(\d{1,10});(.*)", line)
         if extended:
-            pending = int(extended[1])
+            pending = (int(extended[1]), number, line[:extended.start(3)])
             line = extended[3]
         item = command_entry(line, number)
         if pending is not None:
-            item["epoch"] = pending
-            stamps.append(pending)
+            item["epoch"], item["timestamp_line"], item["timestamp_text"] = pending
+            stamps.append(item["epoch"])
             pending = None
         if extended:
             item["duration_seconds"] = int(extended[2])
@@ -205,6 +219,8 @@ def cron(name, text):
         entry["schedule"] = " ".join(fields[:n])
         if system:
             entry["user"] = safe_name(fields[n])
+        if "command" in entry and (not system or entry["user"]):
+            entry["source_line"] = line
         rows.append(entry)
     return {"count": count, "schedules": [row["schedule"] for row in rows], "entries": rows,
             "partial": count > len(rows)}
@@ -218,8 +234,10 @@ def config(name, raw):
         raise Fault("配置超过自动读取上限")
     text = raw.decode("utf-8-sig", "replace")
     value = text.strip()
-    info = {"file": str(PurePosixPath(name))[-256:], "type": kind}
-    if kind == "timezone":
+    info = {"file": str(PurePosixPath(name)), "type": kind}
+    if kind == "environment":
+        info.update(environment(text.splitlines()))
+    elif kind == "timezone":
         info["zone"] = safe_name(value, r"[A-Za-z0-9_+/-]{1,80}")
     elif kind == "panel":
         if name.lower().endswith("port.pl"):

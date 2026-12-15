@@ -164,6 +164,7 @@ def server_tar() -> bytes:
         }),
         "var/lib/docker/containers/a01/hostconfig.json": json.dumps({
             "PortBindings": {"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "8080"}]}}),
+        "srv/demo/.env.production": 'APP_NAME="演示站点"\nAPP_PORT=8181\nAPP_PORT=8282\n',
     }
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w") as archive:

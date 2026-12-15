@@ -56,6 +56,32 @@ function bench(nodes,api={}){
   delete globalThis.document
 }
 
+{
+  const pending=[]
+  const work=bench([],{page:(_method,args,_cap,signal)=>new Promise(resolve=>pending.push({args,signal,resolve}))})
+  const scope=work.analysis
+  work.tab="analysis"
+  scope.entries=[{type:"llm_service"}]
+  scope.next=13
+  const a=scope.act("analysis-kind","environment_entry",{})
+  assert.equal(scope.entries.length,0)
+  assert.equal(scope.next,null)
+  const b=scope.act("analysis-kind","web_directive",{})
+  assert.ok(pending[0].signal.aborted)
+  pending[1].resolve({items:[{type:"web_directive"}],next:null})
+  await b
+  pending[0].resolve({items:[{type:"late"}],next:27})
+  await a
+  assert.deepEqual(scope.entries,[{type:"web_directive"}])
+  assert.equal(scope.next,null)
+  const c=scope.load()
+  work.tab="file"
+  assert.ok(pending[2].signal.aborted)
+  pending[2].resolve({items:[],next:1})
+  await c
+  assert.deepEqual(scope.entries,[{type:"web_directive"}])
+}
+
 for(const encoding of ["utf-8","utf-16le","utf-16be"]){
   const utf8=encoding==="utf-8"
   const encode=s=>{

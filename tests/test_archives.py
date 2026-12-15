@@ -26,7 +26,7 @@ class ArchiveTest(unittest.TestCase):
         for sample, kind in [(server_tar(), "tar"), (gzip.compress(server_tar()), "gzip")]:
             data = Archive().scan(io.BytesIO(sample), kind)
             configs = data["configs"]
-            self.assertEqual(len(configs), 9)
+            self.assertEqual(len(configs), 10)
             self.assertEqual(configs[0]["zone"], "Asia/Shanghai")
             self.assertEqual(configs[1]["ports"], [8080])
             self.assertEqual(configs[2]["hosts"], ["docs.example.test"])
@@ -41,6 +41,8 @@ class ArchiveTest(unittest.TestCase):
             self.assertEqual(configs[3]["entries"][0]["command"], "/opt/run-report")
             self.assertEqual(configs[4]["commands"][0]["epoch"], 1704067200)
             self.assertEqual(configs[4]["commands"][1]["command"], "ls /srv")
+            self.assertEqual(configs[9]["file"], "srv/demo/.env.production")
+            self.assertEqual([e["value"] for e in configs[9]["environment"]], ['"演示站点"', "8181", "8282"])
 
     def test_configuration_variants_and_limits(self):
         mounts = config("config.v2.json", b'{"MountPoints":{"/app":{"Source":"/lab/app","RW":false}},'
@@ -54,6 +56,25 @@ class ArchiveTest(unittest.TestCase):
         result = config(".bash_history", b"ls -l\n"*520)
         self.assertTrue(result["partial"])
         self.assertEqual((len(result["commands"]), result["count"]), (512, 520))
+
+    def test_mount_and_schedule_sources(self):
+        doc = {"Config": {"Env": ["MODE=one", "MODE=two", "DEBUG=", "malformed"]},
+               "HostConfig": {"Binds": [r"D:\Data Folder:C:\reports:ro"]},
+               "MountPoints": {"/archive": {"Spec": {"Type": "volume", "Source": "west",
+                                                     "Target": "/archive", "ReadOnly": True}}}}
+        data = config("config.v2.json", json.dumps(doc).encode())
+        self.assertEqual([e["value"] for e in data["environment"]], ["one", "two", ""])
+        self.assertEqual(data["unindexed_lines"], [4])
+        self.assertEqual(data["mounts"][0]["Target"], "/archive")
+        self.assertEqual(data["mounts"][1], {"Type": "bind", "Source": r"D:\Data Folder",
+                                              "Destination": r"C:\reports", "Mode": "ro"})
+        task = "  05\t08  * * 1-5  analyst  /opt/report  --daily   "
+        item, = config("etc/cron.d/reports", task.encode())["entries"]
+        self.assertEqual((item["user"], item["source_line"], item["command"]),
+                         ("analyst", task, "/opt/report  --daily   "))
+        line, = config(".bash_history", b"#1704067200\n  df -h  \n")["commands"]
+        self.assertEqual((line["timestamp_line"], line["timestamp_text"], line["line"], line["command"]),
+                         (1, "#1704067200", 2, "  df -h  "))
 
     def test_metadata_only(self):
         docs = [config("config.v2.json", b'{"Config":{"Env":["OTHER=HIDDEN"]}}'),

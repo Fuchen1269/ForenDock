@@ -69,6 +69,7 @@ networks:
                 self.assertEqual([r["value"] for r in mode], ['"test #1"', "offline"])
                 self.assertEqual(facts("history")[0]["commands"][0],
                                  {"line": 1, "epoch": 1704067205, "duration_seconds": 2,
+                                  "timestamp_line": 1, "timestamp_text": ": 1704067205:2;",
                                   "verb": "ls", "command": "ls -la /srv"})
                 self.assertEqual(facts("history_entry")[1]["command"], "docker ps --all")
                 events = s.call("analysis.timeline", {"track": "server", "filter": ".zsh_history"})["data"]
@@ -113,10 +114,35 @@ networks:
             finally:
                 service.close()
 
+    def test_deployment_and_site_line_numbers_with_partial_input(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            service = Service(tmp)
+            self.addCleanup(service.close)
+            sample = service.ws.imports/".env.production"
+            raw = "  export\tAPP_NAME = '西区'  \nMODEL_PATH=${DATA_DIR}/west\nAPP_PORT=8100\n".encode()
+            sample.write_bytes(raw+b"APP_PORT=9999")
+            site = service.ws.imports/"nginx.conf"
+            site.write_bytes(b"server {\n  listen 8100;\n  root /srv/west;\n}\n")
+            with patch("forendock.analyzers.server.LIMIT", len(raw)+12):
+                job = service.engine.submit(service.ws.imports, wait=True)["data"]
+            self.assertEqual(job["warnings"], 0)
+            def facts(kind):
+                return service.engine.index.search(kind=kind)["data"]["items"]
+            env, = facts("llm_service")
+            self.assertTrue(env["data"]["partial"])
+            self.assertEqual(env["data"]["endpoints"]["APP_PORT"], 8100)
+            self.assertEqual([(f["line"], f["data"]["value"]) for f in facts("environment_entry")],
+                             [(1, " '西区'  "), (2, "${DATA_DIR}/west"), (3, "8100")])
+            self.assertEqual([(f["line"], f["data"]["key"]) for f in facts("web_directive")],
+                             [(2, "listen"), (3, "root")])
+            self.doCleanups()
+
     def test_no_credentials_in_environment(self):
         values = service_env("API_BASE_URL=http://a:x@demo.test:3322/view?ignored=yes\nPRIVATE=unused", "demo")
         self.assertEqual(values["endpoints"]["API_BASE_URL"], {"host": "demo.test", "port": 3322,
                                                                "scheme": "http"})
         self.assertEqual(values["unindexed"], 2)
+        self.assertEqual(values["unindexed_lines"], [1, 2])
         self.assertNotIn("a:x@", json.dumps(values))
         self.assertEqual(db_config("my.cnf", "port=3306\nOTHER=unused")["properties"], {"port": 3306})

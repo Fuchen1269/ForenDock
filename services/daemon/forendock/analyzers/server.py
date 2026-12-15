@@ -10,7 +10,7 @@ import struct
 from urllib.parse import urlsplit
 
 from ..board import SENSITIVE
-from ..native.configs import LIMIT, SERVICE_KEYS, environment, port, safe_name
+from ..native.configs import LIMIT, SERVICE_KEYS, config_type, environment, port, safe_name
 from ..native.database import database, minor_units, money
 from ..protocol import Fault, encode
 
@@ -27,7 +27,7 @@ KEYS = {"port", "port_num", "mysql_port", "rpc_port", "tcpport", "db_name", "ins
 
 def assignments(text):
     for line in text.splitlines():
-        key, sep, value = line.strip().removeprefix("export ").partition("=")
+        key, sep, value = re.sub(r"^export[ \t]+", "", line.strip()).partition("=")
         if sep and len(key) <= 80:
             yield key.strip(), value.split("#", 1)[0].strip().strip("\"'")[:320]
 
@@ -321,10 +321,16 @@ def analyze(ctx):
         csv_ledger(ctx)
     if name in DB_NAMES:
         ctx.add(TRACK, "rdbms", db_config(name, text))
-    if name == ".env" or name.endswith(".env"):
-        env = service_env(ctx.read(LIMIT).decode("utf-8-sig", "replace"), rel)
-        env["partial"] = ctx.node["size"] > LIMIT
+    if config_type(name) == "environment":
+        raw = ctx.read(LIMIT+1)
+        partial = len(raw) > LIMIT
+        if partial:
+            raw = raw[:LIMIT].rpartition(b"\n")[0]
+        env = service_env(raw.decode("utf-8-sig", "replace"), rel)
+        env["partial"] = partial or env["environment_partial"]
         ctx.add(TRACK, "llm_service", env)
+        for row in env["environment"]:
+            ctx.add(TRACK, "environment_entry", row, line=row["line"])
     if name in ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"):
         entries = compose(ctx.read(2**20).decode("utf-8-sig", "replace"))
         for item in entries:

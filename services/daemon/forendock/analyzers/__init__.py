@@ -7,7 +7,7 @@ from ..workspace import reader
 from . import ai_forensics, binary_program, computer, iov_can, mobile, network_pcap, server
 
 OPERATORS = (computer, mobile, server, binary_program, iov_can, ai_forensics)
-VERSION = "3.16"
+VERSION = "3.17"
 DISKS = {"raw", "qcow2", "vmdk", "vhd", "vhdx", "ewf"}
 
 
@@ -15,12 +15,13 @@ def analyze(ctx):
     node, path, uri = ctx.node, ctx.path, ctx.node["uri"]
     match, head, tail = headers.examine(path)
     kind = match.kind
+    config_kind = configs.config_type(node["relative"])
     track = ("mobile" if kind in {"abx", "apk", "axml", "dex"} else
              "binary_program" if kind in {"pe", "elf"} else
              "network_pcap" if kind in {"pcap", "pcapng"} else
              "iov_can" if kind == "blf" else
              "ai_forensics" if kind in {"png", "jpeg", "gif", "tiff", "bmp", "wav"} else
-             "server" if configs.config_type(node["relative"]) or kind == "sqlite" else "computer")
+             "server" if config_kind or kind == "sqlite" else "computer")
     entropy = headers.entropy(head)
     ctx.add(track, "signature", {"format": kind, "basis": match.reason, "entropy": entropy,
                                  "prefix_damage": bool(match.repair)})
@@ -55,7 +56,7 @@ def analyze(ctx):
         ctx.add(track, "archive", data)
         if data["encrypted"]:
             ctx.flag("ZIP 目录标记为加密")
-    elif configs.config_type(node["relative"]):
+    elif config_kind and config_kind != "environment":
         with reader(path) as f:
             info = configs.config(node["relative"], f.read(configs.LIMIT+1))
         ctx.add("server", info["type"], info)
@@ -63,6 +64,9 @@ def analyze(ctx):
         if info["type"] in ("history", "cron"):
             for row in info.get("commands", info.get("entries", [])):
                 ctx.add("server", info["type"]+"_entry", row, line=row["line"])
+        if info["type"] == "web":
+            for row in info["directives"]:
+                ctx.add("server", "web_directive", row, line=row["line"])
     if head[3:11] == b"-FVE-FS-" or head.startswith(b"LUKS\xba\xbe"):
         ctx.flag("磁盘加密容器标记")
     elif kind == "unknown" and len(head) >= 4096 and entropy > 7.85:
