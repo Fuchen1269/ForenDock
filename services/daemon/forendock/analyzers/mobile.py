@@ -5,190 +5,24 @@ import hashlib
 import json
 import plistlib
 import re
-import struct
 import zipfile
+from copy import copy
+from functools import partial
 from pathlib import PurePosixPath
 
-from ..board import SENSITIVE
+from ..dependencies import SQLITE_SIDECARS, check_rollback_journal, wal_companion
+from ..mobile.history import snapshot_schema
+from ..mobile.pages import MAX_PAGES, MAX_ROWS, leaf_candidates, record, residuals, varint
+from ..mobile.sqlite_wal import materialize_wal_snapshot, scan_group, sqlite_group, wal_records
+from ..mobile.store import MobileStore
 from ..native.archives import safe_path, zip_preflight
-from ..native.database import database, schema
+from ..native.database import check_sidecars
+from ..native.members import verified_stream
 from ..protocol import Fault
 from ..workspace import reader
 from .computer import xml_root
 
 TRACK = "mobile"
-MAX_PAGES = 2048
-MAX_ROWS = 100
-
-
-def varint(buf, offset):
-    integer = 0
-    for i in range(9):
-        if offset >= len(buf):
-            raise ValueError
-        byte = buf[offset]
-        offset += 1
-        if i == 8:
-            return integer*256 + byte, offset
-        integer = integer*128 + (byte & 127)
-        if byte < 128:
-            return integer, offset
-    raise ValueError
-
-
-def record(page, at, encoding):
-    size, pos = varint(page, at)
-    rowid, pos = varint(page, pos)
-    end = pos + size
-    if not 2 <= size <= 8192 or end > len(page):
-        raise ValueError
-    header_size, field = varint(page, pos)
-    base = pos + header_size
-    if not 2 <= header_size <= 256 or base > end:
-        raise ValueError
-    values, body = [], base
-    while field < base:
-        code, field = varint(page, field)
-        if code in (10, 11) or len(values) >= 64:
-            raise ValueError
-        n = (0, 1, 2, 3, 4, 6, 8, 8, 0, 0)[code] if code < 10 else (code-12)//2
-        if body + n > end:
-            raise ValueError
-        data = page[body:body+n]
-        body += n
-        if code == 0:
-            value = None
-        elif code <= 6:
-            value = int.from_bytes(data, "big", signed=True)
-        elif code == 7:
-            value = repr(struct.unpack(">d", data)[0])
-        elif code <= 9:
-            value = code-8
-        elif code % 2:
-            value = data.decode(encoding)
-            if not all(c.isprintable() or c in "\t\r\n" for c in value):
-                raise ValueError
-            if SENSITIVE.search(value):
-                value = {"review_bytes": n, "cell_offset": body-n-at}
-        else:
-            value = {"blob_bytes": n}
-        values.append(value)
-    if body != end or field != base or not any(isinstance(v, str) and len(v) >= 3 for v in values):
-        raise ValueError
-    return rowid, values
-
-
-def leaf_candidates(page, num, file_offset, origin, encoding="utf8"):
-    """Read intact cells on free leaf pages. On live pages inspect only unallocated space."""
-    hdr = 100 if num == 1 else 0
-    if len(page) < hdr+8 or page[hdr] != 13:
-        return
-    free, count, start = struct.unpack_from(">HHH", page, hdr+1)
-    start = start or 65536
-    pointers = hdr + 8
-    if not pointers + 2*count <= start <= len(page):
-        return
-    if origin in ("freelist", "wal_frame"):
-        for i in range(count):
-            pos = struct.unpack_from(">H", page, pointers+2*i)[0]
-            if pos < start:
-                continue
-            try:
-                rowid, fields = record(page, pos, encoding)
-            except ValueError:
-                continue
-            yield {"page": num, "offset": file_offset + pos, "region": origin,
-                   "rowid": str(rowid), "values": fields, "confidence": "record_candidate"}
-        return
-    ranges = [(pointers+2*count, start, "unallocated")]
-    seen = set()
-    while free and free not in seen and start <= free <= len(page)-4:
-        seen.add(free)
-        nxt, size = struct.unpack_from(">HH", page, free)
-        if size < 4 or free+size > len(page):
-            break
-        ranges.append((free+4, free+size, "freeblock"))
-        free = nxt
-    for a, b, source in ranges:
-        for match in re.finditer(rb"[\x20-\x7e\xc2-\xf4\x80-\xbf]{8,400}", page[a:b]):
-            try:
-                text = match[0].decode(encoding)
-            except UnicodeError:
-                continue
-            if text.isprintable() and len(text.strip()) >= 6 and not SENSITIVE.search(text):
-                yield {"page": num, "offset": file_offset+a+match.start(), "region": source,
-                       "text": text, "confidence": "fragment_only"}
-
-
-def residuals(stream, size):
-    head = stream.read(100)
-    if not head.startswith(b"SQLite format 3\0") or len(head) != 100:
-        raise Fault("SQLite 页头损坏")
-    width = int.from_bytes(head[16:18], "big")
-    width = 65536 if width == 1 else width
-    if not 512 <= width <= 65536 or width & (width-1):
-        raise Fault("SQLite 页大小无效")
-    total = size // width
-    trunk, count = struct.unpack_from(">II", head, 32)
-    encoding = {1: "utf8", 2: "utf-16le", 3: "utf-16be"}.get(int.from_bytes(head[56:60], "big"), "utf8")
-    visited, leaves, rows = set(), [], []
-
-    def get(n):
-        stream.seek((n-1)*width)
-        return stream.read(width)
-
-    while 1 < trunk <= total and trunk not in visited and len(visited) < MAX_PAGES:
-        visited.add(trunk)
-        block = get(trunk)
-        nxt, n = struct.unpack_from(">II", block)
-        if n > (width-8)//4:
-            break
-        for idx in struct.unpack_from(f">{n}I", block, 8):
-            if idx not in visited and 1 < idx <= total:
-                visited.add(idx)
-                leaves.append(idx)
-            if len(visited) >= MAX_PAGES:
-                break
-        trunk = nxt
-    pages = leaves + [i for i in range(1, min(total, MAX_PAGES)+1) if i not in visited]
-    inspected = 0
-    for num in pages[:MAX_PAGES]:
-        origin = "freelist" if num in visited else "live"
-        inspected += 1
-        for row in leaf_candidates(get(num), num, (num-1)*width, origin, encoding):
-            rows.append(row)
-            if len(rows) >= MAX_ROWS:
-                break
-        if len(rows) >= MAX_ROWS:
-            break
-    return {"page_size": width, "pages": total, "free_pages": count, "inspected": inspected,
-            "partial": inspected < total or len(rows) == MAX_ROWS, "candidates": rows}
-
-
-def wal_records(stream):
-    header = stream.read(32)
-    if len(header) != 32 or header[:4] not in (b"7\x7f\x06\x82", b"7\x7f\x06\x83"):
-        raise Fault("WAL 文件头无效")
-    width = int.from_bytes(header[8:12], "big")
-    if not 512 <= width <= 65536 or width & (width-1):
-        raise Fault("WAL 页大小无效")
-    rows, frames = [], 0
-    for _ in range(MAX_PAGES):
-        frame = stream.read(24)
-        if len(frame) != 24 or frame[8:16] != header[16:24]:
-            break
-        offset = stream.tell()
-        page = stream.read(width)
-        if len(page) != width:
-            break
-        frames += 1
-        for row in leaf_candidates(page, int.from_bytes(frame[:4], "big"), offset, "wal_frame"):
-            rows.append(dict(row, frame=frames))
-            if len(rows) >= MAX_ROWS:
-                break
-        if len(rows) >= MAX_ROWS:
-            break
-    return {"frames": frames, "candidates": rows, "verified_commit": False}
 
 
 def json5_object(raw):
@@ -218,6 +52,12 @@ def json5_object(raw):
     return data
 
 
+def _schema(path):
+    check_sidecars(path)
+    with materialize_wal_snapshot(path, None) as db:
+        return snapshot_schema(db)
+
+
 def harmony(ctx):
     with reader(ctx.path) as f:
         zip_preflight(f)
@@ -241,7 +81,7 @@ def harmony(ctx):
                         derived = ctx.ws.derive(ctx.node["uri"], f"arkdata-{i}.rdb",
                                                 lambda o: o.write(raw), "sqlite",
                                                 metadata={"member": entry.filename})
-                        info = schema(ctx.ws.resolve(derived["uri"]))
+                        info = _schema(ctx.ws.resolve(derived["uri"]))
                         ctx.add(TRACK, "arkdata", dict(info, derived=derived["uri"], member=entry.filename))
                 elif "/preferences/" in entry.filename and entry.file_size <= 2**18:
                     raw = z.read(entry)
@@ -251,23 +91,83 @@ def harmony(ctx):
 
 
 def ios(ctx):
+    check_sidecars(ctx.path)
+    with materialize_wal_snapshot(ctx.path, None) as db:
+        _ios_files(ctx, db)
+
+
+def _ios_files(ctx, db):
+    if "Files" not in snapshot_schema(db)["tables"]:
+        return
     lookup = {n["name"].lower(): n["uri"] for n in ctx.files}
-    with database(ctx.path) as (db, tables, _):
-        if "Files" not in tables:
-            return
-        rows = db.execute("SELECT fileID, domain, relativePath, flags FROM Files ORDER BY fileID LIMIT 5000")
-        for line, (id, domain, relative, flags) in enumerate(rows, 1):
-            if not isinstance(id, str) or not re.fullmatch("[0-9a-fA-F]{40}", id):
-                continue
-            if not isinstance(domain, str) or not isinstance(relative, str):
-                continue
-            match = hashlib.sha1(f"{domain}-{relative}".encode(), usedforsecurity=False).hexdigest()
-            ctx.add(TRACK, "ios_file", {"file_id": id, "domain": domain[:240], "path": relative[:400],
-                                        "flags": flags, "name_verified": match == id.lower(),
-                                        "mapped_uri": lookup.get(id.lower())}, line=line)
+    rows = db.execute("SELECT fileID, domain, relativePath, flags FROM Files ORDER BY fileID LIMIT 5000")
+    for line, (id, domain, relative, flags) in enumerate(rows, 1):
+        if not isinstance(id, str) or not re.fullmatch("[0-9a-fA-F]{40}", id):
+            continue
+        if not isinstance(domain, str) or not isinstance(relative, str):
+            continue
+        match = hashlib.sha1(f"{domain}-{relative}".encode(), usedforsecurity=False).hexdigest()
+        ctx.add(TRACK, "ios_file", {"file_id": id, "domain": domain[:240], "path": relative[:400],
+                                    "flags": flags, "name_verified": match == id.lower(),
+                                    "mapped_uri": lookup.get(id.lower())}, line=line)
 
 
-def analyze(ctx):
+def _emit_pages(ctx, info, wal=None):
+    candidates = info.pop("candidates")
+    ctx.add(TRACK, "sqlite_pages", dict(info, candidates=len(candidates)))
+    for item in candidates:
+        offset = item.get("offset", 0)
+        if wal and item["region"].startswith("wal_"):
+            # Entity offsets address the main node. WAL byte ranges belong to the companion.
+            item = dict(item, wal_uri=wal["uri"])
+            offset = 0
+        ctx.add(TRACK, "residual", item, offset=offset)
+
+
+def _analyze_wal(ctx, wal, on_snapshot):
+    from . import VERSION
+
+    check_rollback_journal(ctx.path)
+    names = {ctx.node["name"] + suffix for suffix in SQLITE_SIDECARS}
+    files = [f for f in ctx.files if f["name"] in names]
+    expected = ctx.node["sha256"], wal["sha256"]
+    with sqlite_group(ctx.path, ctx.ws.resolve(wal["uri"]), expected=expected, check=ctx.check) as group:
+        history = group.replay()
+        pages = scan_group(group, history)
+        summary = {k: history[k] for k in ("db_sha256", "wal_sha256", "wal_status", "verified_commit",
+                                          "first_comparable_commit", "replayed_commits", "partial")}
+        summary.update(wal_uri=wal["uri"], commits=len(history["commits"]), frames=len(history["frames"]),
+                       events=len(history["events"]), unverified_frames=sum(
+                           not frame["verified_commit"] for frame in history["frames"]))
+        ctx.add(TRACK, "sqlite_wal_history", summary)
+        physical = [r for r in pages["candidates"] if r["tier"] != "committed_wal_history"]
+        _emit_pages(ctx, pages, wal)
+        # A partial WAL prefix is history only. Do not publish it as a current ledger or chat.
+        if not group.info["partial"]:
+            group.advance(len(history["commits"]))
+            snapshot = copy(ctx)
+            snapshot.path = group.path
+            name = ctx.node["name"].lower()
+            with group.connection() as db:
+                info = snapshot_schema(db)
+                ctx.add("server", "database", info)
+                if name == "manifest.db":
+                    _ios_files(ctx, db)
+                if name.endswith(".rdb"):
+                    ctx.add(TRACK, "arkdata", info)
+            if on_snapshot:
+                on_snapshot(snapshot)
+
+    check_rollback_journal(ctx.path)
+    observations = history["events"] + physical
+    # Publish only after the engine has rechecked all inputs, in the same transaction as the facts.
+    ctx.on_publish.append(partial(MobileStore(ctx.ws).publish_run, ctx.node, observations,
+                                  files=files, parser_version=VERSION, check=ctx.check,
+                                  summary=dict(summary, snapshots=history["snapshots"],
+                                               boundaries=history["commits"])))
+
+
+def analyze(ctx, *, on_snapshot=None):
     name, kind = ctx.node["name"].lower(), ctx.node["kind"]
     rel = ctx.node["relative"].lower()
     if name in {"info.plist", "manifest.plist"}:
@@ -275,6 +175,9 @@ def analyze(ctx):
         fields = ("Device Name", "Product Type", "Product Version", "IsEncrypted",
                   "Last Backup Date", "Version", "Build Version")
         ctx.add(TRACK, "ios_backup", {k: str(doc[k])[:200] for k in fields if k in doc})
+    if kind == "sqlite" and (wal := wal_companion(ctx.node, ctx.files)):
+        _analyze_wal(ctx, wal, on_snapshot)
+        return
     if kind == "sqlite" and name == "manifest.db":
         ios(ctx)
     if name == "build.prop":
@@ -295,12 +198,14 @@ def analyze(ctx):
     if name.endswith((".hap", ".app")) and kind == "zip":
         harmony(ctx)
     if name.endswith(".rdb") and kind == "sqlite":
-        ctx.add(TRACK, "arkdata", schema(ctx.path))
+        ctx.add(TRACK, "arkdata", _schema(ctx.path))
     chat = ("chat" in name or "message" in name or "mobile/" in rel or name.endswith(".rdb"))
     if chat and (kind == "sqlite" or name.endswith("-wal")) and name != "manifest.db":
-        with reader(ctx.path) as stream:
-            info = wal_records(stream) if name.endswith("-wal") else residuals(stream, ctx.node["size"])
-        candidates = info.pop("candidates")
-        ctx.add(TRACK, "sqlite_pages", dict(info, candidates=len(candidates)))
-        for item in candidates:
-            ctx.add(TRACK, "residual", item, offset=item["offset"])
+        with verified_stream(ctx.ws, ctx.node, ctx.check) as stream:
+            if name.endswith("-wal"):
+                # The standalone stream has no main file. Verification belongs to the DB operator.
+                info = wal_records(stream)
+                info["scope"] = "standalone_wal"
+            else:
+                info = residuals(stream, ctx.node["size"], check=ctx.check)
+        _emit_pages(ctx, info)

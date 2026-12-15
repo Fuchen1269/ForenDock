@@ -9,12 +9,32 @@ from pathlib import Path, PurePosixPath
 
 from .protocol import Fault
 
+SQLITE_SIDECARS = ("-wal", "-journal", "-shm")
 CAN_EXT = {".asc", ".log", ".csv", ".candump", ".blf"}
 FILE_ID = re.compile(r"[a-fA-F0-9]{40}")
 
 
 def ios_root(path):
     return path.parent.parent if path.parent.name.lower() == path.name[:2].lower() else path.parent
+
+
+def wal_companion(node, files):
+    """Only pair an exact registered sibling, including logical paths in a container."""
+    def location(item):
+        return (PurePosixPath(item["relative"]) if item["source"] else Path(item["path"]))
+
+    db = location(node)
+    for item in files:
+        if item["source"] == node["source"] and location(item) == db.with_name(db.name + "-wal"):
+            return item
+    return None
+
+
+def check_rollback_journal(path):
+    # A WAL snapshot cannot resolve a concurrent rollback journal.
+    journal = path.with_name(path.name + "-journal")
+    if journal.is_symlink() or (journal.exists() and journal.stat().st_size):
+        raise Fault("同时存在 WAL 和回滚日志，无法确认一致快照")
 
 
 class AnalysisGraph:
@@ -39,7 +59,7 @@ class AnalysisGraph:
         for n in batch:
             p = Path(n["path"])
             if (p.suffix.lower() in CAN_EXT | {".dbc"} or n["kind"] == "blf" or p.name.lower() == "manifest.db"
-                    or p.name.endswith(("-wal", "-journal")) or n["kind"] == "sqlite"):
+                    or p.name.endswith(SQLITE_SIDECARS) or n["kind"] == "sqlite"):
                 folders.add(p.parent)
             if FILE_ID.fullmatch(p.name):
                 folders.add(ios_root(p))
@@ -64,7 +84,8 @@ class AnalysisGraph:
                     OR lower(name) LIKE '%.log' OR lower(name) LIKE '%.csv' OR lower(name) LIKE '%.candump'
                     OR lower(name) LIKE '%.blf' OR kind='blf'
                     OR lower(name)='manifest.db' OR length(name)=40 OR name LIKE '%-wal'
-                    OR name LIKE '%-journal' OR kind='sqlite') ORDER BY path""", (prefix, upper)).fetchall()
+                    OR name LIKE '%-journal' OR name LIKE '%-shm' OR kind='sqlite')
+                    ORDER BY path""", (prefix, upper)).fetchall()
             for row in rows:
                 check()
                 p = Path(row["path"])
@@ -77,8 +98,8 @@ class AnalysisGraph:
                         logs[folder].append(item)
                     elif p.name.lower() == "manifest.db":
                         manifests[folder].append(item)
-                    if p.name.endswith(("-wal", "-journal")) and include(item):
-                        sidecars[p.with_name(p.name.rsplit("-", 1)[0])].append(item)
+                    if p.name.endswith(SQLITE_SIDECARS) and (main := p.name.rsplit("-", 1)[0]) and include(item):
+                        sidecars[p.with_name(main)].append(item)
                 if FILE_ID.fullmatch(p.name) and ios_root(p) == folder and include(item):
                     payloads[folder].append(item)
 
@@ -117,7 +138,8 @@ class AnalysisGraph:
                     self.inputs[node["uri"]] = [n for n in items if n["name"].lower().endswith(".dbc")
                                                  and n["kind"] != "blf"]
                 elif node["kind"] == "sqlite":
-                    refs = [n for n in items if n["name"] in (name+"-wal", name+"-journal")]
+                    companions = {name + suffix for suffix in SQLITE_SIDECARS}
+                    refs = [n for n in items if n["name"] in companions]
                     if name.lower() == "manifest.db":
                         refs.extend(n for n in batch if n["source"] == parent and FILE_ID.fullmatch(n["name"])
                                     and ios_root(PurePosixPath(n["relative"])) == directory)

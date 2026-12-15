@@ -13,7 +13,7 @@ from graphlib import TopologicalSorter
 from pathlib import Path
 
 from . import analyzers
-from .dependencies import AnalysisGraph
+from .dependencies import AnalysisGraph, check_rollback_journal, wal_companion
 from .entities import AnalysisContext, EntityIndex
 from .microtools import HASHES, checksum
 from .native.headers import examine
@@ -510,7 +510,12 @@ class ProcessingCore:
         if cache and cache["stamp"] == node["stamp"]:
             try:
                 if node["kind"] == "sqlite":
-                    check_sidecars(path)
+                    if wal_companion(node, files):
+                        check_rollback_journal(path)
+                        for ref in files:
+                            self.ws.resolve(ref["uri"])
+                    else:
+                        check_sidecars(path)
                 for output in cache["outputs"]:
                     self.ws.resolve(output)
                 if self.ws.get("analysis", uri, {}).get("revision") == cache_key:
@@ -542,6 +547,8 @@ class ProcessingCore:
             self.index.publish(node, {"facts": ctx.facts, "flags": ctx.flags,
                                       "revision": None if warning else cache_key})
             if not warning:
+                for publish_batch in ctx.on_publish:
+                    publish_batch()
                 outputs = self.ws.outputs(uri)
                 self.ws.put("cache", cache_key, {"stamp": node["stamp"], "outputs": outputs})
         return False, warning

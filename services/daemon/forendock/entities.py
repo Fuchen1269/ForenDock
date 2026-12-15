@@ -22,6 +22,7 @@ class AnalysisContext:
         self.ws, self.node, self.files, self.check = ws, node, files, check
         self.path = ws.resolve(node["uri"])
         self.facts, self.flags, self.members = [], [], []
+        self.on_publish = []
 
     def read(self, limit):
         from .workspace import reader

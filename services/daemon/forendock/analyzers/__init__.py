@@ -1,14 +1,23 @@
 """Offline analysis operators. Facts are stored locally and paged as bounded entities."""
 from __future__ import annotations
 
+from ..dependencies import wal_companion
 from ..native import archives, configs, database, fat, headers, media
 from ..workspace import reader
 
 from . import ai_forensics, binary_program, computer, iov_can, mobile, network_pcap, server
 
 OPERATORS = (computer, mobile, server, binary_program, iov_can, ai_forensics)
-VERSION = "3.17"
+VERSION = "3.18"
 DISKS = {"raw", "qcow2", "vmdk", "vhd", "vhdx", "ewf"}
+
+
+def _snapshot_operators(ctx):
+    # All legacy SQLite consumers see only this immutable working copy.
+    for operator in OPERATORS:
+        if operator is not mobile:
+            ctx.check()
+            operator.analyze(ctx)
 
 
 def analyze(ctx):
@@ -43,6 +52,10 @@ def analyze(ctx):
             if info := media.media_metadata(f):
                 ctx.add("ai_forensics", "exif", info)
     if kind == "sqlite":
+        if not match.repair and wal_companion(node, ctx.files):
+            ctx.head, ctx.tail = head, tail
+            mobile.analyze(ctx, on_snapshot=_snapshot_operators)
+            return
         ctx.add("server", "database", database.schema(path))
     if kind in ("pcap", "pcapng"):
         network_pcap.analyze(ctx, path)

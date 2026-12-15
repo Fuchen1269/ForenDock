@@ -1,0 +1,378 @@
+"""Inspect static SQLite groups. Only the private snapshot is ever written."""
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+import struct
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from ..protocol import Fault, encode
+from ..workspace import fingerprint, reader
+from .history import History
+from .pages import ENCODINGS, leaf_candidates, page_schema, residuals
+
+MAX_DB = 1024**3
+MAX_WAL = 128 * 1024**2
+MAX_FRAMES = 32768
+
+
+def wal_checksum(data, big_endian, s0=0, s1=0):
+    """WAL checksums use pairs of native-order words, stored big-endian on disk."""
+    if len(data) % 8:
+        raise ValueError("WAL checksum requires whole pairs of 32-bit words")
+    for x, y in struct.iter_unpack(">II" if big_endian else "<II", data):
+        s0 = (s0 + x + s1) & 0xffffffff
+        s1 = (s1 + y + s0) & 0xffffffff
+    return s0, s1
+
+
+def _width(n):
+    return 512 <= n <= 65536 and not n & (n - 1)
+
+
+def _header(db):
+    if db is None:
+        return None, 0
+    size = db.seek(0, 2)
+    db.seek(0)
+    head = db.read(100)
+    width = int.from_bytes(head[16:18], "big")
+    width = 65536 if width == 1 else width
+    if (len(head) < 100 or not head.startswith(b"SQLite format 3\0")
+            or not _width(width) or size % width or width - head[20] < 480):
+        raise Fault("SQLite 主库页头或长度无效")
+    return width, size
+
+
+def _wal(stream, db_width, db_bytes, check, max_frames=MAX_FRAMES):
+    """Keep the first failure sticky. A commit promotes its entire pending frame group."""
+    frames, commits = [], []
+    info = {"frames": frames, "commits": commits, "page_size": db_width,
+            "verified_commit": False, "wal_status": "empty_wal", "partial": False}
+    if stream is None:
+        return info
+    size = stream.seek(0, 2)
+    stream.seek(0)
+    header = stream.read(32)
+    if not header:
+        return info
+    if len(header) < 32:
+        return dict(info, wal_status="invalid_header", partial=True)
+    magic, version, width, sequence, salt1, salt2, c0, c1 = struct.unpack(">8I", header)
+    if magic not in (0x377f0682, 0x377f0683) or version != 3007000 or not _width(width):
+        return dict(info, wal_status="invalid_header", partial=True)
+
+    big = magic == 0x377f0683
+    checksum = wal_checksum(header[:24], big)
+    info.update(page_size=width, big_endian=big, checkpoint_sequence=sequence, salt1=salt1, salt2=salt2)
+    failure = None
+    if db_width is None:
+        failure = "orphan_wal"
+    elif db_width != width:
+        failure = "page_size_mismatch"
+    elif checksum != (c0, c1):
+        failure = "checksum_mismatch"
+
+    start = 0
+    pages = db_bytes // width
+    pending = set()
+    while stream.tell() < size:
+        check()
+        if len(frames) >= max_frames or stream.tell() + 24 + width > MAX_WAL:
+            info["limit_reached"] = True
+            break
+        raw = stream.read(24)
+        page = stream.read(width)
+        if len(raw) < 24 or len(page) < width:
+            failure = failure or "partial_tail_truncated"
+            info["tail_bytes"] = len(raw) + len(page)
+            break
+        number, after, a, b, x, y = struct.unpack(">6I", raw)
+        frames.append({"frame": len(frames)+1, "page": number, "offset": stream.tell()-width,
+                       "db_size_after_commit": after, "verified_commit": False})
+        if failure:
+            continue
+        if (a, b) != (salt1, salt2):
+            failure = "salt_reused_unverified"
+            continue
+        checksum = wal_checksum(raw[:8], big, *checksum)
+        checksum = wal_checksum(page, big, *checksum)
+        if checksum != (x, y):
+            failure = "checksum_mismatch"
+            continue
+        if not 1 <= number <= 0xfffffffe:
+            failure = "invalid_header"
+            continue
+        pending.add(number)
+        if after:
+            # A forged page number/commit length may never expand a sparse copy.
+            # Check growth by counting actual pages, never by iterating to 'after'.
+            if (after * width > MAX_DB + MAX_WAL or max(pending) > after
+                    or sum(n > pages for n in pending) != max(0, after - pages)):
+                failure = "invalid_header"
+                continue
+            index = len(commits) + 1
+            commits.append({"commit_index": index, "first_frame": start+1,
+                            "commit_frame": len(frames), "db_size_after_commit": after})
+            for frame in frames[start:]:
+                frame.update(verified_commit=True, commit_index=index)
+            pages, start = after, len(frames)
+            pending.clear()
+    info.update(verified_commit=bool(commits),
+                wal_status=failure or ("verified" if frames else "empty_wal"),
+                partial=bool(failure or info.get("limit_reached") or start < len(frames)))
+    return info
+
+
+def _digest(stream, check):
+    stream.seek(0)
+    sha = hashlib.sha256()
+    while block := stream.read(1024**2):
+        check()
+        sha.update(block)
+    stream.seek(0)
+    return sha.hexdigest()
+
+
+@contextmanager
+def _input(path, expected, check):
+    if path is None:
+        if expected is not None:
+            raise Fault("缺少已登记的 SQLite 文件")
+        yield None, None
+        return
+    path = Path(path).absolute()
+    # tempfile on macOS returns the system /var or /tmp alias. Resolve only
+    # that fixed prefix, never an evidence-provided symlink.
+    if sys.platform == "darwin" and path.parts[1:2] in (("var",), ("tmp",)):
+        path = Path("/private", *path.parts[1:])
+    if path.parent.resolve() != path.parent:
+        raise Fault("SQLite 路径不能经过符号链接")
+    with reader(path) as stream:
+        sha = _digest(stream, check)
+        if expected is not None and sha != expected:
+            raise Fault("SQLite 文件与登记摘要不符")
+        yield stream, sha
+        if _digest(stream, check) != sha:
+            raise Fault("SQLite 读取期间摘要已变化")
+
+
+@contextmanager
+def _inputs(db_path, wal_path, expected=(None, None), check=lambda: None):
+    if db_path is not None and not Path(db_path).exists() and not Path(db_path).is_symlink():
+        db_path = None
+    if wal_path is not None and not Path(wal_path).exists() and not Path(wal_path).is_symlink():
+        wal_path = None
+    with _input(db_path, expected[0], check) as (db, db_sha), _input(wal_path, expected[1], check) as (wal, wal_sha):
+        width, size = _header(db)
+        info = _wal(wal, width, size, check)
+        info.update(db_sha256=db_sha, wal_sha256=wal_sha)
+        yield db, wal, info, size
+
+
+def inspect_wal(db_path, wal_path):
+    """Return bounded frame and commit metadata. An absent main DB cannot verify a WAL."""
+    with _inputs(db_path, wal_path) as (_, _, info, _):
+        return info
+
+
+@contextmanager
+def _connection(path):
+    before = fingerprint(path.lstat())
+    db = sqlite3.connect(path.as_uri()+"?mode=ro&immutable=1", uri=True, timeout=1,
+                         cached_statements=0, isolation_level=None)
+    try:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA query_only=ON")
+        db.execute("PRAGMA temp_store=MEMORY")
+        for name, limit in (("LENGTH", 4*1024**2), ("SQL_LENGTH", 100000), ("COLUMN", 1024),
+                            ("EXPR_DEPTH", 64), ("ATTACHED", 0), ("WORKER_THREADS", 0)):
+            db.setlimit(getattr(sqlite3, "SQLITE_LIMIT_" + name), limit)
+        until = time.monotonic() + 3
+        db.set_progress_handler(lambda: int(time.monotonic() >= until), 1000)
+        yield db
+        if fingerprint(path.lstat()) != before:
+            raise Fault("SQLite 快照读取期间发生变化")
+    finally:
+        db.close()
+
+
+def _page(stream, offset, width):
+    stream.seek(offset)
+    page = stream.read(width)
+    if len(page) != width:
+        raise Fault("SQLite 页不完整")
+    return page
+
+
+class _Group:
+    """One sequential working copy. Close all SQLite handles before advancing it."""
+
+    def __init__(self, db, wal, info, size, path, check):
+        self.db, self.wal, self.info, self.size = db, wal, info, size
+        self.path, self.check = path, check
+        self.index = 0
+        self.schema = {}
+        if db is None:
+            return
+        if size > MAX_DB:
+            raise Fault("SQLite 主库超出临时快照预算")
+        db.seek(0)
+        with path.open("xb") as out:
+            while block := db.read(1024**2):
+                check()
+                out.write(block)
+        try:
+            with _connection(path) as conn:
+                self.schema = page_schema(conn)
+        except sqlite3.Error:
+            info["schema_partial"] = True
+
+    def advance(self, index):
+        commits = self.info["commits"]
+        if self.db is None or type(index) is not int or not self.index <= index <= len(commits):
+            raise Fault("缺少主库或请求的 WAL 提交未通过校验")
+        if self.index == index:
+            return
+        width = self.info["page_size"]
+        with self.path.open("r+b") as out:
+            for commit in commits[self.index:index]:
+                for frame in self.info["frames"][commit["first_frame"]-1:commit["commit_frame"]]:
+                    self.check()
+                    out.seek((frame["page"] - 1) * width)
+                    out.write(_page(self.wal, frame["offset"], width))
+                out.truncate(commit["db_size_after_commit"] * width)
+                self.index += 1
+
+    def connection(self):
+        return _connection(self.path)
+
+    def _baseline(self):
+        # A checkpoint can have placed later versions in the base file. A page
+        # matching any WAL version is reliable only from its first overwrite.
+        width = self.info["page_size"]
+        first, safe = {}, 0
+        for frame in self.info["frames"]:
+            if not frame["verified_commit"]:
+                break
+            self.check()
+            offset = (frame["page"] - 1) * width
+            first.setdefault(offset, frame["commit_index"])
+            if offset < self.size and _page(self.db, offset, width) == _page(self.wal, frame["offset"], width):
+                safe = max(safe, first[offset])
+        return safe
+
+    def replay(self, max_commits=64, max_rows_per_table=5000):
+        if type(max_commits) is not int or not 0 <= max_commits <= 1024:
+            raise Fault("WAL 回放次数超出范围")
+        if self.db is None:
+            return dict(self.info, events=[], snapshots=[], partial=True)
+        history = History(max_rows_per_table)
+        first = self._baseline()
+        count = len(self.info["commits"])
+        for index in range(first, min(max_commits, count)+1):
+            self.check()
+            self.advance(index)
+            with _connection(self.path) as conn:
+                history.capture(conn, index)
+        comparison = history.finish()
+        partial = self.info["partial"] or comparison["partial"] or first > 0 or count > max_commits
+        for event in comparison["events"]:
+            commit = self.info["commits"][event["commit_index"]-1]
+            event.update(tier="committed_wal_history", region="wal_commit", verified_commit=True,
+                         confidence="verified_wal_commit", commit_frame=commit["commit_frame"])
+            if (count > max_commits or self.info["partial"]) and "missing_in_final" in event:
+                event["missing_in_final"] = None
+        return {**self.info, **comparison, "partial": partial, "first_comparable_commit": first,
+                "replayed_commits": self.index, "commit_limit_reached": count > max_commits}
+
+
+@contextmanager
+def sqlite_group(db_path, wal_path=None, *, expected=(None, None), check=lambda: None):
+    """Share validation, the original streams and one isolated snapshot across operators."""
+    with _inputs(db_path, wal_path, expected, check) as inputs, tempfile.TemporaryDirectory() as tmp:
+        yield _Group(*inputs, Path(tmp).resolve() / "snapshot.sqlite", check)
+
+
+@contextmanager
+def materialize_wal_snapshot(db_path, wal_path, commit_index=None):
+    """Zero denotes the base. With no index use the last fully verified commit."""
+    with sqlite_group(db_path, wal_path) as group:
+        group.advance(len(group.info["commits"]) if commit_index is None else commit_index)
+        with _connection(group.path) as db:
+            yield db
+
+
+def replay_wal_history(db_path, wal_path=None, *, max_commits=64, max_rows_per_table=5000):
+    with sqlite_group(db_path, wal_path) as group:
+        return group.replay(max_commits, max_rows_per_table)
+
+
+def _unverified(wal, info, max_pages, max_rows, check, region="wal_frame_unverified", *, db=None):
+    rows = []
+    remaining = 8 * 1024**2
+    encoding, reserved = "utf-8", 0
+    if db is not None and info["wal_status"] != "page_size_mismatch":
+        head = _page(db, 0, 100)
+        encoding = ENCODINGS.get(int.from_bytes(head[56:60], "big"), "utf-8")
+        reserved = head[20]
+    for frame in info["frames"][:max_pages]:
+        if frame["verified_commit"] or not frame["page"]:
+            continue
+        check()
+        page = _page(wal, frame["offset"], info["page_size"])
+        for cell in leaf_candidates(page, frame["page"], frame["offset"], "wal_frame", encoding,
+                                    reserved=reserved):
+            remaining -= len(encode(cell))
+            if remaining < 0:
+                return rows, True
+            rows.append(dict(cell, frame=frame["frame"], region=region, verified_commit=False,
+                             confidence="wal_unverified_candidate"))
+            if len(rows) >= max_rows:
+                return rows, True
+    return rows, len(info["frames"]) > max_pages
+
+
+def wal_records(stream):
+    """Legacy standalone WAL page view; without a main DB even valid cells are candidates."""
+    info = _wal(stream, None, 0, lambda: None, max_frames=2048)
+    if info["wal_status"] == "invalid_header":
+        raise Fault("WAL 文件头无效")
+    rows, partial = _unverified(stream, info, 2048, 100, lambda: None, "wal_frame")
+    return {"frames": len(info["frames"]), "verified_commit": False, "wal_status": info["wal_status"],
+            "partial": partial or info["partial"], "candidates": rows}
+
+
+def scan_group(group, history, max_pages=2048, max_rows=200):
+    """Physical offsets always refer to the input named by region, never a replay copy."""
+    if (type(max_pages) is not int or type(max_rows) is not int
+            or not 1 <= max_pages <= 2048 or not 1 <= max_rows <= 5000):
+        raise Fault("SQLite 残留扫描预算无效")
+    if group.db is not None:
+        group.db.seek(0)
+        summary = residuals(group.db, group.size, max_pages=max_pages, max_rows=max_rows,
+                            schema=group.schema, check=group.check)
+    else:
+        summary = {"page_size": history["page_size"], "pages": 0, "free_pages": 0,
+                   "inspected": 0, "partial": True, "candidates": []}
+    unverified, partial = _unverified(group.wal, history, max_pages, max_rows, group.check, db=group.db)
+    rows = list(history["events"])
+    # Prioritize missing/edited versions; inserts alone can fill a whole result page.
+    priority = {"deleted_in_later_commit": 0, "updated": 1, "inserted": 3}
+    rows.extend(unverified)
+    rows.extend(summary["candidates"])
+    rows.sort(key=lambda r: priority.get(r.get("event"), 4 if r["confidence"] == "fragment_only" else 2))
+    summary.update(wal_status=history["wal_status"], verified_commit=history["verified_commit"],
+                   candidates=rows[:max_rows],
+                   partial=partial or summary["partial"] or history["partial"] or len(rows) > max_rows)
+    return summary
+
+
+def scan_sqlite_residuals(db_path, wal_path=None, *, max_pages=2048, max_rows=200):
+    with sqlite_group(db_path, wal_path) as group:
+        history = group.replay() if group.info["commits"] else dict(group.info, events=[])
+        return scan_group(group, history, max_pages, max_rows)
