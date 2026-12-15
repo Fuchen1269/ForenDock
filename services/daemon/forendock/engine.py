@@ -542,8 +542,7 @@ class ProcessingCore:
             self.index.publish(node, {"facts": ctx.facts, "flags": ctx.flags,
                                       "revision": None if warning else cache_key})
             if not warning:
-                outputs = [r[0] for r in self.ws.db.execute(
-                    "SELECT uri FROM nodes WHERE source=? AND is_current=1", (uri,))]
+                outputs = self.ws.outputs(uri)
                 self.ws.put("cache", cache_key, {"stamp": node["stamp"], "outputs": outputs})
         return False, warning
 

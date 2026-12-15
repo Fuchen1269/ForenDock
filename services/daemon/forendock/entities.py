@@ -14,6 +14,7 @@ from .timeline import Timeline
 from .workspace import now
 
 TRACKS = tuple(SPEC["tracks"])
+MAX_FACTS = 8192
 
 
 class AnalysisContext:
@@ -31,7 +32,8 @@ class AnalysisContext:
         self.check()
         if track not in TRACKS or not isinstance(data, dict):
             raise ValueError("invalid entity")
-        if len(self.facts) >= 8192:
+        # The engine can always record the terminal warning when a parser hits its budget.
+        if len(self.facts) >= MAX_FACTS + int(kind == "warning"):
             raise Fault("单文件结果数量超出限制")
         fact = {"track": track, "type": kind, "data": data, "offset": offset}
         if line is not None:
@@ -121,9 +123,8 @@ class EntityIndex:
                 data.update(derived=child["uri"], sha256=child["sha256"])
                 self.publish(node, dict(doc, facts=facts))
                 if doc.get("revision") and (cache := self.ws.get("cache", doc["revision"])):
-                    if child["uri"] not in cache["outputs"]:
-                        cache["outputs"].append(child["uri"])
-                        self.ws.put("cache", doc["revision"], cache)
+                    cache["outputs"] = self.ws.outputs(uri)
+                    self.ws.put("cache", doc["revision"], cache)
                 return
             raise Fault("未找到对应的镜像目录项")
 

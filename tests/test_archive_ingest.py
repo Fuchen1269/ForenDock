@@ -116,6 +116,69 @@ class ArchiveIngest(unittest.TestCase):
             with self.assertRaises(Fault):
                 zip_members(io.BytesIO(content), DEMO_ZIP_PASSWORD, lambda: None)
 
+    def test_cancelled_batch_only_removes_files_created_by_that_batch(self):
+        node = self.ws.node(self.uri)
+        members = [Member(f"{letter}.txt", letter.encode(), {}) for letter in "abc"]
+        first, = publish(self.ws, node, "fixture", members[:1], lambda: None)
+        before = {p: (p.stat().st_ino, p.read_bytes()) for p in self.ws.derived.rglob("*") if p.is_file()}
+        events = self.ws.poll()
+        for limit in (3, 4):
+            ticks = 0
+
+            def interrupt():
+                nonlocal ticks
+                ticks += 1
+                if ticks == limit:
+                    raise InterruptedError
+
+            with self.subTest(limit=limit), self.assertRaises(InterruptedError):
+                publish(self.ws, node, "fixture", members, interrupt)
+            self.assertEqual(self.ws.outputs(self.uri), [first["uri"]])
+            self.assertEqual(self.ws.poll(), events)
+            self.assertEqual(before, {p: (p.stat().st_ino, p.read_bytes())
+                                      for p in self.ws.derived.rglob("*") if p.is_file()})
+        self.assertEqual(len(publish(self.ws, node, "fixture", members, lambda: None)), 3)
+
+    def test_failed_registration_and_external_replacement(self):
+        node = self.ws.node(self.uri)
+        members = [Member("x.txt", b"new", {})]
+        with patch.object(self.ws, "register", side_effect=OSError("failed")), self.assertRaises(OSError):
+            publish(self.ws, node, "fixture", members, lambda: None)
+        self.assertFalse([p for p in self.ws.derived.rglob("*") if p.is_file()])
+        self.assertEqual(self.ws.outputs(self.uri), [])
+
+        def interrupt():
+            if path := next(self.ws.derived.rglob("x.txt"), None):
+                other = self.root/"separate.txt"
+                other.write_bytes(b"unrelated")
+                other.replace(path)
+                raise InterruptedError
+
+        with self.assertRaises(InterruptedError):
+            publish(self.ws, node, "fixture", members, interrupt)
+        new, = [p for p in self.ws.derived.rglob("*") if p.is_file()]
+        self.assertEqual(new.read_bytes(), b"unrelated")
+        with self.assertRaises(Fault):
+            publish(self.ws, node, "fixture", members, lambda: None)
+        self.assertEqual(new.read_bytes(), b"unrelated")
+        self.assertEqual(self.ws.outputs(self.uri), [])
+
+    def test_changed_proof_and_identical_replacement_rejected(self):
+        node = self.ws.node(self.uri)
+        for target in ("proof", "file"):
+            with self.subTest(target=target):
+                members = [Member(target+".txt", b"same", {})]
+                row, = publish(self.ws, node, "fixture", members, lambda: None)
+                path = Path(row["path"])
+                victim = Path(str(path)+".provenance.json") if target == "proof" else path
+                replacement = self.root/"new-entry"
+                replacement.write_bytes(victim.read_bytes())
+                replacement.replace(victim)
+                with self.assertRaises(Fault):
+                    self.ws.resolve(row["uri"])
+                with self.assertRaises(Fault):
+                    publish(self.ws, node, "fixture", members, lambda: None)
+
     def test_container_namespaces_and_control_plane_budget(self):
         node = self.ws.node(self.uri)
         members = [Member("a/demo.txt", b"A", {}), Member("b/demo.txt", b"B", {})]

@@ -72,6 +72,21 @@ class DiskTests(unittest.TestCase):
         self.assertEqual(self.extract(file["offset"])["cached"], 1)
         self.assertEqual(len(self.ws.nodes(area="derived")["data"]["items"]), 2)
 
+    def test_outer_cache_checks_nested_provenance(self):
+        document = json.dumps([{"id": "row", "text": "x"*600}]).encode()
+        with patch("scripts.fixture_disks.TITLE", "docstore.json"), patch("scripts.fixture_disks.REPORT", document):
+            self.assertEqual(self.ingest()["warnings"], 0)
+        member = self.facts("disk_entry")[1]["data"]["derived"]
+        nested, = self.ws.outputs(member)
+        self.assertIn(nested, self.ws.outputs(self.uri))
+        self.assertEqual(self.service.engine.submit(self.source, wait=True)["data"]["cached"], 1)
+        proof = Path(str(self.ws.resolve(nested))+".provenance.json")
+        proof.write_bytes(b"changed")
+        job = self.service.engine.submit(self.source, wait=True)["data"]
+        self.assertEqual((job["cached"], job["warnings"]), (0, 1))
+        self.assertEqual(proof.read_bytes(), b"changed")
+        self.assertTrue(self.facts("warning", member))
+
     def test_explicit_member_from_verified_inventory(self):
         with patch.object(fat, "AUTO_SIZE", 64):
             self.assertEqual(self.ingest()["warnings"], 0)

@@ -35,21 +35,28 @@ def private_dir(path: Path) -> Path:
     return path
 
 
-def atomic_write(path: Path, content: bytes, *, executable=False):
-    """Replace only a managed workspace entry. Never follow a previous destination."""
+@contextmanager
+def staged_file(path: Path, write, *, executable=False):
+    """Fully write and sync a private file beside its eventual destination."""
     private_dir(path.parent)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         src = Path(f.name)
         try:
-            f.write(content)
+            write(f)
             if executable:
                 os.fchmod(f.fileno(), 0o700)
             f.flush()
             os.fsync(f.fileno())
             f.close()
-            os.replace(src, path)
+            yield src
         finally:
             src.unlink(missing_ok=True)
+
+
+def atomic_write(path: Path, content: bytes, *, executable=False):
+    """Replace only a managed workspace entry. Never follow a previous destination."""
+    with staged_file(path, lambda f: f.write(content), executable=executable) as src:
+        os.replace(src, path)
 
 
 def fingerprint(s: os.stat_result) -> str:
@@ -100,6 +107,7 @@ class CaseWorkspace:
         self.overlays = private_dir(self.root / "overlays")
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
+        self._published: list[tuple[Path, str]] = []
         for name in ("case.db", "case.db-wal", "case.db-shm", "case.db-journal"):
             path = self.root / name
             if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_nlink != 1)):
@@ -154,10 +162,39 @@ class CaseWorkspace:
                 if not nested:
                     self.db.commit()
                     self.changed.notify_all()
-            except BaseException:
+            except BaseException as error:
                 if not nested:
                     self.db.rollback()
+                    # Nested derive() calls belong to this same transaction. Never
+                    # remove a pre-existing file or an externally replaced entry.
+                    for path, stamp in reversed(self._published):
+                        try:
+                            if (path.parent.resolve() == path.parent and not path.is_symlink()
+                                    and path.is_file() and fingerprint(path.lstat()) == stamp):
+                                path.unlink(missing_ok=True)
+                        except (OSError, Fault, RuntimeError) as exc:
+                            error.add_note(f"回滚派生文件时遇到 {type(exc).__name__}")
                 raise
+            finally:
+                if not nested:
+                    self._published.clear()
+
+    def _publish_new(self, tmp: Path, path: Path, expected=None) -> str:
+        """Atomically install a private temporary inode without replacing an existing path."""
+        before = tmp.lstat()
+        if before.st_nlink != 1 or (expected is not None and fingerprint(before) != expected):
+            raise Fault("派生临时文件已变化")
+        try:
+            os.link(tmp, path, follow_symlinks=False)
+        except FileExistsError as exc:
+            raise Fault("同名派生件冲突，拒绝覆盖") from exc
+        tmp.unlink()
+        st = path.lstat()
+        if st.st_nlink != 1 or not os.path.samestat(before, st):
+            raise Fault("派生件发布期间发生变化")
+        stamp = fingerprint(st)
+        self._published.append((path, stamp))
+        return stamp
 
     def get(self, topic, id, default=None):
         with self.lock:
@@ -299,6 +336,14 @@ class CaseWorkspace:
             SELECT ? UNION SELECT nodes.uri FROM nodes JOIN prior ON nodes.source=prior.uri
         ) UPDATE nodes SET is_current=0 WHERE uri IN prior""", (uri,))
 
+    def outputs(self, uri):
+        """Include derived grandchildren, such as a DBC timeline inside a disk image."""
+        with self.lock:
+            return [r[0] for r in self.db.execute("""WITH RECURSIVE children(uri) AS (
+                SELECT uri FROM nodes WHERE source=? AND is_current=1
+                UNION SELECT n.uri FROM nodes n JOIN children c ON n.source=c.uri WHERE n.is_current=1
+            ) SELECT uri FROM children""", (uri,))]
+
     def register(self, path: Path, *, kind="unknown", source=None, relative=None, sha=None,
                  expected_stamp=None) -> dict:
         area = "derived" if source else "raw_evidence"
@@ -350,6 +395,10 @@ class CaseWorkspace:
         if (not row["is_current"] or path.resolve() != path or path.is_symlink() or not path.is_file()
                 or fingerprint(path.lstat()) != row["stamp"]):
             raise Fault("检材已变化或不可用，请重新导入")
+        if row["source"] and (stamp := self.get("proof_stamp", row["uri"])):
+            proof = path.with_name(path.name+".provenance.json")
+            if proof.is_symlink() or not proof.is_file() or fingerprint(proof.lstat()) != stamp:
+                raise Fault("派生件溯源单已变化或不可用")
         return path
 
     def resolve_rpc(self, uri):
@@ -394,24 +443,40 @@ class CaseWorkspace:
                 raise Fault("无效的派生目录标识")
             folder = private_dir(folder/namespace)
         path = folder / filename
-        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as stream:
-            tmp = Path(stream.name)
-            try:
-                write(stream)
-                stream.flush()
-                os.fsync(stream.fileno())
-                stream.close()
-                sha = digest(tmp)
+        proof = folder / (filename + ".provenance.json")
+        with staged_file(path, write) as tmp:
+            original = fingerprint(tmp.lstat())
+            sha = digest(tmp)
+            record = encode({"source": raw["uri"], "path": raw["path"], "source_sha256": raw["sha256"],
+                             "sha256": sha, "file": filename, "details": metadata or {}})
+            with self.transaction():
                 self.resolve(uri)
-                with self.lock:
-                    if path.is_symlink() or (path.exists() and
-                                             (path.stat().st_nlink != 1 or digest(path) != sha)):
-                        raise Fault("同名派生件冲突，拒绝覆盖")
-                    if not path.exists():
-                        os.replace(tmp, path)
-                    doc = {"source": raw["uri"], "path": raw["path"], "source_sha256": raw["sha256"],
-                           "sha256": sha, "file": filename, "details": metadata or {}}
-                    atomic_write(folder / (filename + ".provenance.json"), encode(doc))
-                    return self.register(path, kind=kind, source=raw["uri"], sha=sha, relative=relative)
-            finally:
-                tmp.unlink(missing_ok=True)
+                if path.is_symlink() or proof.is_symlink() or folder.resolve() != folder:
+                    raise Fault("同名派生件冲突，拒绝覆盖")
+                if path.exists() or proof.exists():
+                    stamp, proof_stamp = self._reuse(raw["uri"], path, proof, sha, record)
+                else:
+                    with staged_file(proof, lambda f: f.write(record)) as sidecar:
+                        stamp = self._publish_new(tmp, path, original)
+                        proof_stamp = self._publish_new(sidecar, proof)
+                item = self.register(path, kind=kind, source=raw["uri"], sha=sha,
+                                     relative=relative, expected_stamp=stamp)
+                self.put("proof_stamp", item["uri"], proof_stamp)
+                self.resolve(item["uri"])
+                self.resolve(uri)
+                return item
+
+    def _reuse(self, source, path, proof, sha, record):
+        """Reopen only a previously registered and still identical artifact/proof pair."""
+        previous = self.db.execute(
+            "SELECT uri,stamp FROM nodes WHERE source=? AND path=? AND sha256=?",
+            (source, str(path), sha)).fetchone()
+        if (not previous or not path.is_file() or not proof.is_file()
+                or path.stat().st_nlink != 1 or fingerprint(path.lstat()) != previous["stamp"]
+                or proof.stat().st_nlink != 1 or proof.stat().st_size != len(record)):
+            raise Fault("派生件或溯源单冲突，拒绝覆盖")
+        proof_stamp = fingerprint(proof.lstat())
+        if (self.get("proof_stamp", previous["uri"], proof_stamp) != proof_stamp
+                or digest(proof) != hashlib.sha256(record).hexdigest() or digest(path) != sha):
+            raise Fault("派生件或溯源单校验不一致")
+        return previous["stamp"], proof_stamp

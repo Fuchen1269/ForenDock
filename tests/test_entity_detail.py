@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from forendock.cli import parse
 from forendock.project_hub import ProjectHub
@@ -68,6 +69,17 @@ class EntityDetails(unittest.TestCase):
         self.hub.create("隔离案件")
         with self.assertRaises(Fault):
             self.hub.call("analysis.detail", {"id": item["id"]})
+
+    def test_fact_limit_preserves_earlier_results_and_reports_warning(self):
+        source = OUTPUT/"sample/server/notes/prompt.md"
+        with patch("forendock.entities.MAX_FACTS", 1):
+            job = self.service.engine.submit(source, wait=True)["data"]
+        self.assertEqual((job["state"], job["warnings"]), ("SUCCEEDED", 1))
+        self.assertIn("超出限制", self.get("warning", "prompt.md")["data"]["message"])
+        self.assertTrue(self.get("signature", "prompt.md"))
+        retry = self.service.engine.submit(source, wait=True)["data"]
+        self.assertEqual((retry["warnings"], retry["cached"]), (0, 0))
+        self.assertTrue(self.get("prompt", "观测站尾号"))
 
     def test_short_record_and_revalidation_each_page(self):
         source = self.root/"prompt.md"

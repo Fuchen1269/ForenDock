@@ -60,5 +60,8 @@ def publish(ws, node, operation, members, check):
                               namespace=namespace, relative=member.path,
                               metadata={**member.details, "operation": operation, "member": member.path})
             children.append(child)
+        for child in children:
+            check()
+            ws.resolve(child["uri"])
         ws.resolve(node["uri"])
     return children
