@@ -1,4 +1,6 @@
 import json
+import plistlib
+import sys
 import tempfile
 import threading
 import unittest
@@ -69,6 +71,106 @@ class ToolTests(unittest.TestCase):
             self.tools.set_path("winhex", str(app))
         with patch.object(self.tools, "gui_path", return_value=None):
             self.assertFalse(self.tools.launch("winhex", self.raw["uri"], True)["data"]["executed"])
+
+    def bind_viewer(self, id, name, directory="bound"):
+        app = self.base/directory/name
+        app.parent.mkdir(exist_ok=True)
+        app.write_bytes(b"mock desktop entry")
+        app.chmod(0o700)
+        self.tools.set_path(id, str(app))
+        return app
+
+    def test_bound_gui_requires_explicit_launch_on_independent_copy(self):
+        apk = self.ws.register(OUTPUT/"sample/mobile.apk", kind="apk")
+        office = self.ws.register(OUTPUT/"sample/computer/office/memo.docx", kind="zip")
+        for id, name, node in [("office-gui", "LibreOffice", office), ("android-emulator", "Nox", apk),
+                               ("ida-x64dbg-cff", "CFF Explorer", self.raw)]:
+            app = self.bind_viewer(id, name)
+            self.assertEqual(self.tools.describe(id)["policy"], "viewer")
+            preview = self.tools.launch(id, node["uri"])
+            self.assertFalse(Path(preview["data"]["argv"][-1]).exists())
+            result = self.tools.launch(id, node["uri"], execute=True)
+            path = Path(result["artifact_path"])
+            self.assertTrue(result["data"]["executed"])
+            self.assertEqual(self.runner.calls[-1], ([str(app), str(path)], 15))
+            self.assertFalse(path.samefile(node["path"]))
+            self.assertTrue(path.is_relative_to(self.ws.derived))
+            self.assertEqual(digest(path), node["sha256"])
+            self.assertEqual(json.loads((path.parent/"handoff.json").read_bytes())["source"], node["uri"])
+        self.assertEqual(len(self.runner.calls), 3)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS bundle validation")
+    def test_mac_gui_validates_bundle_entry_and_sends_copy_only(self):
+        app = self.base/"LibreOffice.app"
+        contents = app/"Contents"
+        (contents/"MacOS").mkdir(parents=True)
+        entry = contents/"MacOS/soffice"
+        entry.write_bytes(b"mock only")
+        entry.chmod(0o700)
+        plist = contents/"Info.plist"
+        plist.write_bytes(plistlib.dumps({"CFBundleExecutable": "../soffice"}))
+        with self.assertRaises(Fault):
+            self.tools.set_path("office-gui", str(app))
+        plist.write_bytes(plistlib.dumps({"CFBundleExecutable": "soffice"}))
+        self.tools.set_path("office-gui", str(app))
+        node = self.ws.register(OUTPUT/"sample/computer/office/memo.docx", kind="zip")
+        reply = self.tools.launch("office-gui", node["uri"], execute=True)
+        self.assertEqual(self.runner.calls, [(["/usr/bin/open", "-a", str(app), reply["artifact_path"]], 15)])
+        self.assertNotIn(node["path"], str(self.runner.calls))
+
+    def test_probe_alone_and_vmx_never_launch(self):
+        app = self.bind_viewer("winhex", "WinHex")
+        self.tools.set_path("winhex", "")
+        with patch.object(self.tools, "which", return_value=str(app)):
+            self.assertFalse(self.tools.launch("winhex", self.raw["uri"], True)["data"]["executed"])
+        self.tools.set_path("winhex", str(app))
+        vmx = self.base/"virtual.VMX"
+        vmx.write_text("synthetic")
+        uri = self.ws.register(vmx)["uri"]
+        self.assertFalse(self.tools.launch("winhex", uri, True)["data"]["executed"])
+        alias = self.base/"WinHex"
+        alias.symlink_to(app)
+        with self.assertRaises(Fault):
+            self.tools.set_path("winhex", str(alias))
+        self.assertFalse(self.runner.calls)
+
+    def test_replaced_executable_and_modified_copy(self):
+        app = self.bind_viewer("winhex", "WinHex")
+
+        def change(stage, _):
+            if stage == "handoff":
+                app.write_text("different executable")
+
+        with self.assertRaisesRegex(Fault, "变化"):
+            self.tools.launch("winhex", self.raw["uri"], True, progress=change)
+        self.assertFalse(self.runner.calls)
+
+        def rewrite(argv, timeout):
+            path = Path(argv[-1])
+            path.write_bytes(path.read_bytes())
+            return 0, "ok"
+
+        with patch.object(self.tools, "runner", rewrite), self.assertRaisesRegex(Fault, "副本"):
+            self.tools.launch("winhex", self.raw["uri"], True)
+        self.assertEqual(digest(Path(self.raw["path"])), self.raw["sha256"])
+
+    def test_queued_launch_is_bound_to_original_selection(self):
+        self.bind_viewer("office-gui", "soffice")
+        engine = self.service.engine
+        hold = threading.Event()
+        engine.scheduler.submit(hold.wait, 5)
+        try:
+            reply = engine.external("launch", "office-gui", self.raw["uri"], execute=True, background=True)
+            self.bind_viewer("office-gui", "soffice", "replacement")
+        finally:
+            hold.set()
+        engine.scheduler.submit(lambda: None).result(timeout=5)
+        job = engine.get(reply["data"]["job"])["data"]
+        self.assertEqual(job["state"], "FAILED")
+        self.assertIn("路径已变化", job["error"])
+        self.assertFalse(self.runner.calls)
+        with self.assertRaisesRegex(Fault, "重新打开"):
+            engine.retry(job["id"])
 
     def test_cli_result(self):
         with patch.object(self.tools, "which", return_value="/opt/example/capinfos"):

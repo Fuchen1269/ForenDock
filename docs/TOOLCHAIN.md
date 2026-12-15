@@ -17,7 +17,7 @@
 | 车联网与媒体 `iov_aigc` | 20 音频、22 车联网、29 元数据与 AI 鉴伪 | `builtin-iov-can-edr` VIN、矩阵解码与碰撞状态，`builtin-ai-authenticity` 来源声明、生成指纹和统计网格，`builtin-audio-inspector` WAV 结构与能量摘要 |
 | 仿真 `simulation` | 3 系统仿真、4 虚拟机、26 服务器仿真 | `builtin-sim-planner` 生成 QEMU COW 和 VMware 受保护磁盘预演配置 |
 
-内置微工具支持 MD5、SHA-1/256/512、CRC32、CRC64-ECMA、Base16/32/58/64/85、Hex、URL、Unicode、ROT13、Unix、FILETIME、WebKit、Cocoa 与 ISO 8601。XOR、RC4、AES 和 DES 用于独立短输入校验，不能使用线索池或批量导入检材。密封归档保留待复核状态。不会尝试口令、收集系统认证文件或重置登录信息。
+内置微工具支持 MD5、SHA-1/256/512、CRC32、CRC64-ECMA、Base16/32/58/64/85、Hex、URL、Unicode、ROT13、Unix、FILETIME、WebKit、Cocoa 与 ISO 8601。XOR、RC4、AES 和 DES 用于独立短输入校验，不能使用线索池或批量导入检材。已登记的标准加密 ZIP 可通过桌面或交互终端对单个归档输入已知口令。不会使用线索池试密、收集系统认证文件或重置登录信息。
 
 ## Tier 1A · CLI
 
@@ -41,12 +41,12 @@
 | 策略 | 注册项与对应程序 |
 | --- | --- |
 | 可打开工作副本 | `winhex` WinHex / X-Ways、`rstudio` R-Studio、`db-gui` Navicat / SQLite Expert / DB Browser、`fqlite` FQLite、`dbeaver` DBeaver、`jadx-gui` JADX、`wireshark-gui` Wireshark、`external-iov-audio-gui` Audacity / Sonic Visualiser / SavvyCAN |
-| 仅生成副本及投递清单 | `android-emulator` 夜神 / 雷电、`ida-x64dbg-cff` IDA / x64dbg / CFF Explorer、`office-gui` Office / LibreOffice |
+| 可打开工作副本 | `android-emulator` 夜神 / 雷电、`ida-x64dbg-cff` IDA / x64dbg / CFF Explorer、`office-gui` Office / LibreOffice |
 | 仅登记人工复核 | `veracrypt-passware` VeraCrypt / Passware Kit |
 | 仅生成仿真方案 | `vmware-workstation` VMware Workstation / Fusion |
 
 1. GUI 探测检查路径、名称和可用性，macOS 应用包从 Info.plist 读取版本。不会为探测版本启动窗口。
-2. `tools launch` 默认只预览。`--prepare` 在案件 `derived/` 生成工作副本、来源摘要和 `handoff.json`。`--execute` 对支持的查看器提交启动请求。仿真和复核项遵循表内策略。
+2. `tools launch` 默认只预览。`--prepare` 在案件 `derived/` 生成工作副本、来源摘要和 `handoff.json`。`--execute` 仅对明确绑定路径的工具提交启动请求。自动探测的路径仍需先绑定。工作副本经 SHA-256 校验，程序入口与副本身份在投递前复核，启动回执后重新核对原件与副本。VMX 走仿真中心，口令恢复工具只登记复核。
 3. 至少 64 MiB 的工作副本自动转为后台任务，也可传 `--background`。在处理核心查看复制、校验、调用与回执。GUI 启动回执只说明已投递，结果需另行回流。
 4. 外部结果保存至本案 `imports/` 子目录。等待文件稳定，或在项目中心手动扫描。完成分析后即可在 VFS 和赛道检索中定位新来源。工作副本的修改不会同步到原件。
 

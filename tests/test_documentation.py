@@ -6,7 +6,7 @@ import unittest
 from forendock.agents import local_skills
 from forendock.builtins import CATALOG
 from forendock.protocol import ROOT, SPEC
-from forendock.tool_hub import CATEGORIES, DOMAINS, GUI, PREPARE_ONLY
+from forendock.tool_hub import CATEGORIES, DOMAINS, GUI
 from forendock.tools import CLI_FORMATS
 from tests.live_session import LiveSession
 
@@ -27,7 +27,7 @@ class Documentation(unittest.TestCase):
             self.assertTrue(any(f"`{tool_id}`" in r[2] for r in rows if len(r) == 5))
         for tool_id in GUI:
             policy = {"vmware-workstation": "仅生成仿真方案", "veracrypt-passware": "仅登记人工复核"}.get(
-                tool_id, "仅生成副本及投递清单" if tool_id in PREPARE_ONLY else "可打开工作副本")
+                tool_id, "可打开工作副本")
             self.assertTrue(any(f"`{tool_id}`" in r[2] and r[1].strip() == policy for r in rows))
 
     def test_local_references_and_coverage(self):

@@ -242,6 +242,7 @@ export async function exercise({page,el,nav,act,shot,wait}) {
   await text("#modal .readout","source_sha256")
   await act("close-modal")
   await act("lab-tool","android-emulator")
+  assert.equal(await el('[data-submit="lab-open"]:visible').count(),0)
   await el('[data-form="lab-preview"] select').selectOption({label:"mobile.apk"})
   await el('[data-submit="lab-prepare"]').click()
   await text("#modal .pathbox","handoff.json")

@@ -140,7 +140,7 @@ function sequence(j?:Job) {
   if(j?.origin==="archive")return ["verify","derive","analyze","publish"]
   if(j?.origin!=="tool")return Object.keys(stages)
   if(j.operation==="run")return ["copy","verify","invoke","recheck"]
-  return ["copy","verify","handoff",...j.interactive?["invoke"]:[]]
+  return ["copy","verify","handoff",...j.interactive?["invoke","recheck"]:[]]
 }
 export const progress=(n:number)=>h`<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${n}"><i style="width:${Math.max(0,Math.min(n,100))}%"></i></div>`
 function duration(ms?:number){return ms===undefined?"—":ms<1000?ms.toFixed(1)+" ms":(ms/1000).toFixed(2)+" s"}

@@ -20,7 +20,7 @@ const toolNames:Record<string,string>={
   "wireshark-gui":"Wireshark","external-iov-audio-gui":"SavvyCAN / Audacity","vmware-workstation":"VMware",
   ...hosts
 }
-const policies:Record<string,string>={vm:"仿真方案",review:"人工复核",prepare:"隔离投递",viewer:"打开副本"}
+const policies:Record<string,string>={vm:"仿真方案",review:"人工复核",viewer:"打开副本"}
 const origins:Record<string,string>={auto:"自动发现",global:"全局路径",case:"案件路径"}
 const toolModes:Record<string,string>={gui:"GUI",bridge:"宿主",inventory:"清单",metadata:"CLI"}
 const title=(t:Tool)=>toolNames[t.id]||t.id
@@ -161,10 +161,11 @@ export class Lab implements Panel {
           selected.policy==="review"?button("open-review","查看密封项","eye"):
           h`<label>检材或派生文件<select name="uri" required>${!choices.length&&option("","没有匹配的文件")}${fileOpts(choices,defaultFile)}</select></label>
           <label class="check"><input name="background" type="checkbox">后台处理 · 64 MiB 及以上自动排队</label>
-          ${selected.mode==="gui"?h`<p class="notice">${icon("shield")} 工作副本仅写入本案派生目录。投递清单包含来源摘要、接收路径和回流箱，不会启动样本。</p>
+          ${selected.mode==="gui"?h`<p class="notice">${icon("shield")} 工作副本仅写入本案派生目录。${selected.path&&selected.origin!=="auto"?
+            "打开副本会启动下方绑定的程序，请先确认文件适合交给该程序。":"绑定本机工具后可打开副本，生成清单不会启动程序。"}</p>
           <div class="row wrap-row">${submit("预览打开指令","eye","")}
-            <button type="submit" data-submit="lab-prepare" class="btn ${selected.policy==="prepare"?"primary":""}">${icon("export")}生成副本与清单</button>
-            ${selected.policy==="viewer"&&h`<button type="submit" data-submit="lab-open" class="btn primary">${icon("open")}打开派生副本</button>`}</div>`:
+            <button type="submit" data-submit="lab-prepare" class="btn">${icon("export")}生成副本与清单</button>
+            ${selected.policy==="viewer"&&selected.path&&selected.origin!=="auto"&&h`<button type="submit" data-submit="lab-open" class="btn primary">${icon("open")}打开派生副本</button>`}</div>`:
           h`<p class="notice">仅传入经校验的临时副本。模板输出登记为 JSON 派生件。</p>
           <code class="readout">${selected.template?.join(" ")}</code>${submit("运行只读模板","play")}`}`}
           </form>

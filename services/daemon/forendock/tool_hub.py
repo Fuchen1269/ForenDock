@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .protocol import Fault, encode, page, result
 from .tools import Adapter, BY_ID, CLI_FORMATS, ToolRegistry, spec
-from .workspace import atomic_write, key, now, private_dir, reader
+from .workspace import atomic_write, fingerprint, key, now, private_dir, reader
 
 DOMAINS = {
     "computer_binary": ("tsk", "ewfmount", "7zz", "volatility3", "memprocfs", "yara", "binwalk"),
@@ -64,9 +64,6 @@ def suffix(source: Path):
     return source.suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,15}", source.suffix) else ".bin"
 
 
-PREPARE_ONLY = {"android-emulator", "ida-x64dbg-cff", "office-gui"}
-
-
 class ToolHub(ToolRegistry):
     def binding(self, id, scope="case"):
         if scope not in ("case", "global") or id not in CATEGORIES:
@@ -88,11 +85,38 @@ class ToolHub(ToolRegistry):
         p = Path(path)
         names = {n.casefold() for n in GUI[id][1]}
         name = p.name.casefold().removesuffix(".app").removesuffix(".exe")
-        if not self._trusted(p) or (name not in names and not (id == "ida-x64dbg-cff" and name.startswith("ida pro "))):
+        if (not self._trusted(p) or p.resolve() != p or
+                (name not in names and not (id == "ida-x64dbg-cff" and re.fullmatch(r"ida pro [\d.]+", name)))):
             return False
         if sys.platform == "darwin" and p.suffix == ".app":
-            return p.is_dir() and (p/"Contents/Info.plist").is_file()
-        return p.is_file() and os.access(p, os.X_OK)
+            try:
+                p = self._bundle_executable(p)
+            except (OSError, ValueError, TypeError, plistlib.InvalidFileException):
+                return False
+        return p.is_file() and p.stat().st_nlink == 1 and os.access(p, os.X_OK)
+
+    def _bundle_executable(self, app):
+        plist = app/"Contents/Info.plist"
+        if not plist.is_file() or plist.resolve() != plist or plist.stat().st_size > 1024**2:
+            raise Fault("应用包元数据不可用")
+        with reader(plist) as stream:
+            info = plistlib.loads(stream.read(1024**2+1))
+        name = info.get("CFBundleExecutable") if isinstance(info, dict) else None
+        if not isinstance(name, str) or not name or Path(name).name != name or name in (".", ".."):
+            raise Fault("无效的应用包执行入口")
+        path = app/"Contents/MacOS"/name
+        if path.resolve() != path or not self._trusted(path):
+            raise Fault("应用包入口不在可信路径")
+        return path
+
+    def viewer_identity(self, id):
+        """Pin a user binding across queueing, copying and launch. A probe alone cannot execute."""
+        bound, origin = self.binding(id)
+        if not bound or not self.valid_gui(id, bound):
+            raise Fault("请先在设置中心绑定可用的本机工具，或仅生成工作副本与清单")
+        path = Path(bound)
+        entry = self._bundle_executable(path) if path.suffix == ".app" else path
+        return bound, origin, fingerprint(entry.lstat())
 
     def gui_path(self, id, scope="case"):
         if custom := self.binding(id, scope)[0]:
@@ -142,8 +166,7 @@ class ToolHub(ToolRegistry):
                         version = str(obj.get("CFBundleShortVersionString", ""))[:64]
             except (OSError, ValueError, plistlib.InvalidFileException):
                 pass
-        policy = {"vmware-workstation": "vm", "veracrypt-passware": "review"}.get(
-            id, "prepare" if id in PREPARE_ONLY else "viewer")
+        policy = {"vmware-workstation": "vm", "veracrypt-passware": "review"}.get(id, "viewer")
         return {**extra, "id": id, "tier": 1, "mode": "gui", "policy": policy,
                 "path": path, "version": version, "status": "detected" if path else "missing",
                 "kinds": sorted(EXTENSIONS.get(id, ())),
@@ -189,6 +212,8 @@ class ToolHub(ToolRegistry):
         return result("本机工具探测完成", {"statuses": statuses})
 
     def _verify_copy(self, node, path, progress, stage):
+        if path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1:
+            raise Fault("工作副本路径已变化")
         sha = hashlib.sha256()
         with reader(path) as stream:
             progress(stage, 0)
@@ -197,6 +222,22 @@ class ToolHub(ToolRegistry):
                 progress(stage, stream.tell())
         if sha.hexdigest() != node["sha256"]:
             raise Fault("工作副本校验失败，未采纳输出")
+
+    def _recheck(self, node, copy, stamp, progress):
+        if not copy.is_file() or copy.is_symlink() or fingerprint(copy.lstat()) != stamp:
+            raise Fault("外部工具更改了输入副本，输出未采纳")
+        self._verify_copy(node, copy, progress, "recheck")
+        source = self.ws.resolve(node["uri"])
+        with reader(source) as stream:
+            sha = hashlib.sha256()
+            while block := stream.read(1024**2):
+                sha.update(block)
+                progress("recheck", stream.tell())
+            if sha.hexdigest() != node["sha256"]:
+                raise Fault("原始检材摘要已变化")
+        self.ws.resolve(node["uri"])
+        if fingerprint(copy.lstat()) != stamp:
+            raise Fault("工作副本在复核期间发生变化")
 
     def _working_copy(self, node, dest, progress):
         uri = node["uri"]
@@ -234,12 +275,11 @@ class ToolHub(ToolRegistry):
         with tempfile.TemporaryDirectory(dir=private_dir(self.ws.derived), prefix="cli-") as temp:
             copy = Path(temp) / ("sample" + suffix(path))
             self._working_copy(node, copy, progress)
+            stamp = fingerprint(copy.lstat())
             progress("invoke", 0)
             details = {"source": node["uri"], "sha256": node["sha256"]}
             reply = adapter.metadata(copy, record=details)
-            if not copy.is_file() or copy.is_symlink():
-                raise Fault("外部工具更改了输入副本，输出未采纳")
-            self._verify_copy(node, copy, progress, "recheck")
+            self._recheck(node, copy, stamp, progress)
         self.ws.resolve(uri)
         if reply["data"]["available"]:
             entry = self.ws.derive(uri, f"{id}-{key()}.json",
@@ -248,23 +288,26 @@ class ToolHub(ToolRegistry):
             return result(reply["summary"], {"available": True, "uri": entry["uri"]}, entry["path"])
         return reply
 
-    def launch(self, id, uri, execute=False, prepare=False, *, progress=lambda stage, n: None):
+    def launch(self, id, uri, execute=False, prepare=False, *, progress=lambda stage, n: None, expected=None):
         if id not in GUI:
             raise Fault("请选择图形工具")
         node, src = self.ws.node(uri), self.ws.resolve(uri)
+        if id == "vmware-workstation" or src.suffix.lower() == ".vmx":
+            return result("请在仿真中心生成受保护的 VMX 计划", {"executed": False})
         if id in EXTENSIONS and node["kind"] not in EXTENSIONS[id]:
             raise Fault("检材格式与所选工具不匹配")
-        if id == "vmware-workstation":
-            return result("请在仿真中心生成受保护的 VMX 计划", {"executed": False})
         if id == "veracrypt-passware":
             return result("仅登记工具状态与人工复核项", {"executed": False})
-        if prepare and execute:
+        if type(execute) is not bool or type(prepare) is not bool or (prepare and execute):
             raise Fault("请分别选择投递准备或打开副本")
         executable = self.gui_path(id)
-        if execute and id in PREPARE_ONLY:
-            execute, prepare = False, True
-        if execute and not executable:
-            return result("工具未配置，保留内置分析", {"executed": False}, hints=[NATIVE[GUI[id][0]]])
+        if execute:
+            if not executable or not self.binding(id)[0]:
+                return result("请绑定可执行路径，或选择生成副本与清单", {"executed": False},
+                              hints=[NATIVE[GUI[id][0]]])
+            identity = self.viewer_identity(id)
+            if identity[0] != executable or (expected is not None and expected != identity):
+                raise Fault("工具路径已变化，请重新确认")
         folder = self.ws.derived / ("gui-" + key())
         copy = folder / ("sample" + suffix(src))
         program = executable or GUI[id][1][0]
@@ -275,6 +318,7 @@ class ToolHub(ToolRegistry):
         if not (execute or prepare):
             return result("仅预览，尚未创建工作副本", data)
         self._working_copy(node, copy, progress)
+        stamp = fingerprint(copy.lstat())
         progress("handoff", 0)
         provenance = {"source": node["uri"], "path": str(src), "source_sha256": node["sha256"],
                       "sha256": node["sha256"], "tool": id, "ts": now(), "operation": "gui-copy"}
@@ -286,12 +330,16 @@ class ToolHub(ToolRegistry):
             return result("已生成隔离投递清单与工作副本", dict(data, prepared=True), manifest,
                           hints=["未启动外部程序。结果可通过本案回流箱导入。"])
         progress("invoke", 0)
+        self.ws.resolve(uri)
+        if (self.viewer_identity(id) != identity or copy.resolve() != copy or
+                fingerprint(copy.lstat()) != stamp or copy.stat().st_nlink != 1):
+            raise Fault("工具路径或工作副本已变化，未投递")
         try:
             launch = getattr(self.runner, "open_viewer", self.runner)
             code, _ = launch(args, timeout=15)
             data.update(executed=code == 0, returncode=code)
         except (OSError, subprocess.TimeoutExpired):
             data.update(executed=False, error="外部工具未确认启动")
-        self.ws.resolve(uri)
+        self._recheck(node, copy, stamp, progress)
         self.ws.emit("TOOL_LAUNCH", {"id": id, "uri": uri, "executed": data["executed"]})
         return result("已提交派生副本" if data["executed"] else "外部工具未确认启动", data, copy)

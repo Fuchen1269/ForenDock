@@ -382,6 +382,8 @@ class ProcessingCore:
         if options.get("execute") and options.get("prepare"):
             raise Fault("请分别选择投递准备或打开副本")
         args = {"id": id, "uri": node["uri"], **options}
+        if operation == "launch" and options.get("execute"):
+            args["expected"] = self.tools.viewer_identity(id)
         with self.lock:
             if self.shutdown.is_set() or len(self.cancel_flags) >= 128:
                 raise Fault("处理队列暂不可用")
@@ -399,8 +401,8 @@ class ProcessingCore:
     def _run_external(self, doc, flag, invoke, args):
         began = stage_start = last = time.monotonic()
         stage = None
-        spans = {"copy": (0, 40), "verify": (40, 30), "handoff": (75, 0),
-                 "invoke": (90 if doc["operation"] == "launch" else 70, 0), "recheck": (75, 23)}
+        spans = {"copy": (0, 40), "verify": (40, 30), "handoff": (72, 0),
+                 "invoke": (75 if doc["operation"] == "launch" else 70, 0), "recheck": (76, 22)}
 
         def finish(t):
             if stage:
@@ -417,6 +419,7 @@ class ProcessingCore:
                 stage_start, stage = t, name
             start, width = spans[name]
             percent = start + int(width*n/max(1, doc["bytes"]))
+            percent = max(percent, doc["progress"])
             if changed or t-last >= 0.3 or percent >= doc["progress"]+5:
                 self._update(doc, stage=name, progress=percent, processed_bytes=n, elapsed_ms=int((t-began)*1000))
                 last = t
