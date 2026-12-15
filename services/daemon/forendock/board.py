@@ -1,20 +1,24 @@
 """Shared annotations and a non-executing queue for manual evidence review."""
 import re
+import unicodedata
 
 from .protocol import Fault, result
 from .evidence import reference
 from .workspace import key, now
 
-SENSITIVE = re.compile(r"(?i)(?:pass(?:word|wd)?|secret|cookie|token|api[_-]?key|authorization|口令|密[码钥])\s*[:=：]|BEGIN .*PRIVATE KEY")
+SENSITIVE = re.compile(
+    r"(?i)(?:password|passwd|(?<!com)(?<!by)pass|secret|cookie|token|api[_-]?key|authorization|口令|密[码钥])"
+    r"\s*[:=：]|BEGIN [^\r\n]*PRIVATE KEY")
 
 
-def clean_note(text, size=640):
-    text = text.strip()
-    if not text or len(text.encode()) > size:
+def clean_note(text, size=640, *, verbatim=False):
+    if not isinstance(text, str) or not text.strip() or len(text.encode()) > size:
         raise Fault(f"请填写非空内容，最多 {size} 字节")
+    if any(unicodedata.category(c) == "Cc" and (verbatim or c not in "\r\n\t") for c in text):
+        raise Fault("线索不能含控制字符")
     if SENSITIVE.search(text):
         raise Fault("仅记录非敏感线索或资料位置，请勿填写凭据")
-    return text
+    return text if verbatim else text.strip()
 
 
 class Blackboard:
@@ -22,7 +26,8 @@ class Blackboard:
         self.ws = ws
 
     def add(self, text, uri=None, tag="note", **locator):
-        clue = {"id": key(), "text": clean_note(text), "tag": clean_note(tag, 48), "ts": now()}
+        clue = {"id": key(), "text": clean_note(text, verbatim=True),
+                "tag": clean_note(tag, 48, verbatim=True), "ts": now()}
         with self.ws.transaction():
             clue.update(reference(self.ws, uri, **locator))
             self.ws.put("clue", clue["id"], clue)

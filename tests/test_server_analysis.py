@@ -84,6 +84,26 @@ networks:
             finally:
                 s.close()
 
+    def test_prompt_and_document_fidelity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            source = root/"demo"
+            source.mkdir()
+            value = "  compass: 西\n"+"地"*910+"\n   "
+            (source/"prompt.txt").write_bytes(value.encode())
+            (source/"docstore.json").write_text(json.dumps([{"id": "x"*160, "text": value}]))
+            service = Service(root/"work")
+            try:
+                path = service.engine.submit(source, wait=True)["artifact_path"]
+                facts = [f for i in json.loads(Path(path).read_bytes())["items"] for f in i["entities"]]
+                prompt = next(f["data"] for f in facts if f["type"] == "prompt")
+                self.assertEqual(prompt["text"], value)
+                doc = next(f["data"] for f in facts if f["type"] == "document")
+                self.assertEqual(json.loads(service.ws.resolve(doc["derived"]).read_bytes()),
+                                 {"id": "x"*160, "text": value})
+            finally:
+                service.close()
+
     def test_no_credentials_in_environment(self):
         values = service_env("API_BASE_URL=http://a:x@demo.test:3322/view?ignored=yes\nPRIVATE=unused", "demo")
         self.assertEqual(values["endpoints"]["API_BASE_URL"], {"host": "demo.test", "port": 3322,

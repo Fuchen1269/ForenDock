@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ..protocol import Fault, encode, page, result
 from ..workspace import fingerprint, key, now
-from .media import SENSITIVE_NAME
+from .media import protected_name
 
 FUNCTIONS = frozenset("""
 abs coalesce count date datetime dense_rank ifnull instr length lower max min nullif rank
@@ -17,14 +17,19 @@ round row_number strftime substr substring sum time trim typeof unixepoch upper 
 """.split())
 AGGREGATES = frozenset({"count", "sum", "min", "max", "fd_money"})
 REDACT = re.compile(r"(?i)(?:^|_)(?:pwd|pass|hash|salt|credential|auth|session|private)(?:_|$)")
+METRICS = re.compile(r"(?i)(?:(?:file|image|artifact|content|source|block|document)_hash|hash_algorithm"
+                     r"|session_(?:count|duration|start|end|stats)|auth_method|private_mode)")
+MAX_TABLES = 8192
+IDENTIFIER_BYTES = 1024
 
 
 def private(value):
-    return SENSITIVE_NAME.search(value) or REDACT.search(value)
+    return protected_name(value) or (REDACT.search(value) and not METRICS.fullmatch(value))
 
 
 def quote_name(name):
-    if not isinstance(name, str) or not name or len(name) > 120 or "\0" in name or private(name):
+    if (not isinstance(name, str) or not name or len(encode(name)) > IDENTIFIER_BYTES
+            or "\0" in name or private(name)):
         raise Fault("表名或字段无效")
     return '"' + name.replace('"', '""') + '"'
 
@@ -64,6 +69,22 @@ def check_sidecars(path):
             raise Fault("检测到 WAL 或回滚日志，需提供一致的只读快照后再核算")
 
 
+def ordinary_tables(db, alias):
+    # Use SQLite's own classification, including shadow tables and quoted identifiers.
+    # Aliases here are either "main" or validated before ATTACH.
+    names = []
+    cursor = db.execute(f'PRAGMA "{alias}".table_list')
+    if not cursor.description:
+        raise Fault("读取普通表需要支持 table_list 的 SQLite")
+    for _, name, kind, *_ in cursor:
+        if kind != "table" or name.lower().startswith("sqlite_") or private(name):
+            continue
+        if len(names) >= MAX_TABLES or len(encode(name)) > IDENTIFIER_BYTES:
+            raise Fault("表清单或单个标识符超过只读预算")
+        names.append(name)
+    return sorted(names)
+
+
 @contextmanager
 def database(path: Path, seconds=4.0, attachments=None):
     if not path.is_absolute() or path.resolve() != path:
@@ -96,15 +117,10 @@ def database(path: Path, seconds=4.0, attachments=None):
         db.create_aggregate("fd_money", 1, ExactSum)
         until = time.monotonic() + seconds
         db.set_progress_handler(lambda: int(time.monotonic() >= until), 1000)
-        tables = [row[0] for row in db.execute(
-            "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' "
-            "AND upper(ltrim(sql)) NOT LIKE 'CREATE VIRTUAL%' ORDER BY name LIMIT 512")
-            if len(row[0]) <= 120 and not private(row[0])]
-        permitted = {"main": tables}
+        tables = ordinary_tables(db, "main")
+        permitted = {"main": frozenset(tables)}
         for alias in extra:
-            query = (f'SELECT name FROM "{alias}".sqlite_schema WHERE type=\'table\' '
-                     "AND name NOT LIKE 'sqlite_%' AND upper(ltrim(sql)) NOT LIKE 'CREATE VIRTUAL%' LIMIT 512")
-            permitted[alias] = [r[0] for r in db.execute(query) if not private(r[0])]
+            permitted[alias] = frozenset(ordinary_tables(db, alias))
         used = set()
 
         def authorize(action, arg1, arg2, source, via):
@@ -137,7 +153,7 @@ def database(path: Path, seconds=4.0, attachments=None):
 
 def schema(path):
     with database(path) as (db, tables, _):
-        return {"table_count": len(tables), "tables": tables[:80]}
+        return {"table_count": len(tables), "tables": tables[:80], "partial": len(tables) > 80}
 
 
 def table_page(path, table, offset=0, limit=50):

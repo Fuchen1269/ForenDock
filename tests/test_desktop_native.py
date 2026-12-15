@@ -105,6 +105,10 @@ class DesktopNative(unittest.TestCase):
         self.request("/locate", {**req, "project": ""}, 400)
 
     def test_direct_window_image_and_table(self):
+        metrics = self.ws.register(OUTPUT/"sample/metrics.sqlite", kind="sqlite")["uri"]
+        page = self.request("/table", {"project": self.project, "uri": metrics, "table": "session_stats"})
+        self.assertEqual(page["columns"], ["file_hash", "token_count", '分词 "结果"'])
+        self.assertEqual(page["rows"][0][2], "文"*899+"末尾校验 🧭")
         image = OUTPUT/"sample/label.jpg"
         uri = self.ws.register(image, kind="jpeg")["uri"]
         req = {"project": self.project, "uri": uri}

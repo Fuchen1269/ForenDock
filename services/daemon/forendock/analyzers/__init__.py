@@ -7,7 +7,7 @@ from ..workspace import reader
 from . import ai_forensics, binary_program, computer, iov_can, mobile, network_pcap, server
 
 OPERATORS = (computer, mobile, server, binary_program, iov_can, ai_forensics)
-VERSION = "3.5"
+VERSION = "3.6"
 DISKS = {"raw", "qcow2", "vmdk", "vhd", "vhdx", "ewf"}
 
 

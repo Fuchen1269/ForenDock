@@ -237,7 +237,7 @@ def recoverable(data, mime):
         return identified.kind
     if mime in ("text/plain", "text/csv") and len(data) <= 65536:
         try:
-            text = data.decode("utf8")
+            text = data.decode("utf-8-sig")
         except UnicodeError:
             return None
         if not SENSITIVE.search(text) and all(c.isprintable() or c in "\t\r\n" for c in text):

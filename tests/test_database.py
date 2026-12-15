@@ -91,6 +91,34 @@ class MoneyTests(unittest.TestCase):
             aggregate(other, "SELECT count(*) FROM hidden")
         self.assertEqual(finance(other, "sample", "cash", unit="yuan")["net"], "0.30")
 
+    def test_metadata_identifiers_are_readable_and_paged(self):
+        path = OUTPUT/"sample/metrics.sqlite"
+        self.assertEqual(schema(path)["tables"], ["session_stats"])
+        page = table_page(path, "session_stats")
+        self.assertEqual(page["columns"], ["file_hash", "token_count", '分词 "结果"'])
+        self.assertEqual(page["rows"][0], (hashlib.sha256(b"fixture").hexdigest(), 900, "文"*899+"末尾校验 🧭"))
+        agg = aggregate(self.path, "SELECT max(token_count) FROM stats.session_stats", attachments={"stats": path})
+        self.assertEqual(agg["rows"], [[900]])
+        many = self.root/"many.db"
+        conn = sqlite3.connect(many)
+        try:
+            conn.executescript("BEGIN;"+"".join(f'CREATE TABLE t{i:03}(n INTEGER);' for i in range(520))+"COMMIT;")
+            conn.execute('CREATE TABLE "sqliteX普通表"(n TEXT)')
+            conn.execute('CREATE TABLE "'+"表"*160+'"(n TEXT)')
+        finally:
+            conn.close()
+        service = Service(self.root/"case")
+        self.addCleanup(service.close)
+        uri = service.ws.register(many, kind="sqlite")["uri"]
+        tables, cursor = [], 0
+        while cursor is not None:
+            part = service.call("sql.schema", {"uri": uri, "cursor": cursor})["data"]
+            tables.extend(part["items"])
+            cursor = part["next"]
+        self.assertEqual(len(tables), 522)
+        self.assertIn("sqliteX普通表", tables)
+        self.assertEqual(table_page(many, tables[-1])["columns"], ["n"])
+
     def test_proof_and_gate(self):
         service = Service(self.root / "case")
         self.addCleanup(service.close)

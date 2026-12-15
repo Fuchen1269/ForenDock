@@ -99,6 +99,13 @@ class Workspace(Base):
         self.assertEqual([r["kind"] for r in self.ws.poll()["data"]["items"]],
                          ["CLUE_ADDED", "CLUE_DELETED"])
 
+    def test_board_preserves_text_without_controls(self):
+        text = "  compass: 17° · file_hash=12AB  "
+        self.assertEqual(self.service.board.add(text)["data"]["text"], text)
+        for invalid in [" ", "a\x00b", "a\nb", "a\x7fb", "a\x85b", "🧭"*161]:
+            with self.assertRaises(Fault):
+                self.service.board.add(invalid)
+
     def test_review_is_idempotent(self):
         uri = self.ws.register(self.source)["uri"]
         item = self.service.board.flag(uri, "待确认")

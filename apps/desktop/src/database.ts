@@ -14,12 +14,13 @@ export class DatabasePane {
   result?:{columns:string[],rows:(string|number|null)[][],proof:string}
   error=""
   private revision=0
+  private previous:number[]=[]
   constructor(app:Desk){this.app=app}
   get sources(){return this.app.files.filter(n=>n.kind==="sqlite")}
   async open(uri:string,table?:string,line?:number){
     await this.app.file(uri)
     const r=++this.revision
-    const names=(await this.app.api.page("sql.schema",{uri},512)).items
+    const names=(await this.app.api.page("sql.schema",{uri},8192)).items
     if(r!==this.revision)return
     this.uri=uri
     this.tables=names
@@ -28,7 +29,8 @@ export class DatabasePane {
     this.view="page"
     this.line=line||0
     this.result=undefined
-    await this.load(this.line?Math.floor((this.line-1)/40)*40:0)
+    this.previous=[]
+    await this.load(Math.max(0,this.line-1))
   }
   async load(offset=0) {
     const rev=++this.revision
@@ -59,7 +61,7 @@ export class DatabasePane {
             ${rows(["行",...this.page.columns],this.page.rows.map((r,i)=>[this.offset+i+1===this.line?h`<mark>${this.line}</mark>`:this.offset+i+1,...r]),"sql",this.offset+1)}`:
           empty(this.error||"暂无可展示的数据表","","db")}
       </div>
-      ${this.page&&this.view==="page"&&h`<div class="row file-paging">${this.offset>0&&button("db-page","上一页","back",String(this.offset-40),"small")}<span class="muted">每页最多 40 行</span><span class="spacer"></span>${this.page.next!==null&&button("db-page","下一页","arrow",String(this.page.next),"small")}</div>`}
+      ${this.page&&this.view==="page"&&h`<div class="row file-paging">${this.offset>0&&button("db-page","上一页","back",String(this.previous.at(-1)??Math.max(0,this.offset-40)),"small")}<span class="muted">每页最多 40 行</span><span class="spacer"></span>${this.page.next!==null&&button("db-page","下一页","arrow",String(this.page.next),"small")}</div>`}
     </div>`
   }
   sql(){
@@ -95,7 +97,7 @@ export class DatabasePane {
   async act(action:string,id:string,v:Values) {
     switch(action) {
       case "db-open":this.app.work.tab="sql";await this.open(id);break
-      case "db-table":this.table=id;this.line=0;this.result=undefined;await this.load();break
+      case "db-table":this.table=id;this.line=0;this.result=undefined;this.previous=[];await this.load();break
       case "db-mode":
         if(id==="restore"){
           this.app.work.setTrack("mobile","residual",this.uri)
@@ -103,7 +105,11 @@ export class DatabasePane {
         }else this.view=id
         break
       case "db-hex":await this.app.jump({uri:id,view:"hex"});return
-      case "db-page":await this.load(Math.max(0,Number(id)));break
+      case "db-page":
+        if(Number(id)>this.offset)this.previous.push(this.offset)
+        else this.previous.pop()
+        await this.load(Math.max(0,Number(id)))
+        break
       case "db-query":{
         const params=JSON.parse(v.params||"[]")
         if(!Array.isArray(params)) throw new Error("绑定参数应为 JSON 数组")

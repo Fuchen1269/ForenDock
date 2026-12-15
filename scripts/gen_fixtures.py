@@ -126,6 +126,18 @@ def ledger() -> bytes:
         db.close()
 
 
+def metrics() -> bytes:
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute('CREATE TABLE session_stats(file_hash TEXT, token_count INTEGER, "分词 ""结果""" TEXT)')
+        db.execute("INSERT INTO session_stats VALUES (?,?,?)",
+                   (hashlib.sha256(b"fixture").hexdigest(), 900, "文"*899+"末尾校验 🧭"))
+        db.commit()
+        return db.serialize()
+    finally:
+        db.close()
+
+
 def server_tar() -> bytes:
     files = {
         "etc/timezone": "Asia/Shanghai\n",
@@ -315,7 +327,7 @@ def generate(root=OUTPUT):
     files = {"label.jpg": jpeg(), "damaged.dat": b"BROKEN!!" + png()[8:],
              "settings.abx": abx(), "ledger.sqlite": ledger(), "sealed.zip": SEALED,
              "server.tar": server_tar(), "trace.pcap": classic, "trace.pcapng": ng,
-             "mobile.apk": apk(), "disk.raw": disk()}
+             "mobile.apk": apk(), "disk.raw": disk(), "metrics.sqlite": metrics()}
     files.update(tracks(EPOCH, png()))
     files.update(media_samples(exif(), jpeg()))
     files["network/events.pcapng"] = network_sample()

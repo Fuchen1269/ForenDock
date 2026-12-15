@@ -66,8 +66,10 @@ def record(page, at, encoding):
             value = code-8
         elif code % 2:
             value = data.decode(encoding)
-            if not value.isprintable() or SENSITIVE.search(value):
+            if not all(c.isprintable() or c in "\t\r\n" for c in value):
                 raise ValueError
+            if SENSITIVE.search(value):
+                value = {"review_bytes": n, "cell_offset": body-n-at}
         else:
             value = {"blob_bytes": n}
         values.append(value)
@@ -110,10 +112,10 @@ def leaf_candidates(page, num, file_offset, origin, encoding="utf8"):
     for a, b, source in ranges:
         for match in re.finditer(rb"[\x20-\x7e\xc2-\xf4\x80-\xbf]{8,400}", page[a:b]):
             try:
-                text = match[0].decode(encoding).strip()
+                text = match[0].decode(encoding)
             except UnicodeError:
                 continue
-            if text.isprintable() and len(text) >= 6 and not SENSITIVE.search(text):
+            if text.isprintable() and len(text.strip()) >= 6 and not SENSITIVE.search(text):
                 yield {"page": num, "offset": file_offset+a+match.start(), "region": source,
                        "text": text, "confidence": "fragment_only"}
 

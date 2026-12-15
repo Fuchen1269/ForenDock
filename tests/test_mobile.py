@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from forendock.analyzers.mobile import json5_object, residuals, varint, wal_records
+from forendock.analyzers.mobile import json5_object, record, residuals, varint, wal_records
 from forendock.native.database import table_page
 from forendock.protocol import Fault
 from forendock.service import Service
@@ -40,6 +40,11 @@ class MobileTests(unittest.TestCase):
         self.assertEqual(rdb["tables"], ["notes"])
         self.assertEqual(table_page(self.service.ws.resolve(rdb["derived"]), "notes")["rows"][0][1], "鸿蒙记录")
         self.assertEqual(facts("harmony_preferences")[0]["fields"], ["theme"])
+
+    def test_multiline_residual_keeps_position_and_spaces(self):
+        raw = " compass: 南\r\n\t二层 ".encode()
+        cell = bytes([len(raw)+2, 7, 2, 13+2*len(raw)]) + raw
+        self.assertEqual(record(cell, 0, "utf8"), (7, [raw.decode()]))
 
     def test_deleted_and_wal_candidates(self):
         path = self.src/"android/chat.sqlite"

@@ -215,10 +215,10 @@ def documents(ctx, engine, rows):
         if not isinstance(text, str) or SENSITIVE.search(text):
             excluded += 1
             continue
-        length += len(text.encode())
+        length += len(text.encode()) + len(str(ident).encode())
         if length > 4*1024**2 or len(data) >= 512:
             break
-        data.append({"id": str(ident)[:128], "text": text})
+        data.append({"id": str(ident), "text": text})
     if not data:
         ctx.add(TRACK, "vector_store", {"engine": engine, "documents": 0, "excluded": excluded})
         return
@@ -281,8 +281,15 @@ def analyze(ctx):
             ctx.add(TRACK, "compose_service", item, line=item["line"])
         for line, item in service_links(entries):
             ctx.add(TRACK, "service_link", item, line=line)
-    if name in ("prompt.txt", "system_prompt.txt", "prompt.md") and not SENSITIVE.search(text):
-        ctx.add(TRACK, "prompt", {"text": text[:600], "partial": ctx.node["size"] > len(text[:600].encode())})
+    if name in ("prompt.txt", "system_prompt.txt", "prompt.md"):
+        raw = ctx.read(512*1024)
+        prompt = raw.decode("utf8", "replace")
+        data = {"source_uri": ctx.node["uri"], "partial": ctx.node["size"] > len(raw)}
+        if SENSITIVE.search(prompt):
+            data.update(review=True, bytes=ctx.node["size"])
+        else:
+            data["text"] = prompt
+        ctx.add(TRACK, "prompt", data)
     if name.endswith((".service", ".timer")):
         directives = dict(assignments(text))
         executable = directives.get("ExecStart", "").split()

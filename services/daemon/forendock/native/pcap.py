@@ -34,7 +34,7 @@ def iso(ns):
 
 
 def text(raw):
-    value = "".join(c for c in raw[:512].decode("utf8", "replace") if c.isprintable())[:160]
+    value = raw.decode("utf8", "replace")
     return "[已隐去]" if SENSITIVE.search(value) else value
 
 

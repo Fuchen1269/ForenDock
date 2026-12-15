@@ -13,6 +13,15 @@ from ..protocol import Fault
 from ..workspace import reader
 
 SENSITIVE_NAME = re.compile(r"(?:passw|secret|token|cookie|auth[_-]?key|private[_-]?key|api[_-]?key|口令|密码|密钥)", re.I)
+METRIC_NAME = re.compile(
+    r"(?:tokenizer(?:[._-]model)?|(?:input_|output_|max_|total_)?tokens?(?:_count|_length|_limit)"
+    r"|cookie_count|password_length|password_policy)", re.I)
+
+
+def protected_name(name):
+    return SENSITIVE_NAME.search(name) and not METRIC_NAME.fullmatch(name)
+
+
 NAME = re.compile(r"(?:[^\W\d]|_)[\w.\-]*\Z")
 LIMIT = 32 * 1024 * 1024
 
@@ -105,10 +114,10 @@ class Abx:
                 attrs[name] = self.value(typ)
                 continue
             if pending:
-                sensitive = bool(SENSITIVE_NAME.search(attrs.get("name", ""))) or stack[-1][1]
+                sensitive = bool(protected_name(attrs.get("name", ""))) or stack[-1][1]
                 stack[-1][1] = sensitive
                 for k, value in attrs.items():
-                    if (sensitive and k != "name") or SENSITIVE_NAME.search(k):
+                    if (sensitive and k != "name") or protected_name(k):
                         value = "[已隐去]"
                         self.masked += 1
                     emit(" " + k + "=" + quoteattr(value))
@@ -124,7 +133,7 @@ class Abx:
                 return {"elements": self.count, "redactions": self.masked}
             elif token == 2 and typ == 3 and not closed and len(stack) < 256:
                 name = self.name()
-                sensitive = bool(SENSITIVE_NAME.search(name)) or bool(stack and stack[-1][1])
+                sensitive = bool(protected_name(name)) or bool(stack and stack[-1][1])
                 stack.append([name, sensitive])
                 self.count += 1
                 pending = True
@@ -155,7 +164,8 @@ class Abx:
                     else:
                         if value not in self.addresses:
                             self.addresses.append(value)
-                emit(escape(value))
+                # XML 1.0 parsers normalize literal CR/CRLF, including inside text nodes.
+                emit(escape(value, {"\r": "&#13;"}))
             else:
                 raise Fault("ABX 结构或事件无效")
         raise Fault("ABX 事件过多")

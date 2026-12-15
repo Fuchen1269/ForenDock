@@ -3,9 +3,15 @@ import json
 import struct
 import unittest
 
-from forendock.native.pcap import Capture, Flow, MAX_BLOCK, analyze
+from forendock.native.pcap import Capture, Flow, MAX_BLOCK, analyze, text
 from forendock.protocol import Fault
 from scripts.gen_fixtures import captures, tcp_frame
+
+
+class CommentTest(unittest.TestCase):
+    def test_full_unicode_options(self):
+        value = "  compass: 北\r\n"+"记"*512
+        self.assertEqual(text(value.encode()), value)
 
 
 def section(order, ts):

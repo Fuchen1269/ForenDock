@@ -4,7 +4,7 @@ import unittest
 import zlib
 from pathlib import Path
 
-from forendock.analyzers.ai_forensics import audio, generation, png_parts, png_text
+from forendock.analyzers.ai_forensics import audio, generation, png_parts, png_text, xmp
 from forendock.native.provenance import CborReader, jumbf
 from forendock.native.raster import bmp_grid, inflate
 from forendock.protocol import Fault
@@ -14,6 +14,11 @@ from scripts.gen_fixtures import OUTPUT, png
 
 
 class MediaAnalysis(unittest.TestCase):
+    def test_xmp_full_description(self):
+        value = "  compass: 北 " + "度"*510 + "   "
+        self.assertEqual(xmp(f"<root><description>{value}</description></root>".encode())["description"], value)
+        self.assertIn("Stable Diffusion", generation("metadata", "compass: 13, Stable Diffusion")["markers"])
+
     def test_c2pa_structure_not_trust(self):
         doc = jumbf(c2pa_sample())
         self.assertEqual(doc["actions"], ["c2pa.created", "c2pa.edited"])

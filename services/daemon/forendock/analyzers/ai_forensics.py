@@ -75,7 +75,7 @@ def xmp(raw):
                                "digitalsourcetype", "aigc", "label", "description", "software", "li",
                                "documentid", "instanceid", "history", "generativeai", "datecreated"):
                 if v.strip() and not SENSITIVE.search(v):
-                    out[tag] = v.strip()[:500]
+                    out[tag] = v
         if len(out) >= 64:
             break
     return out

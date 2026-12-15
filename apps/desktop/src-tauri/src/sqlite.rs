@@ -135,15 +135,12 @@ fn cell(stmt: &Statement, index: c_int) -> Result<Value> {
             _ => {
                 let ptr = sqlite3_column_text(stmt.0, index);
                 let bytes = sqlite3_column_bytes(stmt.0, index);
-                if ptr.is_null() || bytes < 0 {
+                if ptr.is_null() || !(0..=1024 * 1024).contains(&bytes) {
                     return Err("无法读取字段".into());
                 }
-                let raw = std::slice::from_raw_parts(ptr, (bytes as usize).min(2048));
-                let mut text = String::from_utf8_lossy(raw).into_owned();
-                if bytes > 2048 {
-                    text.push('…');
-                }
-                Ok(Value::String(text))
+                let raw = std::slice::from_raw_parts(ptr, bytes as usize);
+                let text = std::str::from_utf8(raw).map_err(|_| "文本编码无效，请核对原始字节")?;
+                Ok(Value::String(text.to_owned()))
             }
         }
     }
@@ -159,7 +156,7 @@ pub(super) fn page(
     if !(1..=100).contains(&limit)
         || offset > 9_007_199_254_740_991
         || table.is_empty()
-        || table.chars().count() > 120
+        || table.len() > 1024
         || !(1..=256).contains(&expected)
     {
         return Err("数据页参数无效".into());
@@ -206,10 +203,9 @@ pub(super) fn page(
         }
         columns.push(
             unsafe { CStr::from_ptr(ptr) }
-                .to_string_lossy()
-                .chars()
-                .take(128)
-                .collect::<String>(),
+                .to_str()
+                .map_err(|_| "列名编码无效")?
+                .to_owned(),
         );
     }
     let mut rows = Vec::new();
