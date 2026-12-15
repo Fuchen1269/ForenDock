@@ -112,6 +112,13 @@ CLI 与 MCP 共用 [协议契约](packages/protocol/README.md)，返回 `summary
 
 常规验收检查主分支、协议生成、合成检材、TypeScript 严格编译与产物完整性、Rust 格式与测试、Python 单元与集成测试，并在可用时运行界面联调。`--clean` 强制运行真实 Chromium 流程，macOS 上还会验证原生 WebKit、打包并启动 `.app`。最后检查工作树无改动且只有本地 `main`。可用 `FDOCK_PLAYWRIGHT` 和 `FDOCK_CHROMIUM` 指向现有的 playwright-core 模块和 Chromium 可执行文件。
 
+[移动专项验收](tests/test_mobile_acceptance.py)使用合成检材复算 FD-M07、去报告对照、随机盲案和 V01–V13 正反例。单测包含 2,000 条记录的快速基准。可用以下命令单独运行验收或生成 20,000 条记录的 [Mac 性能报告](scripts/verify_mobile_perf.py)。测试在临时目录建案，结束时自动清理。
+
+```sh
+PYTHONPATH=services/daemon:. python3.12 -m unittest tests/test_mobile_acceptance.py -v
+python3.12 scripts/verify_mobile_perf.py --scale standard --json
+```
+
 大文件专项可用 `FDOCK_LARGE_GIB=20 ./scripts/verify.sh`，支持 1 至 100 GiB。脚本在临时目录创建稀疏 RAW，校验全长摘要、进度与首中尾窗口。需要支持稀疏文件的文件系统，不用于衡量物理磁盘速度。
 
 [验收计划](PLAN.md) · [架构决策与格式边界](docs/DECISIONS.md) · [工具清单](docs/TOOLCHAIN.md) · [九套竞赛技能](skills/README.md) · [合成检材](tests/fixtures/README.md) · [开发规范](AGENTS.md)

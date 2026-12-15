@@ -78,3 +78,9 @@
 ```
 
 命令按 [控制协议](../packages/protocol/README.md) 分页。验收通过 Fake 进程和临时目录校验参数、缺失降级、超时、来源摘要、副本隔离、回流、配置与桥接。未安装的第三方程序没有实机兼容性结论。
+
+### 移动专项离线验收
+
+- [竞赛用例](../tests/test_mobile_acceptance.py)通过案件服务导入合成样本，核对来源、原值、反例及严格导出。消息号按原文精确匹配，`mobile messages --msg_id 001` 保留前导零。结合会话和来源核对同号记录。用 `mobile trace` 回查原始字段。
+- `./fdock mobile benchmark --dataset ex14` 校验五路字段评分。[性能脚本](../scripts/verify_mobile_perf.py)另行测量导入、查询、WAL 增量、取消与进程内存。它仅依赖 Python 3.12+ 标准库和仓内服务，无需先启动桌面或单独启动守护进程。
+- 在仓库根目录运行 `python3.12 scripts/verify_mobile_perf.py --scale quick`。可选 `quick`、`standard`、`full` 分别生成 2,000、20,000、100,000 条记录，加 `--json` 输出完整结果。实测条件和统计口径见[架构决策](DECISIONS.md)。

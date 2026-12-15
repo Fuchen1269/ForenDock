@@ -222,14 +222,18 @@ def preferences(batch, data):
 def _kv_event(key, payload):
     action = pick(payload, "event", "event_type", "action", "type", "status")
     action = str(action or "").casefold()
-    if action in {"preload", "preloaded", "prefetch", "preload_cache", "cache"}:
+    if action in {"preload", "preloaded", "prefetch", "preload_cache"}:
         return "preload_cache"
+    if action in {"cache", "cached", "cache_only"}:
+        return "cache_only"
     if action in {"download", "downloaded", "download_event"}:
         return "download_event"
     if action in {"read", "open", "opened", "read_event", "verified_read_event"}:
         return "verified_read_event"
-    if re.search(r"(^|[_./:-])(preload|prefetch|cache)([_./:-]|$)", str(key), re.I):
+    if re.search(r"(^|[_./:-])(preload|prefetch)([_./:-]|$)", str(key), re.I):
         return "preload_cache"
+    if re.search(r"(^|[_./:-])cache([_./:-]|$)", str(key), re.I):
+        return "cache_only"
     return "kv_record"
 
 

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ..dependencies import wal_companion
 from ..protocol import BUDGET, Fault, encode, page, result
-from . import custom_rules
+from . import custom_rules, lookup
 from .benchmark import evaluate_five_way, ex14_dataset
 from .ledger import reconcile_ledger
 from .reconcile import HASH, STATES, compare_sources, decision_sources, fused_view, timestamp, trace_evidence
@@ -85,7 +85,8 @@ class MobileService:
         return _page("移动来源与解析覆盖", rows(), cursor, state_version=version)
 
     def messages(self, app_family=None, user_space=None, chat_id=None, sender=None, text="", source_role=None,
-                 view="fused", include_history=False, attachment_sha256=None, since=None, until=None, cursor=0):
+                 view="fused", include_history=False, attachment_sha256=None, since=None, until=None, cursor=0,
+                 msg_id=None):
         start = timestamp(since, strict=True) if since is not None else None
         end = timestamp(until, strict=True) if until is not None else None
         if start is not None and end is not None and start > end:
@@ -96,17 +97,21 @@ class MobileService:
         busy = bool(self.engine and self.engine.busy)
         with self.ws.lock:
             version = self.store.version()
+            focus = None if include_history else lookup.candidates(
+                self.ws.db, msg_id=msg_id, start=start, end=end, text=text)
             items = fused_view(self.store, view=view, app_family=app_family, user_space=user_space,
-                               chat_id=chat_id, include_history=include_history, source_role=source_role)
+                               chat_id=chat_id, include_history=include_history, source_role=source_role, focus=focus)
             refs = None
             if attachment_sha256:
-                refs = {(a["run_id"], a.get("obs_id")) for a in self.store.attachments()
+                refs = {(a["run_id"], a.get("obs_id")) for a in self.store.attachments(focus=focus)
                         if (a.get("sha256") or "").lower() == attachment_sha256.lower()}
             if text:
-                hits = {(o["run_id"], o["obs_id"]) for o in self.store.observations(query=text)}
+                hits = {(o["run_id"], o["obs_id"]) for o in self.store.observations(query=text, focus=focus)}
 
         def rows():
             for item in items:
+                if msg_id is not None and (type(item.get("msg_id")) not in (int, str) or str(item["msg_id"]) != msg_id):
+                    continue
                 originals = {(s["run_id"], s["obs_id"]) for s in item["sources"]}
                 if refs is not None and refs.isdisjoint(originals):
                     continue
@@ -161,7 +166,7 @@ class MobileService:
         with self.ws.lock:
             version = self.store.version()
             trace = trace_evidence(self.store, obs_id=obs_id, field=field, attachment_sha256=attachment_sha256,
-                                   chat_id=chat_id, msg_id=msg_id)
+                                   chat_id=chat_id, msg_id=msg_id, focus=lookup.standalone_trace(self.ws.db, obs_id))
         names = ("missing", "occurrences", "history", "relations", "related", "attachments", "unknowns", "excluded")
         return _page("移动证据与缺失原因", _sections(trace, names), cursor, state_version=version,
                      **{k: v for k, v in trace.items() if k not in names})

@@ -27,7 +27,7 @@ export interface Params {
   "analysis.stats": Record<string, never>
   "analysis.timeline": { track?: string, uri?: string, filter?: string, since?: string, until?: string, cursor?: number }
   "mobile.inventory": { cursor?: number, platform?: string, app_family?: string, user_space?: string }
-  "mobile.messages": { app_family?: string, user_space?: string, chat_id?: string, sender?: string, text?: string, source_role?: string, view?: string, include_history?: boolean, attachment_sha256?: string, since?: string, until?: string, cursor?: number }
+  "mobile.messages": { app_family?: string, user_space?: string, chat_id?: string, msg_id?: string, sender?: string, text?: string, source_role?: string, view?: string, include_history?: boolean, attachment_sha256?: string, since?: string, until?: string, cursor?: number }
   "mobile.history": { uri?: string, table?: string, tier?: string, cursor?: number }
   "mobile.diff": { left_uri?: string, right_uri?: string, app_family?: string, user_space?: string, chat_id?: string, status?: string, include_history?: boolean, cursor?: number }
   "mobile.trace": { obs_id?: string, field?: string, attachment_sha256?: string, chat_id?: string, msg_id?: string, cursor?: number }

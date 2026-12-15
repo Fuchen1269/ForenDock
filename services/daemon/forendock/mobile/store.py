@@ -8,6 +8,7 @@ from contextlib import contextmanager
 
 from ..protocol import Fault, encode
 from ..workspace import canonical, now
+from . import lookup
 from .context import classify_source
 
 
@@ -47,6 +48,7 @@ class MobileStore:
                 self.db.execute(f"""CREATE TABLE IF NOT EXISTS mobile_{table}(
                     run_id TEXT NOT NULL, obs_id TEXT, body TEXT NOT NULL)""")
                 self.db.execute(f"CREATE INDEX IF NOT EXISTS mobile_{table}_obs ON mobile_{table}(run_id,obs_id)")
+            lookup.initialize(ws)
             try:
                 self.db.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS mobile_obs_fts USING
                     fts5(search, content='mobile_observations', tokenize='trigram')""")
@@ -105,6 +107,7 @@ class MobileStore:
             search = body.casefold()
             seq = self.db.execute("INSERT INTO mobile_observations VALUES(?,?,?,?,?)",
                                   (run_id, obs_id, index, body, search)).lastrowid
+            lookup.index_row(self.db, seq, run_id, item, search)
             if self.fts:
                 self.db.execute("INSERT INTO mobile_obs_fts(rowid,search) VALUES(?,?)", (seq, search))
             counts["observations"] += 1
@@ -115,14 +118,17 @@ class MobileStore:
             for item in items:
                 check()
                 obs_id = item.get("obs_id")
+                body = encode(item).decode()
                 if "obs_index" in item or obs_id is not None or table == "field_values":
                     field, ref = ("ordinal", item["obs_index"]) if "obs_index" in item else ("obs_id", obs_id)
-                    row = self.db.execute(f"SELECT obs_id FROM mobile_observations WHERE run_id=? AND {field}=?",
+                    row = self.db.execute(f"SELECT obs_id,rowid FROM mobile_observations WHERE run_id=? AND {field}=?",
                                           (run_id, ref)).fetchone()
                     if not row or (obs_id is not None and obs_id != row[0]):
                         raise Fault("找不到本次运行对应的观察记录")
                     obs_id = row[0]
-                self.db.execute(f"INSERT INTO mobile_{table} VALUES(?,?,?)", (run_id, obs_id, encode(item).decode()))
+                    if table in ("field_values", "attachments"):
+                        lookup.index_detail(self.db, row[1], table, item, body)
+                self.db.execute(f"INSERT INTO mobile_{table} VALUES(?,?,?)", (run_id, obs_id, body))
                 counts[table] += 1
         return counts
 
@@ -188,7 +194,7 @@ class MobileStore:
             return dict(run, active=True)
 
     def _rows(self, table, *, source_uri=None, run_id=None, obs_id=None, query="", history=False,
-              cursor=0, limit=None):
+              cursor=0, limit=None, focus=None):
         where, args = [], []
         if source_uri is not None:
             where.append("r.source_uri=?")
@@ -215,6 +221,18 @@ class MobileStore:
             if obs_id is not None:
                 where.append("d.obs_id=?")
                 args.append(obs_id)
+            if focus is not None:
+                if table == "observations":
+                    where.append("d.rowid IN (SELECT value FROM json_each(?))")
+                else:
+                    # Detail IDs are run-local. Include run-level parsing errors even
+                    # when the index restricts the set of observations.
+                    global_rows = (" UNION ALL SELECT rowid FROM mobile_unknowns WHERE obs_id IS NULL"
+                                   if table == "unknowns" else "")
+                    where.append(f"""d.rowid IN (SELECT x.rowid FROM json_each(?) f
+                        CROSS JOIN mobile_observations o ON o.rowid=f.value
+                        CROSS JOIN mobile_{table} x ON x.run_id=o.run_id AND x.obs_id=o.obs_id{global_rows})""")
+                args.append(encode(focus).decode())
         if query:
             needle = encode(query).decode()[1:-1]
             if table == "observations":

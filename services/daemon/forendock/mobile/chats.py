@@ -100,6 +100,10 @@ def _wechat_card(body):
     return result
 
 
+def _flag(row, *keys):
+    return str(pick(row, *keys)).casefold() in {"1", "true", "yes"}
+
+
 def wechat(batch, tables):
     primary, index = {}, []
     contacts = {}
@@ -135,6 +139,10 @@ def wechat(batch, tables):
                      else "user_message")
             if event == "payment_card":
                 fields["settlement_confirmed"] = False
+            # A source deletion flag says nothing about the actor or a recall.
+            deleted = _flag(row, "deleted", "is_deleted", "isdeleted")
+            if deleted:
+                event = "deleted_row"
             reply = fields.get("refermsg", {}).get("svrid")
             item = batch.add("wechat", loc, row, fields=fields, chat_id=chat, msg_id=mid,
                              chat_name=contacts.get(chat) if isinstance(chat, str) else None,
@@ -142,7 +150,7 @@ def wechat(batch, tables):
                              sent_ts=pick(row, "createtime", "sent_ts", "time", "timestamp"), body_text=body,
                              parent_msg_id=reply, event_type=event, source_kind="fts_index" if fts else "primary_table",
                              input_form="pc_backup" if pc else "readable_sqlite",
-                             record_status="partial" if error else "present")
+                             record_status="deleted_row" if deleted else "partial" if error else "present")
             if error:
                 batch.unknown(item, queue="layout_queue", error="invalid_appmsg")
             if reply is not None:
@@ -244,14 +252,11 @@ def qq(batch, tables):
 def _wa_event(row):
     kind = str(pick(row, "event_type", "message_type", "media_wa_type", "type")).casefold()
 
-    def flag(*keys):
-        return str(pick(row, *keys)).casefold() in {"1", "true", "yes"}
-
-    if flag("deleted", "is_deleted", "isdeleted") or kind in {"deleted", "deleted_row"}:
+    if _flag(row, "deleted", "is_deleted", "isdeleted") or kind in {"deleted", "deleted_row"}:
         return "deleted_row"
-    if flag("revoked", "is_revoked") or kind in {"15", "revoked", "revoked_placeholder"}:
+    if _flag(row, "revoked", "is_revoked") or kind in {"15", "revoked", "revoked_placeholder"}:
         return "revoked_placeholder"
-    if (flag("is_system", "system") or kind in {"7", "system", "system_event"}
+    if (_flag(row, "is_system", "system") or kind in {"7", "system", "system_event"}
             or str(pick(row, "status")) == "6"):
         return "system_event"
     return "user_message"

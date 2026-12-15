@@ -194,6 +194,28 @@ class MobileReconciliation(unittest.TestCase):
         with self.assertRaises(Fault):
             trace_evidence(self.store, attachment_sha256=sha[:8])
 
+    def test_index_includes_separate_field_values_and_backfills_older_cases(self):
+        uri = self.publish("raw", [self.obs("a", 1, sent_ts=None), self.obs("a", 2)],
+                           field_values=[dict(obs_index=0, field="extra", value="题号"),
+                                         dict(obs_index=0, field="sent_ts", value=123),
+                                         dict(obs_index=1, field="reply_to_msg_id", value=1)],
+                           attachments=[dict(obs_index=0, path="封面.jpg")])
+        for migrate in (False, True):
+            if migrate:
+                # Recreate the pre-index layout in the temporary case, leaving its sources intact.
+                with self.ws.transaction():
+                    self.ws.db.execute("DROP TABLE mobile_lookup")
+                    self.ws.db.execute("DROP TABLE mobile_pairs")
+                    self.ws.delete("schema", "mobile_lookup")
+                self.ws.close()
+                self.open()
+            for params in (dict(text="题号"), dict(text="封面"), dict(since="123", until="123")):
+                row, = self.collect(self.service.messages, **params)
+                self.assertEqual((row["msg_id"], row["source_uri"]), (1, uri))
+            trace = self.collect(self.service.trace, obs_id="a1")
+            self.assertEqual([r["value"]["msg_id"] for r in trace if r["section"] == "related"], [2])
+            self.assertEqual(digest(self.root / "raw"), self.ws.node(uri)["sha256"])
+
     def test_card_and_unit_mismatches(self):
         url = "https://example.invalid"
         self.publish("raw", [self.obs("a", 1, url=url)],

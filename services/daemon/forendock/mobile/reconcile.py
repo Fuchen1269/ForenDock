@@ -290,7 +290,7 @@ def _select(store, uris):
 
 class _Evidence:
     def __init__(self, store, *, view="fused", include_history=False, mappings=None, uris=None,
-                 app_family=None, user_space=None, chat_id=None, source_role=None):
+                 app_family=None, user_space=None, chat_id=None, source_role=None, focus=None):
         if view not in ("fused", "raw_only", "report_only"):
             raise Fault("未知移动视图")
         with store.ws.lock:
@@ -302,8 +302,8 @@ class _Evidence:
             # Avoid querying each field separately. Filter at the source when comparing a subset.
             def read(query):
                 if len(self.sources) == len(sources):
-                    return query()
-                return [r for uri in self.sources for r in query(source_uri=uri)]
+                    return query(focus=focus)
+                return [r for uri in self.sources for r in query(source_uri=uri, focus=focus)]
 
             rows = read(store.observations)
             details = _by_observation(read(store.field_values))
@@ -663,10 +663,10 @@ def _fuse(evidence, group):
 
 
 def fused_view(store, *, view="fused", app_family=None, user_space=None, chat_id=None, mappings=None,
-               include_history=False, source_role=None):
+               include_history=False, source_role=None, focus=None):
     """Only a unique value or a still-supported human choice is promoted to the message."""
     evidence = _Evidence(store, view=view, app_family=app_family, user_space=user_space, chat_id=chat_id,
-                         mappings=mappings, include_history=include_history, source_role=source_role)
+                         mappings=mappings, include_history=include_history, source_role=source_role, focus=focus)
     groups = list(evidence.groups.values()) + [[r] for r in evidence.records if r.weak]
     return [_fuse(evidence, group) for group in groups]
 
@@ -763,11 +763,14 @@ def _row_location(row):
     return None
 
 
-def trace_evidence(store, *, obs_id=None, field=None, attachment_sha256=None, chat_id=None, msg_id=None):
+def trace_evidence(store, *, obs_id=None, field=None, attachment_sha256=None, chat_id=None, msg_id=None, focus=None):
     """Preserve all occurrences, including repeated uploads and paths with no verified digest."""
     if attachment_sha256 is not None and not _sha(attachment_sha256):
         raise Fault("请使用完整的附件 SHA-256")
-    data = _Evidence(store, include_history=True)
+    data = _Evidence(store, include_history=True, focus=focus)
+    if focus is not None and field and any(not r.has(field) for r in data.records if r.row["obs_id"] == obs_id):
+        # Missing-column decisions need the source's complete column inventory.
+        data = _Evidence(store, include_history=True)
     if (obs_id is not None and not any(r.row["obs_id"] == obs_id for r in data.records)
             and not any(event["obs_id"] == obs_id for events in data.history.values() for event in events)):
         raise Fault("观察编号未登记或不属于本案当前来源")

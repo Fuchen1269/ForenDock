@@ -23,21 +23,24 @@ def embedded(value):
 
 def _rich(message):
     text = message.get("text", message.get("text_entities"))
-    entities = message.get("text_entities")
     links = {}
-    for values in (text, entities):
+    for key in ("text", "text_entities"):
+        values = message.get(key)
         if isinstance(values, list):
-            for part in values:
+            for index, part in enumerate(values):
                 if not isinstance(part, dict):
                     continue
-                url = part.get("href") if part.get("type") == "text_link" else (
-                    part.get("text") if part.get("type") in ("link", "url") else None)
+                kind = part.get("type")
+                if kind not in ("text_link", "link", "url"):
+                    continue
+                field = "href" if kind == "text_link" else "text"
+                url = part.get(field)
                 if isinstance(url, str):
-                    links[url] = None
+                    links.setdefault(url, f"/{key}/{index}/{field}")
     if isinstance(text, list):
         parts = [v.get("text") if isinstance(v, dict) else v for v in text]
         text = "".join(p for p in parts if isinstance(p, str))
-    return text, list(links)
+    return text, links
 
 
 def desktop(batch, doc):
@@ -64,18 +67,26 @@ def desktop(batch, doc):
             text, links = _rich(raw)
             parent = raw.get("reply_to_message_id")
             system = "action" in raw or raw.get("type") == "service"
-            fields = {"links": links, "chat_type": chat.get("type")}
+            unknown = not system and raw.get("type") not in (None, "message")
+            loc = {"json_pointer": f"{base}/messages/{index}"}
+            locations = {}
+            fields = {"links": list(links), "chat_type": chat.get("type")}
             if links:
-                fields["url"] = links[0]
+                url = fields["url"] = next(iter(links))
+                locations["fields", "url"] = {"json_pointer": loc["json_pointer"] + links[url]}
             if system:
                 fields["action"] = raw.get("action")
-            loc = {"json_pointer": f"{base}/messages/{index}"}
-            item = batch.add("telegram", loc, raw, fields=fields, source_kind="desktop_export",
-                             event_type="system_event" if system else "user_message",
+            event = "system_event" if system else "user_message"
+            if unknown:
+                event = "unknown_message" if text is not None else "unparsed_message"
+            item = batch.add("telegram", loc, raw, fields=fields, locations=locations, source_kind="desktop_export",
+                             event_type=event, record_status="partial" if unknown else "present",
                              chat_id=chat.get("id"), chat_name=chat.get("name"), msg_id=raw.get("id"),
                              sender_id=pick(raw, "from_id", "actor_id"), sender_name=pick(raw, "from", "actor"),
                              parent_msg_id=parent, body_text=text,
                              sent_ts=raw.get("date_unixtime"), edit_ts=raw.get("edited_unixtime"))
+            if unknown:
+                batch.unknown(item, queue="version_queue", error="unknown_message_type", value=raw["type"])
             if parent is not None:
                 batch.relation(item, "reply_to", chat_id=item["chat_id"], msg_id=parent)
             for key in ("file", "photo", "thumbnail"):

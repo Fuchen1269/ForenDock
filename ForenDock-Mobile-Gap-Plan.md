@@ -52,10 +52,10 @@
 | `workspace.py` / `engine.py` / `dependencies.py` | 已有单案隔离 `case.db`、`is_current` 版本演进、原子 `derive()` + `.provenance.json`、`AnalysisGraph` 伴随文件拓扑排序（含 `Manifest.db` 扇出与 SQLite `-wal`/`-journal`）、按 `[VERSION, sha256, kind, relative, uri, companions]` 缓存及 `imports` 稳定性监控 | 复用全部核心设施，不另建平行任务引擎；新增 `mobile_sources` / `mobile_runs` / `mobile_observations` / `mobile_field_values` / `mobile_relations` / `mobile_decisions` 暂存-发布表；扩展 `AnalysisGraph` 识别伴随 `-shm` 与导出相对附件根 |
 | `analyzers/mobile.py` / `native/database.py` | 仅覆盖基础 `build.prop`/`packages.xml`/`Manifest.db(Files)`/`.hap` 与简易单页残留扫描（`verified_commit=False`，无 WAL 滚动校验/提交回放、无溢出页与 freeblock 结构解码）；**且旧代码引用 `board.SENSITIVE` 遮盖/丢弃残留文本，违反 `AGENTS.md` §2** | 立即移除 `mobile.py` 对检材原始字段的关键词遮盖/过滤；新建 `services/daemon/forendock/mobile/` 独立内核实现 WAL 提交边界回放、四级残留恢复、多格式导入（CSV/TSV/JSON/JSONL/XLSX/HTML/Protobuf/强类型 Plist）及主流应用字段级解析 |
 | `questions.py` / `reports.py` / `evidence.py` | 已有严格导出前派生链与 `companions()` 核验，但尚无上游移动数据源或人工裁决变更后自动将受影响题目/快照标为 `STALE` 的机制 | 引入移动数据源/裁决版本指纹绑定；上游来源更新或裁决变更时仅将受影响题目自动标 `STALE` 提醒复核，保留历史已审提交不静默覆写 |
-| `packages/protocol/contract.json` / `apps/desktop/src` | 已有 12 KiB 帧上限、4,000 B `data` 上限、分页协议、`fdock` CLI/MCP 四段式返回、三栏勘验工作台及 Rust 零拷贝读取层 | 按既有协议契约新增 9 个分页受控 RPC（`mobile.inventory`、`mobile.messages`、`mobile.history`、`mobile.diff`、`mobile.trace`、`mobile.decide`、`mobile.template`、`mobile.ledger`、`mobile.benchmark`），同步生成 `protocol.ts` 并接入桌面工作台「移动研判」视图 |
+| `packages/protocol/contract.json` / `apps/desktop/src` | 已有 12 KiB 帧上限、4,000 B `data` 上限、分页协议、`fdock` CLI/MCP 四段式返回、三栏勘验工作台及 Rust 零拷贝读取层 | 按既有协议契约新增 9 个受控 RPC，列表分页（`mobile.inventory`、`mobile.messages`、`mobile.history`、`mobile.diff`、`mobile.trace`、`mobile.decide`、`mobile.template`、`mobile.ledger`、`mobile.benchmark`），同步生成 `protocol.ts` 并接入桌面工作台「移动研判」视图 |
 | 内置合成基准与盲测 | 现有 `tests/fixtures/sample/mobile` 仅含最小三端样本与 1 个删除便签库，缺少 FD-M07 多源对账、V01–V13 真题正反例及 EX-14 五路评分回归 | 在仓内用纯标准库确定性构造 FD-M07（含 WAL 历史 403/407 + Desktop JSON + 报告卡片 + 去报告盲测）、V01–V13 全套正反例与 EX-14 计分测试，纳入 `./scripts/verify.sh --clean` |
 
-**本次做过的基线核对。** 对已有 FD-M07 合成案重新运行原库与导出入口。取题设明确的同一群，手机当前视图 6 行，导出 7 条，共同消息号 5 个。共同项的发送者、正文、发送时间和编辑时间一致。手机独有 407，正文未适配。导出独有 406 和 409，其中 409 是系统事件。408 对 406 的回复关系只见于导出。早期出现、末版缺失的 403，两个当前列表都找不到。**这说明只取并集仍会漏掉历史记录，逐行一致也可能漏掉回复字段。** 附件中的核对脚本可重算这些数字。
+**本次做过的基线核对。** 对已有 FD-M07 合成案重新运行原库与导出入口。取题设明确的同一群，手机当前视图 6 行，导出 7 条，共同消息号 5 个。共同项的发送者、正文、发送时间和编辑时间一致。手机独有 407，正文未适配。导出独有 406 和 409，其中 409 是系统事件。408 对 406 的回复关系只见于导出。早期出现、末版缺失的 403，两个当前列表都找不到。**这说明只取并集仍会漏掉历史记录，逐行一致也可能漏掉回复字段。** [FD-M07 验收用例](tests/test_mobile_acceptance.py)按相同口径复算，并单独验证未知构造号与已确认的会话映射。
 
 ## 03　检材进入系统后怎么走
 
@@ -189,7 +189,7 @@
 | `services/daemon/forendock/mobile/apps.py` & `custom_rules.py` | Telegram Android（动态表探测 + TL 构造解码 + 未知队列路由）+ Desktop JSON + 厂商卡片报告；微信及分身隔离 + FTS 去重口径；QQ 合并转发父子口径；WhatsApp JID 与主键集合差异；iOS Manifest + Photos.sqlite（20 秒精确边界与元数据/缩略图/原片分层）；鸿蒙备份/Preferences/KV/RDB（预载缓存与阅读事件分离）；未知 SQLite 候选表发现与声明式安全模板（含 20 行预览、1:N 膨胀检测、回滚与局部重跑） | `mobile.inventory`、`mobile.messages`、`mobile.template` |
 | `services/daemon/forendock/mobile/reconcile.py` & `ledger.py` & `benchmark.py` | 作用域先行校验、强键匹配与弱候选隔离、逐字段 7 类状态对账（`agreed`/`only_left`/`only_right`/`conflict`/`version_diff`/`unparsed`/`out_of_scope`）、附件内容哈希与发送事件分离、最小币值整数资金精算（`尚欠 = 约定 − 已确认支付 + 已确认退款`）、五路评测引擎（A/B/U/N/F + EX-14） | `mobile.diff`、`mobile.trace`、`mobile.decide`、`mobile.ledger`、`mobile.benchmark` |
 | `analyzers/mobile.py`、`dependencies.py`、`timeline.py`、`questions.py`、`reports.py` | 接入统一管道、伴随文件依赖、时间线入库（明确时基）、上游来源或裁决变更触发关联题 `STALE` 过期标记 | 复用 `case.import` / `imports.scan` / `job.*` 零重复轮子，严格导出拒绝未复核的 `STALE` 题 |
-| `packages/protocol/contract.json`、`service.py`、`commands.py`、`apps/desktop/src/mobile.ts`、`workbench.ts`、`skills/mobile-tri-os/SKILL.md` | 9 个受控分页 RPC 同步生成 `protocol.ts`；CLI `fdock mobile ...` 与 MCP 四段式自动暴露；桌面工作台新增「移动研判」标签页（左栏应用实例与未知队列、中栏会话/差异/历史/附件/账本/未知映射切换及跳回原位、右栏绑定赛题与黑板） | 全部符合 12 KiB 帧与 4,000 B `data` 上限；更新技能文档并通过 `test_skills.py` 与 Chromium/WebKit 自检 |
+| `packages/protocol/contract.json`、`service.py`、`commands.py`、`apps/desktop/src/mobile.ts`、`workbench.ts`、`skills/mobile-tri-os/SKILL.md` | 9 个受控 RPC 共用列表分页约定，同步生成 `protocol.ts`；CLI `fdock mobile ...` 与 MCP 四段式自动暴露；桌面工作台新增「移动研判」标签页（左栏应用实例与未知队列、中栏会话/差异/历史/附件/账本/未知映射切换及跳回原位、右栏绑定赛题与黑板） | 全部符合 12 KiB 帧与 4,000 B `data` 上限；更新技能文档并通过 `test_skills.py` 与 Chromium/WebKit 自检 |
 
 ### v3.1 五阶段执行与验收序列
 
@@ -255,7 +255,7 @@
 
 对同一输入窗口冻结外部工具 A、外部工具 B、二者全部候选的并集 U、ForenDock 独立解析 N、ForenDock 融合输出 F。独立的参考值来自可复核原记录或预设动作日志，标注与开发分开。先生成 F，再评分。不能用多数票生成参考值。
 
-**计分键**由案件、规范设备、应用空间、应用、账号、会话类型与 ID、消息版本、消息 ID、字段路径组成。设备和会话映射不可靠的项目先登记不可比。时间统一到约定精度，原值不改。多值字段要先约定集合或有序数组的比较方式。随包脚本仅评标量，可把确定顺序的子项展开为单独字段。
+**计分键**由案件、规范设备、应用空间、应用、账号、会话类型与 ID、消息版本、消息 ID、字段路径组成。设备和会话映射不可靠的项目先登记不可比。时间统一到约定精度，原值不改。多值字段要先约定集合或有序数组的比较方式。[五路评分实现](services/daemon/forendock/mobile/benchmark.py)仅评标量，可把确定顺序的子项展开为单独字段。
 
 | 指标 | 计算和使用规则 |
 |---|---|
@@ -270,7 +270,7 @@
 
 ### 一个可以直接重算的例子
 
-附件 EX-14 是独立人工构造的 14 个真值字段，用来检查计分逻辑，与 FD-M07 的具体消息值互不通用。A、B、N、F 都是预设的字段集，U 由程序计算。**没有在商业软件上测得这些分数。**
+仓内 EX-14 是独立人工构造的 14 个真值字段，用来检查计分逻辑，与 FD-M07 的具体消息值互不通用。A、B、N、F 都是预设的字段集，U 由程序计算。**没有在商业软件上测得这些分数。**
 
 | 测试路径 | 唯一正确 | 缺失 | 唯一错误 | 冲突含真值 | 冲突无真值 | 额外键 |
 |---|---:|---:|---:|---:|---:|---:|
@@ -298,7 +298,7 @@ F 相对 U 新增 2 个正确字段、消除 2 个冲突、误丢 1 个正确字
 | 内存和退出 | 记录宿主、服务及子进程合计峰值，处理中取消并重启 | 常规解析峰值 ≤ 4 GiB，取消响应 ≤ 2 秒。中止批次不进入正式结果 |
 | 大型检材 | 固定 20 GiB 文件树、分卷、外置盘和超限 WAL 对照。完整扫描与小文件优先分别计时 | 先报可用范围、原件变更 0、重复入库 0。只换一个 WAL 时无关应用重解析 0 |
 
-每组至少测 3 次新工作区和 5 次重复导入。新工作区不等于系统冷缓存，须分别记录。报告中位数、最慢一次、峰值、失败和跳过数。大文件完整校验至少耗时约等于字节数除以实测顺序读取速度，首屏时间不能冒充整案完成时间。上述目标均未在用户 Mac 上实测。
+每组至少测 3 次新工作区和 5 次重复导入。新工作区不等于系统冷缓存，须分别记录。报告中位数、最慢一次、峰值、失败和跳过数。大文件完整校验至少耗时约等于字节数除以实测顺序读取速度，首屏时间不能冒充整案完成时间。移动专项 P5 已在 Mac 上测量分批合成导出，详见[实测记录](docs/DECISIONS.md)。百万条吞吐、20 GiB 文件树和桌面多进程合计峰值仍须单独验证。
 
 ## 10　人日、交付节点与取舍
 
@@ -319,11 +319,11 @@ F 相对 U 新增 2 个正确字段、消除 2 个冲突、误丢 1 个正确字
 | 周期 | 解析负责人 | 工程与验收负责人 | 交付检查点 |
 |---|---|---|---|
 | 第 1–2 日 | 给现有入口跑原库、报告、未知对象，列适用条件 | 核对主工程入口，建外部产品版本台账和输入清单 | 同一份原件、两种导出、有来源的参考值。实样未到则单列阻塞 |
-| 第 3–5 日 | 标注消息、版本、卡片、附件与账号作用域 | 冻结盲案、定义字段对账键，复算随包计分例 | 能列出至少一个只在一侧出现的字段和一个错误关联反例 |
+| 第 3–5 日 | 标注消息、版本、卡片、附件与账号作用域 | 冻结盲案、定义字段对账键，复算仓内 EX-14 计分例 | 能列出至少一个只在一侧出现的字段和一个错误关联反例 |
 | 第 6–8 日 | 将独立读取入口改为输出统一来源记录，保留未适配原因 | 实现来源组、运行身份、暂存与导入预览的最小接口 | 原库与报告两路结果不相互覆盖。再次导入不重复 |
 | 第 9–10 日 | 验证换应用 ID、群号、文件名对现有实现的影响 | 对首批字段做独有、冲突和重复清单，并审查人日 | 展示第一份真实或明确标注为模拟的差异清单，确定 M1 的阻塞与优先项 |
 
-**短赛期取舍。** 如果只有十个工作日，用已有 MobileKit 和本附件做一次人工对账演练，优先针对手上最常失分的一个具体字段补解析。把支持多个产品版本、多设备自动身份合并、批量 OCR 和高级图谱后移。不要提前勾选 M1 的端到端验收。没有商业实样时，M3 的厂商模板独立挂起，继续完成原件提取、公开导出、未知结构与复核能力。
+**短赛期取舍。** 如果只有十个工作日，用仓内移动研判工作台和 FD-M07 合成样本做一次人工对账演练，优先针对手上最常失分的一个具体字段补解析。把支持多个产品版本、多设备自动身份合并、批量 OCR 和高级图谱后移。不要提前勾选 M1 的端到端验收。没有商业实样时，M3 的厂商模板独立挂起，继续完成原件提取、公开导出、未知结构与复核能力。
 
 ## 11　开发任务清单
 
@@ -393,8 +393,8 @@ v3.1 将基线核对、五路评测引擎与 V01–V13 盲测用例直接收敛�
 | 仓库位置 | 职责与产出 | 使用边界 |
 |---|---|---|
 | `services/daemon/forendock/mobile/` | 来源上下文、SQLite WAL 回放与四级残留、多格式与主流应用解析、未知库模板引擎、多源对账、资金精算与五路评分引擎 | 纯标准库离线运行，所有派生件走 `CaseWorkspace.derive` + `.provenance.json` |
-| `tests/test_mobile_*.py` | 覆盖 FD-M07 完整链路（含去报告对比与随机化盲测）、V01–V13 正反例矩阵、EX-14 五路评分校验、WAL 损坏降级与跨案隔离 | 全部基于确定性合成样本，无外部商业软件或联网依赖 |
-| `scripts/verify_mobile_perf.py` | Mac 离线性能与内存基准脚本（首条命中、中文短词/ID 检索 P95、WAL 增量变更 0 无关重解析、进程峰值内存） | 输出带硬件/Python 信息的实测报告，不将冷热缓存混为一谈 |
+| [竞赛验收](tests/test_mobile_acceptance.py)及[多源对账](tests/test_mobile_reconcile.py) | 覆盖 FD-M07 完整链路、独立去报告案、随机化盲案、V01–V13 正反例和 EX-14 五路评分 | 固定合成样本另加每次重新生成的账号、群号、消息号、路径、链接和标题，无商业软件或联网依赖 |
+| [性能基准](scripts/verify_mobile_perf.py) | 首条命中与正式发布分开计时，中文短词、精确消息号、时间范围、字段回查各测 100 次，另验 WAL 增量、取消、重启和原件摘要 | 单测运行 quick。手动运行 standard 或 full 各测 3 个新案件，每案另测 5 次缓存导入。操作系统缓存未控制 |
 
 **首版签收需要看到四份实际输出。** 一份逐来源和应用版本的覆盖清单（`mobile.inventory`），一份列明真实新增与退化的字段差异表（`mobile.diff` / `mobile.benchmark`），一份能回到原位置的选手答题包（`report.export` 含严格来源与 `STALE` 校验），一份 Mac 条件下的性能与资源实测记录。若只交了支持列表或漂亮的时间线，不宣布能力已经补齐。
 
