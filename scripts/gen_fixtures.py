@@ -15,10 +15,12 @@ from pathlib import Path
 from struct import pack
 
 if __package__:
+    from .fixture_blf import files as blf_files
     from .fixture_disks import fat_image
     from .fixture_tracks import media_samples, tracks
     from .fixture_windows import files as windows_files
 else:
+    from fixture_blf import files as blf_files
     from fixture_disks import fat_image
     from fixture_tracks import media_samples, tracks
     from fixture_windows import files as windows_files
@@ -338,6 +340,7 @@ def generate(root=OUTPUT):
     files.update(tracks(EPOCH, png()))
     files["computer/volumes/campus.raw"] = fat_image()
     files.update(windows_files())
+    files.update(blf_files())
     files.update(media_samples(exif(), jpeg()))
     files["network/events.pcapng"] = network_sample()
     files["network/keepalive.pcap"] = keepalive()

@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 
 from .protocol import Fault
 
-CAN_EXT = {".asc", ".log", ".csv", ".candump"}
+CAN_EXT = {".asc", ".log", ".csv", ".candump", ".blf"}
 FILE_ID = re.compile(r"[a-fA-F0-9]{40}")
 
 
@@ -38,7 +38,7 @@ class AnalysisGraph:
         folders = set()
         for n in batch:
             p = Path(n["path"])
-            if (p.suffix.lower() in CAN_EXT | {".dbc"} or p.name.lower() == "manifest.db"
+            if (p.suffix.lower() in CAN_EXT | {".dbc"} or n["kind"] == "blf" or p.name.lower() == "manifest.db"
                     or p.name.endswith(("-wal", "-journal")) or n["kind"] == "sqlite"):
                 folders.add(p.parent)
             if FILE_ID.fullmatch(p.name):
@@ -62,6 +62,7 @@ class AnalysisGraph:
                 rows = ws.db.execute("""SELECT * FROM nodes WHERE is_current=1 AND area='raw_evidence'
                     AND path>=? AND path<? AND (lower(name) LIKE '%.dbc' OR lower(name) LIKE '%.asc'
                     OR lower(name) LIKE '%.log' OR lower(name) LIKE '%.csv' OR lower(name) LIKE '%.candump'
+                    OR lower(name) LIKE '%.blf' OR kind='blf'
                     OR lower(name)='manifest.db' OR length(name)=40 OR name LIKE '%-wal'
                     OR name LIKE '%-journal' OR kind='sqlite') ORDER BY path""", (prefix, upper)).fetchall()
             for row in rows:
@@ -69,10 +70,10 @@ class AnalysisGraph:
                 p = Path(row["path"])
                 item = dict(row)
                 if p.parent == folder:
-                    if p.suffix.lower() == ".dbc":
+                    if p.suffix.lower() == ".dbc" and item["kind"] != "blf":
                         if include(item):
                             matrices[folder].append(item)
-                    elif p.suffix.lower() in CAN_EXT:
+                    elif p.suffix.lower() in CAN_EXT or item["kind"] == "blf":
                         logs[folder].append(item)
                     elif p.name.lower() == "manifest.db":
                         manifests[folder].append(item)
@@ -112,8 +113,9 @@ class AnalysisGraph:
         for (parent, directory), items in folders.items():
             for node in items:
                 name = node["name"]
-                if PurePosixPath(name).suffix.lower() in CAN_EXT:
-                    self.inputs[node["uri"]] = [n for n in items if n["name"].lower().endswith(".dbc")]
+                if PurePosixPath(name).suffix.lower() in CAN_EXT or node["kind"] == "blf":
+                    self.inputs[node["uri"]] = [n for n in items if n["name"].lower().endswith(".dbc")
+                                                 and n["kind"] != "blf"]
                 elif node["kind"] == "sqlite":
                     refs = [n for n in items if n["name"] in (name+"-wal", name+"-journal")]
                     if name.lower() == "manifest.db":

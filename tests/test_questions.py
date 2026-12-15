@@ -178,7 +178,7 @@ class Competition(unittest.TestCase):
 
     def test_typed_links_preserve_question_and_row(self):
         self.s.engine.submit(OUTPUT/"sample/vehicle", wait=True)
-        fact = self.s.engine.index.search(kind="edr")["data"]["items"][0]
+        fact = self.s.engine.index.search(kind="edr", filter="drive.asc")["data"]["items"][0]
         link = {"qid": "Q6", "text": "检查制动时点", "uri": fact["uri"], "entity": fact["id"]}
         clue = self.s.call("clue.add", link)["data"]
         self.assertEqual(clue["location"], {k: fact[k] for k in ("line", "offset")})

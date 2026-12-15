@@ -7,7 +7,7 @@ from ..workspace import reader
 from . import ai_forensics, binary_program, computer, iov_can, mobile, network_pcap, server
 
 OPERATORS = (computer, mobile, server, binary_program, iov_can, ai_forensics)
-VERSION = "3.10"
+VERSION = "3.11"
 DISKS = {"raw", "qcow2", "vmdk", "vhd", "vhdx", "ewf"}
 
 
@@ -18,6 +18,7 @@ def analyze(ctx):
     track = ("mobile" if kind in {"abx", "apk", "axml", "dex"} else
              "binary_program" if kind in {"pe", "elf"} else
              "network_pcap" if kind in {"pcap", "pcapng"} else
+             "iov_can" if kind == "blf" else
              "ai_forensics" if kind in {"png", "jpeg", "gif", "tiff", "bmp"} else
              "server" if configs.config_type(node["relative"]) or kind == "sqlite" else "computer")
     entropy = headers.entropy(head)

@@ -27,6 +27,7 @@ MAGIC = {
     "sqlite": (b"SQLite format 3\0",), "pe": (b"MZ",), "elf": (b"\x7fELF",),
     "pcap": tuple(PCAP), "pcapng": (b"\x0a\x0d\x0d\x0a",),
     "regf": (b"regf",), "evtx": (b"ElfFile\0",),
+    "blf": (b"LOGG",),
     "ewf": (b"EVF\x09\x0d\x0a\xff\x00", b"EVF2\x0d\x0a\x81\x00", b"LVF\x09\x0d\x0a\xff\x00"),
     "abx": (b"ABX\x00",), "qcow2": (b"QFI\xfb",), "vmdk": (b"KDMV", b"# Disk DescriptorFile"),
     "vhdx": (b"vhdxfile",), "vhd": (b"conectix",), "gzip": (b"\x1f\x8b",),

@@ -18,6 +18,7 @@ const labels:Record<string,string>={
   pe:"PE 文件画像",imports:"导入表",section:"节表熵值",elf:"ELF 文件画像",apk:"APK 包结构",dex:"DEX 常量与校验",network_literals:"网络常量",
   capture:"流量概览",dns:"DNS 查询",tcp:"TCP 会话",tls_sni:"TLS 主机名",http_file:"重组 HTTP 文件",traffic_review:"流量复核信号",
   can_pending:"等待 DBC 矩阵",can_frame:"CAN 信号帧",can_summary:"CAN 信号汇总",can_review:"异常报文候选",dbc:"DBC 矩阵",edr:"碰撞状态",tbox:"T-BOX 车辆识别",
+  blf_frame:"BLF 原始帧",
   c2pa:"C2PA 来源声明",media_times:"多源时间比对",generation:"生成指纹",block_grid:"局部异常网格",extension_mismatch:"扩展名伪装",
   exif:"EXIF 定位",xmp:"XMP 声明",iptc:"IPTC 作者",audio:"音频结构",
 }
@@ -28,7 +29,7 @@ const kinds:Record<Track,string[]>={
   server:["service_link","llm_service","compose_service","prompt","document","vector_store","vector_index","rdbms","ledger","panel_site","web","proxy","docker","startup","database","cron","cron_entry","history","history_entry"],
   binary_program:["pe","section","imports","elf","apk","dex","network_literals"],
   network_pcap:["capture","traffic_review","http_file","dns","tls_sni","tcp"],
-  iov_can:["edr","can_summary","can_review","can_pending","can_frame","tbox","dbc"],
+  iov_can:["edr","can_summary","can_review","can_pending","can_frame","blf_frame","tbox","dbc"],
   ai_forensics:["c2pa","extension_mismatch","block_grid","generation","media_times","exif","xmp","iptc","audio","repair","trailing_data"],
 }
 const fields:Record<string,string>={
@@ -59,11 +60,14 @@ const fields:Record<string,string>={
   dtypes:"数据类型",metadata_count:"元数据项",units:"单位",first_booked:"最早记录",last_booked:"最晚记录",
   frames:"有效帧",invalid:"无效帧",window_frames:"窗口内帧数",displayed_frames:"抽样帧数",trigger:"触发时刻",
   channel:"通道",reasons:"复核原因",matrix:"信号矩阵",mux:"多路复用",
+  frame:"帧号",container_offset:"容器起点",end_container_offset:"末段容器起点",uncompressed_offset:"容器内偏移",
+  compressed:"压缩容器",timestamp_ns:"相对纳秒",time_base_ns:"时间单位（纳秒）",object_type:"对象类型",payload_hex:"载荷",
+  remote_frames:"远程帧",unsupported_objects:"未解码对象",split_objects:"跨容器对象",extended:"扩展 ID",time:"记录秒数",
   services:"服务组件",networks:"网络",depends_on:"声明依赖",ports:"端口映射",endpoints:"服务参数",
   conditions:"依赖条件",dependency_lines:"依赖声明行",image:"镜像",line:"定义行",hosts:"站点域名",
   roots:"文档根目录",route:"路由",upstream:"反向代理目标",documents:"文档数",
 }
-const flags:Record<string,string>={rate_change:"频率突变",jump:"信号跳变",range:"超出量程",unknown_id:"未知帧 ID",out_of_order:"时间倒序"}
+const flags:Record<string,string>={rate_change:"频率突变",jump:"信号跳变",range:"超出量程",unknown_id:"未知帧 ID",out_of_order:"时间倒序",short_payload:"载荷短于 DBC"}
 const frameGroup=(e:Entity)=>JSON.stringify([e.uri,e.data.channel,e.data.id])
 const signalMap=(e:Entity)=>e.data.signals as Dict|undefined??{}
 const reasons=(e:Entity)=>Array.isArray(e.data.review)?e.data.review.map(x=>flags[x]||String(x)):[]
@@ -210,12 +214,12 @@ export class Analysis {
         <polyline points="${curve}" stroke="#0a8d79" stroke-width="2.5" fill="none"/>
         ${values.map(p=>h`<circle data-row="edr" data-index="${p.i}" data-act="fact-source" data-id="${p.e.id}"
           cx="${x(p.x)}" cy="${y(p.y)}" r="${reasons(p.e).length?4.5:3.4}" fill="${reasons(p.e).length?"#c86c1c":"#0a8d79"}" stroke="white">
-          <title>${p.x} s · ${p.y} ${units[key]} · 行 ${p.e.line} ${reasons(p.e).join("、")}</title></circle>`)}
+          <title>${p.x} s · ${p.y} ${units[key]} · ${p.e.line?"行 "+p.e.line:"帧 "+p.e.data.frame+" · 0x"+p.e.offset.toString(16)} ${reasons(p.e).join("、")}</title></circle>`)}
         <text x="38" y="155">${xmin} s</text><text x="${x(0)-4}" y="155">0</text><text x="447" y="155">+${xmax} s</text>
       </svg>
       ${rows(["相对秒",...names.map(n=>n+(units[n]?" ("+units[n]+")":"")),"复核"],points.map(e=>[e.data.relative_seconds,
         ...names.map(k=>signalMap(e)[k]??"—"),reasons(e).map(label=>badge(label,"amber"))]),"edr")}
-      <small>按首次显式碰撞标记对齐。橙色表示待核对的帧，点选图上数据点定位日志，右键可引用。</small>
+      <small>按首次显式碰撞标记对齐。橙色表示待核对的帧，点选图上数据点定位日志，右键可引用。${points.some(e=>e.data.compressed)?"压缩帧定位到原始容器起点，容器内偏移见派生时间线。":""}</small>
     </article>`
   }
   render() {

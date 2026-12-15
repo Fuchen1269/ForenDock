@@ -6,15 +6,19 @@ import json
 import re
 import statistics
 from collections import Counter, defaultdict, deque
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+from ..native import blf
+from ..native.members import verified_stream
 from ..protocol import Fault, encode
-from ..workspace import reader
 from .server import host_value
 
 TRACK = "iov_can"
+MAX_DBC = 4 * 1024**2
+MAX_TIMELINE = 256 * 1024**2
 VIN_CHARS = dict(zip("ABCDEFGHJKLMNPRSTUVWXYZ", (1,2,3,4,5,6,7,8,1,2,3,4,5,7,9,2,3,4,5,6,7,8,9)))
 WEIGHTS = (8,7,6,5,4,3,2,10,0,9,8,7,6,5,4,3,2)
 BO = re.compile(r"BO_\s+(\d+)\s+(\w+)\s*:\s*(\d+)\s+(\S+)")
@@ -99,6 +103,8 @@ class Message:
 
 
 def load_dbc(raw):
+    if len(raw) > MAX_DBC:
+        raise Fault("DBC 矩阵超过 4 MiB 解析限额")
     try:
         lines = raw.decode("utf-8-sig").splitlines()
     except UnicodeError:
@@ -160,13 +166,36 @@ def frame(line, *, csv_format=False):
 def find_matrix(ctx):
     nearby = [n for n in ctx.files if n["name"].lower().endswith(".dbc")]
     named = [n for n in nearby if Path(n["path"]).stem == ctx.path.stem]
+    insensitive = [n for n in nearby if Path(n["path"]).stem.casefold() == ctx.path.stem.casefold()]
     siblings = [n for n in nearby if Path(n["path"]).parent == ctx.path.parent]
-    choices = named or siblings or nearby
-    if len(choices) != 1:
-        return None, {}
-    item = choices[0]
-    with reader(ctx.ws.resolve(item["uri"])) as f:
-        return item, load_dbc(f.read(4*1024**2))
+    choices = named or insensitive or siblings or nearby
+    return choices[0] if len(choices) == 1 else None
+
+
+def packets(ctx, stream, binary, metadata):
+    """Normalize time, channel, identifier and payload without losing the physical address."""
+    if binary:
+        parser = blf.Parser(stream, ctx.node["size"], ctx.check)
+        for row in parser:
+            seconds, ns = divmod(row.timestamp_ns, 1_000_000_000)
+            yield (Decimal(f"{seconds}.{ns:09d}"), str(row.channel), row.identifier,
+                   row.payload, {"offset": row.offset, **row.fields})
+        metadata.update(parser.stats)
+        return
+    offset = 0
+    for line, raw in enumerate(iter(lambda: stream.readline(4096), b""), 1):
+        if line > 500000:
+            raise Fault("CAN 文件超过 50 万行处理限额，请分段处理")
+        if line % 1000 == 0:
+            ctx.check()
+        here, offset = offset, offset + len(raw)
+        try:
+            packet = frame(raw.decode("ascii", "replace"), csv_format=ctx.path.suffix.lower() == ".csv")
+        except (ValueError, csv.Error, InvalidOperation):
+            yield None
+            continue
+        if packet:
+            yield (*packet, {"offset": here, "line": line})
 
 
 def event_window(ctx, timeline, trigger):
@@ -176,7 +205,7 @@ def event_window(ctx, timeline, trigger):
     rows, buckets, exceptions = [], {}, []
     first = last = impact = None
     count = 0
-    with reader(ctx.ws.resolve(timeline)) as src:
+    with verified_stream(ctx.ws, ctx.ws.node(timeline), ctx.check) as src:
         for index, line in enumerate(src):
             if index % 1000 == 0:
                 ctx.check()
@@ -205,16 +234,29 @@ def event_window(ctx, timeline, trigger):
                 buckets[bucket] = when, row
     if count > 120:
         selected = [first[1], last[1], impact, *exceptions, *(r for _, r in buckets.values())]
-        rows = list({r["line"]: r for r in selected if r is not None}.values())
-    rows.sort(key=lambda r: (Decimal(r["relative_seconds"]), r["line"]))
+        rows = list({r.get("line") or r["frame"]: r for r in selected if r is not None}.values())
+    rows.sort(key=lambda r: (Decimal(r["relative_seconds"]), r.get("line") or r["frame"]))
     return rows, count
 
 
-def decode_log(ctx):
-    matrix, messages = find_matrix(ctx)
-    if not messages:
-        ctx.add(TRACK, "can_pending", {"reason": "请导入同目录同名或唯一的 DBC 矩阵，将自动重新解析"})
+def decode_log(ctx, *, binary=False):
+    def seconds(value):
+        if value is None:
+            return None
+        return format(value, "f") if binary else str(value)
+
+    def summary():
+        return {**({"format": "BLF"} if binary else {}), "frames": count,
+                "ids": dict(counts.most_common(24)), "start": seconds(first), "end": seconds(end)}
+
+    if binary and ctx.node["size"] > blf.MAX_FILE:
+        raise Fault("BLF 文件超过 256 MiB，请分段处理")
+    matrix = find_matrix(ctx)
+    pending = {"reason": "请导入同目录同名或唯一的 DBC 矩阵，将自动重新解析"}
+    if not matrix and not binary:
+        ctx.add(TRACK, "can_pending", pending)
         return
+    messages, metadata = {}, {}
     statistics_by_id, counts = defaultdict(lambda: deque(maxlen=12)), Counter()
     last, previous = {}, {}
     anomalies, preview = [], []
@@ -223,34 +265,41 @@ def decode_log(ctx):
 
     def write(out):
         nonlocal count, invalid, first, end, trigger
-        with reader(ctx.path) as stream:
-            offset = 0
-            for line, raw in enumerate(iter(lambda: stream.readline(4096), b""), 1):
-                if line > 500000:
-                    raise Fault("CAN 文件超过 50 万行处理限额，请分段处理")
-                if line % 1000 == 0:
-                    ctx.check()
-                here, offset = offset, offset+len(raw)
-                try:
-                    packet = frame(raw.decode("ascii", "replace"), csv_format=ctx.path.suffix.lower() == ".csv")
-                    if not packet:
-                        continue
-                    ts, channel, id, data = packet
-                    msg = messages.get(id)
-                    physical, invalid_fields = msg.decode(data) if msg else ({}, [])
-                except (ValueError, csv.Error, InvalidOperation):
+        with ExitStack() as streams:
+            if matrix:
+                dbc = streams.enter_context(verified_stream(ctx.ws, matrix, ctx.check))
+                messages.update(load_dbc(dbc.read(MAX_DBC + 1)))
+            stream = streams.enter_context(verified_stream(ctx.ws, ctx.node, ctx.check))
+            for packet in packets(ctx, stream, binary, metadata):
+                if packet is None:
                     invalid += 1
                     continue
+                ts, channel, id, data, position = packet
+                msg = messages.get(id)
+                reasons = []
+                try:
+                    physical, invalid_fields = msg.decode(data) if msg else ({}, [])
+                except (ValueError, InvalidOperation):
+                    invalid += 1
+                    if not binary:
+                        continue
+                    reasons.append("short_payload")
+                    physical, invalid_fields = {}, []
                 count += 1
                 first = ts if first is None else min(ts, first)
                 end = ts if end is None else max(ts, end)
                 group = channel, id
                 label = f"0x{id:X}"
                 counts[label] += 1
+                if len(counts) > 8192:
+                    raise Fault("CAN 报文标识数量超限")
                 signals = {name: format(value, "f") for name, value in physical.items()}
-                item = {"time": str(ts), "id": label, "channel": channel, "signals": signals,
-                        "offset": here, "line": line}
-                reasons = []
+                item = {"time": seconds(ts), "id": label,
+                        "channel": channel, "signals": signals, **position}
+                if not matrix:
+                    if len(preview) < 64:
+                        preview.append(item)
+                    continue
                 if not msg:
                     reasons.append("unknown_id")
                 if invalid_fields:
@@ -281,32 +330,45 @@ def decode_log(ctx):
                     preview.append(item)
                 if trigger is None and any(k.lower() in IMPACT and v for k, v in physical.items()):
                     trigger = ts
-                out.write(encode(dict(item, signals=signals, review=reasons)) + b"\n")
+                encoded = encode(dict(item, review=reasons)) + b"\n"
+                if len(encoded) > 65536 or out.tell() + len(encoded) > MAX_TIMELINE:
+                    raise Fault("CAN 解析结果超出记录大小或派生文件限额")
+                out.write(encoded)
 
+    if not matrix:
+        write(None)
+        ctx.add(TRACK, "can_pending", {**pending, **summary(), "displayed_frames": len(preview), **metadata})
+        for item in preview:
+            ctx.add(TRACK, "blf_frame", item, offset=item["offset"])
+        return
     result = ctx.ws.derive(ctx.node["uri"], f"timeline-{matrix['sha256'][:16]}.jsonl", write, "jsonl",
-                           metadata={"matrix": matrix["uri"], "matrix_sha256": matrix["sha256"]})
+                           metadata={"matrix": matrix["uri"], "matrix_sha256": matrix["sha256"],
+                                     **({"format": "BLF", "clock": "relative_ns"} if binary else {})})
     sample, total = (event_window(ctx, result["uri"], trigger) if trigger is not None
                      else (preview, count))
-    ctx.add(TRACK, "can_summary", {"frames": count, "invalid": invalid, "ids": dict(counts.most_common(24)),
-                                   "start": str(first), "end": str(end), "matrix": matrix["uri"],
-                                   "derived": result["uri"], "review": dict(detected),
+    ctx.add(TRACK, "can_summary", {**summary(), "invalid": invalid, "matrix": matrix["uri"],
+                                   "derived": result["uri"], "trigger": seconds(trigger),
                                    "window_frames": total, "displayed_frames": len(sample),
-                                   "trigger": str(trigger) if trigger is not None else None})
+                                   "review": dict(detected), **metadata})
     for row in anomalies:
-        ctx.add(TRACK, "can_review", row, line=row["line"], offset=row["offset"])
+        ctx.add(TRACK, "can_review", row, line=row.get("line"), offset=row["offset"])
     for row in sample:
         definition = messages[int(row["id"], 16)]
         row["units"] = {s.name: s.unit for s in definition.signals if s.name in row["signals"] and s.unit}
         row["window_frames"] = total
         row["displayed_frames"] = len(sample)
         ctx.add(TRACK, "edr" if trigger is not None else "can_frame",
-                row, line=row["line"], offset=row["offset"])
+                row, line=row.get("line"), offset=row["offset"])
 
 
 def analyze(ctx):
     name = ctx.path.name.lower()
+    if name.endswith(".blf") or ctx.head.startswith(b"LOGG"):
+        decode_log(ctx, binary=True)
+        return
     if name.endswith(".dbc"):
-        messages = load_dbc(ctx.read(4*1024**2))
+        with verified_stream(ctx.ws, ctx.node, ctx.check) as stream:
+            messages = load_dbc(stream.read(MAX_DBC + 1))
         for m in messages.values():
             ctx.add(TRACK, "dbc", {"id": hex(m.id), "name": m.name, "bytes": m.length, "sender": m.sender,
                                    "signals": [s.describe() for s in m.signals]})
