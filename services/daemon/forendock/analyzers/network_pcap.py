@@ -349,7 +349,12 @@ def analyze(ctx, path):
     with reader(path) as f:
         summary = pcap.analyze(f, inspector)
     flows = summary.pop("tcp_flows")
+    annotations = summary.pop("annotations", [])
     summary["applications"] = inspector.publish()
     ctx.add(TRACK, "capture", summary, offset=summary.get("first_offset", 0))
+    for note in annotations:
+        ctx.add(TRACK, "pcap_note", note, offset=note["offset"])
+    if summary.get("omitted_annotations"):
+        ctx.add(TRACK, "stream_limit", {"omitted_annotations": summary["omitted_annotations"], "partial": True})
     for flow in flows:
         ctx.add(TRACK, "tcp", flow, offset=flow["offset"])

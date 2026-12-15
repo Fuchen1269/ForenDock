@@ -2,6 +2,7 @@ import io
 import json
 import struct
 import unittest
+from unittest.mock import patch
 
 from forendock.native.pcap import Capture, Flow, MAX_BLOCK, analyze, text
 from forendock.protocol import Fault
@@ -43,7 +44,23 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(info["tcp_flows"][1]["http"], [{"status": 200}])
             self.assertEqual(info["end_utc"], "2024-01-01T00:00:02.750000000Z")
         self.assertEqual(info["os"], ["Fixture OS Build 24"])
-        self.assertEqual(info["comments"], ["offline sample"])
+        self.assertEqual(info["comments"], ["offline sample", "  镜像端口 17  ", "  二次核对\r\n西区  "])
+        for entry in info["annotations"]:
+            start = entry["offset"]
+            self.assertEqual(sample[start:start+entry["bytes"]], entry["text"].encode())
+        self.assertEqual((entry["section"], entry["interface"], entry["packet"]), (1, 0, 2))
+
+    def test_repeated_comments_keep_original_offsets_and_budget(self):
+        _, data = captures()
+        info = analyze(io.BytesIO(data*5))
+        self.assertEqual(len(info["comments"]), 15)
+        self.assertEqual(info["annotations"][-1]["section"], 5)
+        self.assertEqual(info["annotations"][-1]["packet"], 14)
+        self.assertEqual(info["annotations"][-1]["offset"]-info["annotations"][3]["offset"], 4*len(data))
+        with patch("forendock.native.pcap.MAX_ANNOTATIONS", 2):
+            summary = analyze(io.BytesIO(data))
+        self.assertEqual((summary["packets"], summary["omitted_annotations"]), (3, 2))
+        self.assertEqual(summary["comments"], ["offline sample"])
 
     def test_multi_section_mixed_endian_and_binary_clock(self):
         info = analyze(io.BytesIO(section(">", 11) + section("<", 5)))

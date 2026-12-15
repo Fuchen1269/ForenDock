@@ -17,10 +17,11 @@ const labels:Record<string,string>={
   panel_site:"建站记录",docker:"Docker 容器",cron:"定时计划",timezone:"系统时区",history:"操作统计",
   pe:"PE 文件画像",imports:"导入表",section:"节表熵值",elf:"ELF 文件画像",apk:"APK 包结构",dex:"DEX 常量与校验",network_literals:"网络常量",
   capture:"流量概览",dns:"DNS 查询",tcp:"TCP 会话",tls_sni:"TLS 主机名",http_file:"重组 HTTP 文件",traffic_review:"流量复核信号",
+  pcap_note:"PCAPNG 注释与系统信息",stream_limit:"流量读取限制",
   can_pending:"等待 DBC 矩阵",can_frame:"CAN 信号帧",can_summary:"CAN 信号汇总",can_review:"异常报文候选",dbc:"DBC 矩阵",edr:"碰撞状态",tbox:"T-BOX 车辆识别",
   blf_frame:"BLF 原始帧",
   c2pa:"C2PA 来源声明",media_times:"多源时间比对",generation:"生成指纹",block_grid:"局部异常网格",extension_mismatch:"扩展名伪装",
-  exif:"EXIF 定位",xmp:"XMP 声明",iptc:"IPTC 作者",audio:"音频结构",
+  exif:"EXIF 定位",xmp:"XMP 声明",iptc:"IPTC 作者",audio:"音频结构",png_text:"PNG 文本",media_limit:"媒体读取限制",
 }
 const kinds:Record<Track,string[]>={
   computer:["model","model_manifest","ollama","local_chat","os","boot_log","connection","shortcut","registry","registry_value",
@@ -28,9 +29,9 @@ const kinds:Record<Track,string[]>={
   mobile:["abx","ios_file","ios_backup","harmony_module","arkdata","residual","sqlite_pages","android_build","android_package","android_boot"],
   server:["service_link","llm_service","compose_service","prompt","document","vector_store","vector_index","rdbms","ledger","panel_site","web","proxy","docker","startup","database","cron","cron_entry","history","history_entry"],
   binary_program:["pe","section","imports","elf","apk","dex","network_literals"],
-  network_pcap:["capture","traffic_review","http_file","dns","tls_sni","tcp"],
+  network_pcap:["capture","traffic_review","http_file","pcap_note","dns","tls_sni","tcp","stream_limit"],
   iov_can:["edr","can_summary","can_review","can_pending","can_frame","blf_frame","tbox","dbc"],
-  ai_forensics:["c2pa","extension_mismatch","block_grid","generation","media_times","exif","xmp","iptc","audio","repair","trailing_data"],
+  ai_forensics:["c2pa","extension_mismatch","block_grid","generation","png_text","media_times","exif","xmp","iptc","audio","media_limit","repair","trailing_data"],
 }
 const fields:Record<string,string>={
   method:"算法",format:"格式",utc:"UTC",duration:"持续秒数",packets:"包数",protocols:"协议",flags:"标志位",
@@ -66,6 +67,8 @@ const fields:Record<string,string>={
   services:"服务组件",networks:"网络",depends_on:"声明依赖",ports:"端口映射",endpoints:"服务参数",
   conditions:"依赖条件",dependency_lines:"依赖声明行",image:"镜像",line:"定义行",hosts:"站点域名",
   roots:"文档根目录",route:"路由",upstream:"反向代理目标",documents:"文档数",
+  chunk:"数据块",label:"标签",language:"语言",translated_label:"本地化标签",omitted:"未收录条数",
+  interface:"接口序号",section:"段序号",omitted_annotations:"未收录注释数",
 }
 const flags:Record<string,string>={rate_change:"频率突变",jump:"信号跳变",range:"超出量程",unknown_id:"未知帧 ID",out_of_order:"时间倒序",short_payload:"载荷短于 DBC"}
 const frameGroup=(e:Entity)=>JSON.stringify([e.uri,e.data.channel,e.data.id])
@@ -247,7 +250,7 @@ export class Analysis {
   }
   card(e:Entity) {
     const derived=e.data.derived??e.data.mapped_uri
-    const warn=["warning","traffic_review","extension_mismatch","review","can_review","can_pending"].includes(e.type)
+    const warn=["warning","media_limit","traffic_review","extension_mismatch","review","can_review","can_pending"].includes(e.type)
     return h`<article class="finding ${warn?"hint":""}" data-row="entity" data-index="${this.entries.indexOf(e)}">
       <header><div class="grow"><h3>${warn&&icon("warn",15)}${labels[e.type]||e.type}</h3>
         <button class="source" data-act="fact-source" data-id="${e.id}" title="${e.uri}">${e.relative||e.name} · ${e.line?"行 "+e.line:"0x"+e.offset.toString(16)}</button></div>

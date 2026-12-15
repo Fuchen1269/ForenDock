@@ -145,6 +145,6 @@ def iptc(raw):
         if pos+n > len(raw):
             break
         if label and n <= 2048:
-            values.setdefault(label, []).append(raw[pos:pos+n].decode("utf8", "replace")[:300])
+            values.setdefault(label, []).append(raw[pos:pos+n].decode("utf8", "replace"))
         pos += n
     return values

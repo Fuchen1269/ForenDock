@@ -17,6 +17,8 @@ NANO = 1_000_000_000
 MAX_BLOCK = 16 * 1024**2
 MAX_FLOWS = 128
 PREFIX = 8192
+MAX_ANNOTATIONS = 256
+MAX_ANNOTATION_BYTES = 1024**2
 HTTP = re.compile(rb"(?:\A|\r\n)(?:(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD|CONNECT|TRACE) ([^\s]{1,2048}) HTTP/1\.[01]|HTTP/1\.[01] ([1-5]\d\d)(?:[^\r\n]{0,120}))\r\n")
 HOST = re.compile(rb"(?im)^host:[ \t]*([A-Za-z0-9.-]{1,180})(?::\d{1,5})?\r?$")
 
@@ -164,7 +166,19 @@ class Capture:
         self.counters = Counter()
         self.flows = {}
         self.os, self.comments, self.notes = [], [], []
+        self.annotations = []
+        self.annotation_bytes = self.omitted = 0
         self.dropped = self.no_clock = 0
+
+    def note(self, field, raw, offset, section, **location):
+        if len(self.annotations) >= MAX_ANNOTATIONS or self.annotation_bytes+len(raw) > MAX_ANNOTATION_BYTES:
+            self.omitted += 1
+            return
+        self.annotation_bytes += len(raw)
+        value = text(raw)
+        (self.comments if field == "comment" else self.os).append(value)
+        self.annotations.append({"field": field, "text": value, "bytes": len(raw), "offset": offset,
+                                 "section": section, **location})
 
     def packet(self, link, frame, ns, offset):
         self.count += 1
@@ -249,6 +263,8 @@ class Capture:
                 "protocols": dict(self.counters), "os": self.os, "comments": self.comments,
                 "tcp_flows": flows, "flow_limit_packets": self.dropped, "notes": self.notes,
                 "http_messages": sum(len(f["http"]) for f in flows)}
+        if self.annotations or self.omitted:
+            data.update(annotations=self.annotations, omitted_annotations=self.omitted)
         if self.count:
             data.update(first_epoch=seconds(self.first) if self.first is not None else None,
                         last_epoch=seconds(self.last) if self.last is not None else None,
@@ -279,23 +295,28 @@ def classic(stream, magic, cap):
         cap.packet(link, exact(stream, length), sec*NANO + frac*(NANO//scale), offset)
 
 
-def options(order, data):
-    pos = 0
+def options(order, data, start):
+    pos = count = 0
     while pos < len(data):
+        count += 1
+        if count > 4096:
+            raise Fault("PCAPNG 块内选项数超限")
         if len(data)-pos < 4:
             raise Fault("PCAPNG 选项头截断")
         k, n = struct.unpack_from(order+"HH", data, pos)
         if not k:
+            if n:
+                raise Fault("PCAPNG 选项结束标记无效")
             return
         pos += 4
         if pos + n > len(data):
             raise Fault("PCAPNG 选项长度错误")
-        yield k, data[pos:pos+n]
+        yield k, data[pos:pos+n], start+pos
         pos += (n+3) & ~3
 
 
 def pcapng(stream, cap):
-    order, interfaces = None, []
+    order, interfaces, number = None, [], 0
     while True:
         offset = stream.tell()
         start = stream.read(12)
@@ -305,6 +326,7 @@ def pcapng(stream, cap):
             raise Fault("PCAPNG 块头截断")
         section = start[:4] == MAGIC["pcapng"][0]
         if section:
+            number += 1
             order = {b"\x4d\x3c\x2b\x1a": "<", b"\x1a\x2b\x3c\x4d": ">"}.get(start[8:])
             interfaces = []
         if not order:
@@ -322,25 +344,23 @@ def pcapng(stream, cap):
         if section:
             if len(body) < 16 or struct.unpack_from(order+"H", body, 4)[0] != 1:
                 raise Fault("PCAPNG 段版本错误")
-            for k, raw in options(order, body[16:]):
-                if k == 3 and len(cap.os) < 8:
-                    cap.os.append(text(raw))
-                if k == 1 and len(cap.comments) < 8:
-                    cap.comments.append(text(raw))
+            for k, raw, pos in options(order, body[16:], offset+24):
+                if k in (1, 3):
+                    cap.note("comment" if k == 1 else "os", raw, pos, number)
         elif kind == 1:
             if len(body) < 8 or len(interfaces) >= 8192:
                 raise Fault("PCAPNG 接口描述无效")
             link, _, snaplen = struct.unpack_from(order+"HHI", body)
             scale, shift = 10**6, 0
-            for k, raw in options(order, body[8:]):
+            for k, raw, pos in options(order, body[8:], offset+16):
                 if k == 9 and len(raw) == 1:
                     scale = (2 if raw[0] & 128 else 10) ** (raw[0] & 127)
                     if NANO % scale and "时间截至纳秒" not in cap.notes:
                         cap.notes.append("时间截至纳秒")
                 elif k == 14 and len(raw) == 8:
                     shift = struct.unpack(order+"q", raw)[0]
-                elif k == 12 and len(cap.os) < 8:
-                    cap.os.append(text(raw))
+                elif k in (1, 12):
+                    cap.note("comment" if k == 1 else "os", raw, pos, number, interface=len(interfaces))
             interfaces.append((link, scale, shift, snaplen))
         elif kind in (2, 6):
             if len(body) < 20:
@@ -355,6 +375,10 @@ def pcapng(stream, cap):
                 raise Fault("PCAPNG 包长超出截取范围")
             ns = shift * NANO + ((hi << 32) + lo) * NANO // scale
             cap.packet(link, body[20:20+n], ns, offset)
+            end = 20+((n+3) & ~3)
+            for k, raw, pos in options(order, body[end:], offset+8+end):
+                if k == 1:
+                    cap.note("comment", raw, pos, number, interface=ident, packet=cap.count)
         elif kind == 3:
             if not interfaces or len(body) < 4:
                 raise Fault("PCAPNG 简单包缺少接口")

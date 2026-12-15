@@ -223,12 +223,13 @@ def captures():
     classic = pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1)
     ng = block(0x0a0d0d0a, pack("<IHHq", 0x1a2b3c4d, 1, 0, -1)
                + opt(3, b"Fixture OS Build 24") + opt(1, b"offline sample") + bytes(4))
-    ng += block(1, pack("<HHI", 1, 0, 65535) + opt(9, b"\x09") + bytes(4))
+    ng += block(1, pack("<HHI", 1, 0, 65535) + opt(9, b"\x09") + opt(1, "  镜像端口 17  ".encode()) + bytes(4))
     for us, frame in packets:
         stamp = (EPOCH * 1_000_000 + us) * 1000
         classic += pack("<IIII", EPOCH + us // 10**6, us % 10**6, len(frame), len(frame)) + frame
+        note = opt(1, "  二次核对\r\n西区  ".encode()) + bytes(4) if us == 250_000 else b""
         ng += block(6, pack("<IIIII", 0, stamp >> 32, stamp & 0xffffffff,
-                            len(frame), len(frame)) + pad(frame))
+                            len(frame), len(frame)) + pad(frame) + note)
     return classic, ng
 
 

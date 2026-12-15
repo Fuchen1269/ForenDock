@@ -9,7 +9,7 @@ import zlib
 from datetime import UTC, datetime
 
 from ..board import SENSITIVE
-from ..native.media import Tiff
+from ..native.media import Tiff, protected_name
 from ..native.provenance import iptc, jumbf
 from ..native.raster import bmp_grid, inflate, jpeg_grid, png_grid
 from ..protocol import Fault
@@ -21,6 +21,8 @@ EXTENSIONS = {"jpeg": ("jpg", "jpeg", "jfif"), "png": ("png",), "gif": ("gif",),
               "elf": ("so", "elf", "bin", "o"), "sqlite": ("sqlite", "sqlite3", "db", "rdb"),
               "wav": ("wav", "wave")}
 CAP = 16*1024**2
+TEXT_LIMIT = 512*1024
+TEXT_BUDGET = 2*1024**2
 
 
 def png_parts(raw):
@@ -43,27 +45,45 @@ def png_parts(raw):
     raise Fault("PNG 缺少结束块")
 
 
-def png_text(kind, data):
+def png_annotation(kind, data):
+    """Decode one whole metadata record, including the iTXt language and translated label."""
     name, sep, value = data.partition(b"\0")
     if not sep or not 1 <= len(name) <= 79:
         raise Fault("PNG 文本关键字无效")
+    info = {"chunk": kind.decode("ascii"), "label": name.decode("latin1")}
+    compressed = False
     if kind == b"zTXt":
         if not value or value[0] != 0:
             raise Fault("PNG 文本压缩方式无效")
-        value = inflate(value[1:], 512*1024)
+        compressed, value = True, value[1:]
     elif kind == b"iTXt":
         if len(value) < 4 or value[0] not in (0, 1) or value[1] != 0:
             raise Fault("PNG 国际文本头无效")
-        compressed = value[0]
+        compressed = bool(value[0])
         parts = value[2:].split(b"\0", 2)
         if len(parts) != 3:
             raise Fault("PNG 国际文本字段不完整")
-        value = inflate(parts[2], 512*1024) if compressed else parts[2]
+        lang, translated, value = parts
+        if len(lang) > 255 or len(translated) > 4096:
+            raise Fault("PNG 国际文本标签过长")
+        try:
+            info.update(language=lang.decode("ascii"), translated_label=translated.decode("utf8"))
+        except UnicodeError as exc:
+            raise Fault("PNG 国际文本标签编码无效") from exc
+    if compressed:
+        value = inflate(value, min(TEXT_LIMIT, max(4096, 256*len(value))))
+    if len(value) > TEXT_LIMIT:
+        raise Fault("PNG 文本超过单条预算")
     try:
-        text = value[:512*1024].decode("utf8")
-    except UnicodeError:
-        text = value[:512*1024].decode("latin1")
-    return name.decode("latin1"), text
+        text = value.decode("utf8" if kind == b"iTXt" else "latin1")
+    except UnicodeError as exc:
+        raise Fault("PNG 国际文本编码无效") from exc
+    return dict(info, compressed=compressed, text=text, bytes=len(value))
+
+
+def png_text(kind, data):
+    record = png_annotation(kind, data)
+    return record["label"], record["text"]
 
 
 def xmp(raw):
@@ -76,9 +96,12 @@ def xmp(raw):
                                "digitalsourcetype", "aigc", "label", "description", "software", "li",
                                "documentid", "instanceid", "history", "generativeai", "datecreated"):
                 if v.strip() and not SENSITIVE.search(v):
-                    out[tag] = v
-        if len(out) >= 64:
-            break
+                    if tag not in out:
+                        out[tag] = v
+                    else:
+                        if not isinstance(out[tag], list):
+                            out[tag] = [out[tag]]
+                        out[tag].append(v)
     return out
 
 
@@ -122,7 +145,7 @@ def jpeg_parts(raw):
         tag, length = struct.unpack_from(">BH", raw, pos)
         if length < 2 or pos+1+length > len(raw):
             raise Fault("JPEG 段超出采样范围")
-        segments.append((tag, raw[pos+3:pos+1+length]))
+        segments.append((tag, raw[pos+3:pos+1+length], pos-1))
         pos += 1 + length
         if tag == 0xda:
             end = raw.find(b"\xff\xd9", pos)
@@ -166,6 +189,7 @@ def inspect_image(ctx, raw, kind):
     manifests = []
     if kind == "png":
         ihdr, compressed = b"", bytearray()
+        count, remaining, omitted = 0, TEXT_BUDGET, 0
         for tag, body, offset in png_parts(raw):
             if tag == b"IHDR":
                 ihdr = body
@@ -177,31 +201,54 @@ def inspect_image(ctx, raw, kind):
                 info = Tiff(body).metadata()
                 ctx.add(TRACK, "exif", info, offset=offset)
                 fields.update(info)
-            elif tag in (b"tEXt", b"zTXt", b"iTXt") and len(markers) < 64:
-                name, text = png_text(tag, body)
+            elif tag in (b"tEXt", b"zTXt", b"iTXt"):
+                count += 1
+                if count > 64 or not remaining:
+                    omitted += 1
+                    continue
+                try:
+                    record = png_annotation(tag, body)
+                except Fault as exc:
+                    ctx.add(TRACK, "media_limit", {"reason": str(exc), "bytes": len(body)}, offset=offset)
+                    continue
+                if record["bytes"] > remaining:
+                    omitted += 1
+                    remaining = 0
+                    continue
+                remaining -= record["bytes"]
+                name, text = record["label"], record["text"]
+                if (protected_name(name) or protected_name(record.get("translated_label", ""))
+                        or any(SENSITIVE.search(v) for v in record.values() if isinstance(v, str))):
+                    ctx.add(TRACK, "png_text", {"chunk": record["chunk"], "bytes": record["bytes"],
+                                                "review": True}, offset=offset)
+                    continue
+                if "xmp" not in name.lower():
+                    ctx.add(TRACK, "png_text", record, offset=offset)
                 markers.append((name, text, offset))
             elif tag == b"IEND":
                 end = offset+12
+        if omitted:
+            ctx.add(TRACK, "media_limit", {"reason": "PNG 文本超过采样预算", "omitted": omitted})
         if compressed:
             grid = png_grid(ihdr, compressed)
     if kind == "jpeg":
         segments, stream, end = jpeg_parts(raw)
         app11 = {}
-        for tag, body in segments:
+        for tag, body, offset in segments:
             if tag == 225 and body.startswith(b"Exif\0\0"):
                 fields.update(Tiff(body[6:]).metadata())
             if tag == 225 and body.startswith(b"http://ns.adobe.com/xap/1.0/\0"):
-                markers.append(("XML:com.adobe.xmp", body.split(b"\0", 1)[1].decode("utf8", "replace"), 0))
+                markers.append(("XML:com.adobe.xmp", body.split(b"\0", 1)[1].decode("utf8", "replace"), offset))
             if tag == 237 and (values := iptc(body)):
-                ctx.add(TRACK, "iptc", values)
+                ctx.add(TRACK, "iptc", values, offset=offset)
             if tag == 235 and body.startswith(b"JP") and len(body) >= 16:
                 entity, seq = struct.unpack_from(">HI", body, 2)
-                app11.setdefault(entity, {})[seq] = body[8:] if seq == 1 else body[16:]
+                app11.setdefault(entity, {})[seq] = (offset, body[8:] if seq == 1 else body[16:])
         for fragments in app11.values():
             if list(sorted(fragments)) == list(range(1, len(fragments)+1)):
-                manifests.append((0, b"".join(fragments[i] for i in sorted(fragments))))
+                manifests.append((fragments[1][0], b"".join(fragments[i][1] for i in sorted(fragments))))
         if stream:
-            grid = jpeg_grid(segments, stream)
+            grid = jpeg_grid(((tag, body) for tag, body, _ in segments), stream)
     if kind == "bmp":
         grid = bmp_grid(raw)
         end = int.from_bytes(raw[2:6], "little")
@@ -221,7 +268,8 @@ def inspect_image(ctx, raw, kind):
             try:
                 info = xmp(text.encode())
                 ctx.add(TRACK, "xmp", info, offset=offset)
-                fields.update({k: v for k, v in info.items() if k.lower().endswith("date")})
+                fields.update({k: v[-1] if isinstance(v, list) else v
+                               for k, v in info.items() if k.lower().endswith("date")})
             except Fault:
                 ctx.add(TRACK, "xmp_warning", {"message": "XMP 元数据解析不完整"}, offset=offset)
         if hint := generation(name, text):

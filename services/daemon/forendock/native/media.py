@@ -213,7 +213,7 @@ class Tiff:
             if offset + length > len(self.buf):
                 continue
             if typ == 2:
-                tags[tag] = self.buf[offset:offset+length].split(b"\0")[0].decode("ascii", "replace")[:160]
+                tags[tag] = self.buf[offset:offset+length].split(b"\0")[0].decode("ascii", "replace")
             elif typ == 5 and count <= 3:
                 pairs = [self.unpack("II", offset+i*8) for i in range(count)]
                 if all(d for _, d in pairs):

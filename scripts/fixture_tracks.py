@@ -301,6 +301,8 @@ def media_samples(exif, jpeg):
     tagged = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", pack(">IIBBBBB", 64, 64, 8, 0, 0, 0, 0))
               + chunk(b"eXIf", exif[6:].replace(b"2024:01:01", b"2099:01:01"))
               + chunk(b"iTXt", b"XML:com.adobe.xmp" + bytes(5) + xmp)
+              + chunk(b"iTXt", b"Description\0\0\0zh-CN\0" + "说明\0  西区观测站\r\n留样 17  ".encode())
+              + chunk(b"zTXt", b"Description\0\0" + zlib.compress(b"  Station 17  "))
               + chunk(b"tEXt", b"parameters\0Fixture\nSteps: 18, Sampler: Euler, CFG scale: 6, Seed: 17")
               + chunk(b"iTXt", b"workflow\0\x01\0\0\0" + zlib.compress(workflow))
               + chunk(b"caBX", c2pa_sample()) + chunk(b"IDAT", zlib.compress(pixels))
