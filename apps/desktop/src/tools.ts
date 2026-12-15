@@ -39,6 +39,7 @@ export class Lab implements Panel {
   cursor:number|null=null
   sourceRevision=0
   sourceKey=""
+  private requested=80
   constructor(app:Desk){this.app=app}
   get kinds(){
     return this.mode==="vm"?diskKinds:this.tools.find(t=>t.id===this.launchId)?.kinds||[]
@@ -61,15 +62,20 @@ export class Lab implements Panel {
     const same=this.sourceKey===key
     if(!same) {
       this.cursor=null
+      this.requested=80
       this.app.paint()
     }
+    // An event refresh can supersede an in-flight append. Record the user's target
+    // before starting I/O so that its replacement fetches the entire requested range.
+    if(append&&same&&this.cursor!==null)this.requested=this.cursor+80
     const cursor=append&&same?this.cursor||0:0
     const page=await this.app.api.page("vfs.list",{filter:this.filter,cursor,
-      ...(this.kinds.length?{kinds:this.kinds}:{})},same&&!append?Math.max(this.matches.length,80):80)
+      ...(this.kinds.length?{kinds:this.kinds}:{})},Math.max(80,this.requested-cursor))
     if(revision!==this.sourceRevision||this.key!==key)return
     this.sourceKey=key
     if(cursor===0)this.matches=[]
     this.app.addFiles(this.matches,page.items)
+    this.requested=Math.max(this.requested,this.matches.length)
     this.cursor=page.next
   }
   sourceSearch(){

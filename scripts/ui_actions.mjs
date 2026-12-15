@@ -341,7 +341,11 @@ export async function exercise({page,el,nav,act,shot,wait}) {
   await act("lab-tool","winhex")
   await text('[data-form="lab-preview"] select',"sample-040.txt")
   await el('[data-form="lab-preview"] [name="background"]').check()
-  await act("lab-more")
+  // Refresh synchronously during the first request for the next page.
+  await page.evaluate(()=>{
+    document.querySelector('[data-act="lab-more"]').click()
+    document.querySelector('#rail .rail-btn[data-id="lab"]').click()
+  })
   await text('[data-form="lab-preview"] select',"sample-130.txt")
   assert.ok(await el('[data-form="lab-preview"] [name="background"]').isChecked())
   await input("#lab-filter","sample-204")
