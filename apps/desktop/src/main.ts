@@ -33,6 +33,9 @@ document.addEventListener("click",e=>{
     if(e.clientX<box.left||e.clientX>box.right||e.clientY<box.top||e.clientY>box.bottom)target.close()
   }
 })
+document.addEventListener("close",e=>{
+  if(e.target instanceof HTMLDialogElement&&!e.target.open)e.target.replaceChildren()
+},true)
 document.addEventListener("submit",e=>{
   const form=e.target
   if(!(form instanceof HTMLFormElement))return

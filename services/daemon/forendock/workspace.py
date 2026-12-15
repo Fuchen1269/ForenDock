@@ -12,7 +12,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import quote, urlsplit
 
 from .protocol import EVENTS, SPEC, Fault, encode, page, result
@@ -374,7 +374,8 @@ class CaseWorkspace:
             return dict(dict(row), relative=row["relative"][-300:], badges=badges)
         return result("只读检材索引", page((expose(row) for row in rows), cursor))
 
-    def derive(self, uri: str, filename: str, write, kind: str, *, metadata=None) -> dict:
+    def derive(self, uri: str, filename: str, write, kind: str, *, metadata=None,
+               namespace=None, relative=None) -> dict:
         """Stream to a new private file, attribute it to the source and publish atomically."""
         if (not filename or Path(filename).name != filename or filename in {".", ".."}
                 or "\\" in filename or ":" in filename or len(filename.encode()) > 180):
@@ -382,6 +383,16 @@ class CaseWorkspace:
         raw = self.node(uri)
         self.resolve(uri)
         folder = private_dir(self.derived / raw["uri"].split("/")[3])
+        if relative is not None:
+            member = PurePosixPath(relative)
+            if (not member.parts or member.is_absolute() or ".." in member.parts or str(member) != relative
+                    or "\\" in relative or ":" in relative or len(relative) > 1024
+                    or any(ord(c) < 32 for c in relative)):
+                raise Fault("派生成员路径无效")
+        if namespace is not None:
+            if len(namespace) != 32 or not all(c in "0123456789abcdef" for c in namespace):
+                raise Fault("无效的派生目录标识")
+            folder = private_dir(folder/namespace)
         path = folder / filename
         with tempfile.NamedTemporaryFile(dir=folder, delete=False) as stream:
             tmp = Path(stream.name)
@@ -401,6 +412,6 @@ class CaseWorkspace:
                     doc = {"source": raw["uri"], "path": raw["path"], "source_sha256": raw["sha256"],
                            "sha256": sha, "file": filename, "details": metadata or {}}
                     atomic_write(folder / (filename + ".provenance.json"), encode(doc))
-                    return self.register(path, kind=kind, source=raw["uri"], sha=sha)
+                    return self.register(path, kind=kind, source=raw["uri"], sha=sha, relative=relative)
             finally:
                 tmp.unlink(missing_ok=True)

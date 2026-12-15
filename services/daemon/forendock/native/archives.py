@@ -10,11 +10,13 @@ import stat
 import struct
 import tarfile
 import zipfile
+import zlib
 from pathlib import PurePosixPath
 
 from .configs import LIMIT as CONFIG_LIMIT
 from .configs import config, config_type
 from .media import exact
+from .members import Member
 from ..protocol import Fault
 
 LIMIT = 4096
@@ -138,7 +140,10 @@ def zip_preflight(stream):
     pos = tail.rfind(b"PK\x05\x06")
     if pos < 0 or pos + 22 > len(tail):
         raise Fault("ZIP 缺少完整目录")
-    _, disk, base, _, count, size, _, _ = struct.unpack_from("<4sHHHHIIH", tail, pos)
+    _, disk, base, _, count, size, _, comment = struct.unpack_from("<4sHHHHIIH", tail, pos)
+    if pos+22+comment > len(tail):
+        raise Fault("ZIP 注释截断")
+    directory_end = start+pos
     if disk or base:
         raise Fault("分卷 ZIP 需人工复核")
     if pos+start >= 20:
@@ -152,9 +157,79 @@ def zip_preflight(stream):
             if not record.startswith(b"PK\x06\x06"):
                 raise Fault("ZIP64 目录无效")
             count, size = struct.unpack_from("<QQ", record, 32)
-    if count > LIMIT or size > MAX_DIRECTORY:
+            directory_end = offset
+    if count > LIMIT or size > MAX_DIRECTORY or size > directory_end:
         raise Fault("ZIP 目录超过自动分析上限")
+    # Check the actual directory size and item count before zipfile creates ZipInfo objects.
+    stream.seek(directory_end-size)
+    for _ in range(count):
+        header = exact(stream, 46)
+        if header[:4] != b"PK\x01\x02":
+            raise Fault("ZIP 中央目录记录无效")
+        stream.seek(sum(struct.unpack_from("<HHH", header, 28)), 1)
+        if stream.tell() > directory_end:
+            raise Fault("ZIP 目录记录越界")
+    if stream.tell() != directory_end:
+        raise Fault("ZIP 目录计数与长度不符")
     stream.seek(0)
+
+
+def zip_members(stream, password, check):
+    """Read a single user-selected ZipCrypto archive. No search, caching or password reuse."""
+    if not password or len(password.encode()) > 512:
+        raise Fault("请输入已知的归档口令，最多 512 字节")
+    zip_preflight(stream)
+    try:
+        with zipfile.ZipFile(stream, "r") as archive:
+            entries = archive.infolist()
+            if len(entries) > 128:
+                raise Fault("ZIP 成员超过 128 个")
+            paths, total, compressed, files = set(), 0, 0, []
+            for item in entries:
+                check()
+                name = item.orig_filename
+                mode = stat.S_IFMT(item.external_attr >> 16)
+                if (not safe_path(name) or name != item.filename or name.rstrip("/") != str(PurePosixPath(name))
+                        or mode not in (0, stat.S_IFREG, stat.S_IFDIR) or name.rstrip("/") in paths):
+                    raise Fault("归档包含不安全路径、重复路径或特殊文件")
+                paths.add(name.rstrip("/"))
+                if item.is_dir():
+                    if item.file_size or mode == stat.S_IFREG:
+                        raise Fault("ZIP 目录项无效")
+                    continue
+                if (mode == stat.S_IFDIR or item.flag_bits & 0x60 or
+                        item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
+                    raise Fault("仅支持标准 ZipCrypto 及存储或 Deflate 成员")
+                total += item.file_size
+                compressed += item.compress_size
+                if (total > READ_BUDGET or compressed > READ_BUDGET or item.file_size > MEMBER or
+                        item.file_size > 200*max(1, item.compress_size) or
+                        (item.flag_bits & 1 and item.compress_size < 12)):
+                    raise Fault("ZIP 成员、展开总量或压缩比例超过预算")
+                files.append(item)
+            if not any(item.flag_bits & 1 and item.file_size > 0 for item in files):
+                raise Fault("没有可校验的非空加密 ZIP 成员")
+            members = []
+            for item in files:
+                check()
+                with archive.open(item, pwd=password.encode("utf8")) as part:
+                    chunks = []
+                    while block := part.read(64*1024):
+                        check()
+                        chunks.append(block)
+                body = b"".join(chunks)
+                if len(body) != item.file_size or zlib.crc32(body) != item.CRC:
+                    raise Fault("ZIP 长度或 CRC-32 校验失败")
+                members.append(Member(item.filename, body, {
+                    "header_offset": item.header_offset, "compressed_bytes": item.compress_size,
+                    "bytes": item.file_size, "crc32": f"{item.CRC:08x}", "method": item.compress_type,
+                    "encrypted": bool(item.flag_bits & 1),
+                }))
+            return members
+    except Fault:
+        raise
+    except (zipfile.BadZipFile, RuntimeError, zlib.error, EOFError, ValueError, struct.error) as exc:
+        raise Fault("无法解压所选 ZIP，请核对口令、压缩格式与文件完整性") from exc
 
 
 class TarEntry(tarfile.TarInfo):

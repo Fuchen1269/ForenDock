@@ -188,7 +188,8 @@ export class Workbench implements Panel {
         ${c.qid&&button("goto-question",c.qid,"questions",c.qid,"small subtle")}
         ${c.uri&&button("locate-clue",short(d.name(c.uri),22),"target",c.id,"small subtle")}</div>`):empty("还没有线索","右键检材或数据行钉入此处。","pin"):
         d.reviews.length?d.reviews.map(r=>h`<div class="clue"><header>${stateBadge(r.status)}${ib("review-edit","更新复核记录","edit",r.id)}</header><p>${r.reason}</p>${r.note&&h`<small>${r.note}</small>`}
-          ${button("open-file",short(d.name(r.uri),22),"file",r.uri,"subtle small")}</div>`):empty("没有复核项","","check")}
+          ${button("open-file",short(d.name(r.uri),22),"file",r.uri,"subtle small")}
+          ${r.reason.includes("ZIP")&&button("archive-prompt","解压 ZIP","archive",r.uri,"small")}</div>`):empty("没有复核项","","check")}
       </div></div>`
   }
   humanView(card?:HumanCard){
@@ -271,10 +272,15 @@ export class Workbench implements Panel {
     try {
       const request=await d.api.call("agent.command",{text})
       const method=request.data.method as Method
+      if(method==="archive.unlock"){
+        const {uri}=request.data.params as {uri:string}
+        await this.archivePrompt(uri)
+        return
+      }
       const result=typeof method==="string"&&methods.includes(method)?
         await d.api.call(method, request.data.params as Params[Method]):request
       this.output.push({command:text,text:pretty(result),error:false})
-    }catch(e){this.output.push({command:text,text:message(e),error:true})}
+    }catch(e){this.output.push({command:/\bunlock\b|--password/i.test(text)?"archive unlock":text,text:message(e),error:true})}
     this.output=this.output.slice(-40)
     d.paint()
     const terminal=document.querySelector(".terminal")
@@ -283,6 +289,16 @@ export class Workbench implements Panel {
   }
 
 
+  async archivePrompt(uri:string){
+    const node=await this.app.file(uri)
+    if(node.kind!=="zip")throw new Error("请选择本案 ZIP 文件")
+    modal("解压选定归档",h`<form class="stack" data-form="archive-open" data-id="${node.uri}" autocomplete="off">
+      <strong>${node.name}</strong><code>${node.sha256}</code>
+      <p class="note">仅用于本次解压。校验全部成员后保存独立派生件，自动解析并记录来源。</p>
+      <label>已知口令<input type="password" name="password" autocapitalize="off" autocomplete="new-password" required autofocus></label>
+      <footer>${button("close-modal","取消")}${submit("解压并索引","archive")}</footer>
+    </form>`)
+  }
   private async imagePage(cursor:number){
     const data=await this.app.api.page("vfs.list",{cursor,kinds:["jpeg","png","bmp","gif"]},80)
     this.nextImage=data.next
@@ -321,6 +337,15 @@ export class Workbench implements Panel {
       case "work-filter":this.filter=id;this.remote=[];await this.filterFiles();break
       case "work-more":await this.filterFiles(true);break
       case "board-tab":this.left=id;break
+      case "archive-prompt":await this.archivePrompt(id);return
+      case "archive-open":{
+        const request=api.get("archive.unlock",{uri:id,password:v.password})
+        v.password=""
+        closeModal()
+        const job=await request
+        await d.action("watch-job",job.id,{},el)
+        return
+      }
       case "right-tab":this.right=id;break
       case "board-new":d.reference=undefined;return d.action("pin-ref","",{},el)
       case "clue-remove":

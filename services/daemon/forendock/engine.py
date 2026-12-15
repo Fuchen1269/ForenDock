@@ -17,6 +17,8 @@ from .dependencies import AnalysisGraph
 from .entities import AnalysisContext, EntityIndex
 from .microtools import HASHES, checksum
 from .native.headers import examine
+from .native.archives import zip_members
+from .native.members import publish, verified_stream
 from .native.database import check_sidecars
 from .protocol import Fault, encode, result
 from .workspace import atomic_write, digest, fingerprint, key, now, reader
@@ -99,6 +101,7 @@ class ProcessingCore:
         self.scheduler = ThreadPoolExecutor(max_workers=1, thread_name_prefix="case-dag")
         self.cancel_flags = {}
         self.hash_jobs = {}
+        self.archive_pending = False
         self.lock = threading.RLock()
         self.shutdown = threading.Event()
         self.monitor = None
@@ -166,6 +169,89 @@ class ProcessingCore:
                 pass  # The job continues, caller polls its id.
         return self.get(doc["id"])
 
+    def unlock(self, uri, password, wait=False):
+        """One explicit input and one case URI. Passwords never enter durable job state."""
+        node = self.ws.node(uri)
+        self.ws.resolve(uri)
+        if node["kind"] != "zip" or node["size"] > 64*1024**2:
+            raise Fault("请选择本案已登记且不超过 64 MiB 的 ZIP")
+        if not password or len(password.encode()) > 512:
+            raise Fault("请输入已知的归档口令，最多 512 字节")
+        with self.lock:
+            if self.shutdown.is_set() or self.archive_pending or len(self.cancel_flags) >= 128:
+                raise Fault("归档处理队列暂不可用")
+            doc = {"id": key(), "name": node["name"][:128], "uri": node["uri"], "origin": "archive",
+                   "state": "QUEUED", "interactive": True, "stage": "verify", "progress": 0,
+                   "created": now(), "files": 0, "done": 0, "warnings": 0, "cached": 0, "stages": {}}
+            flag = self.cancel_flags[doc["id"]] = threading.Event()
+            self._update(doc)
+            self.archive_pending = True
+            future = self.scheduler.submit(self._open_archive, doc, flag, node, password)
+        if wait:
+            try:
+                future.result(timeout=20)
+            except TimeoutError:
+                pass
+        return self.get(doc["id"])
+
+    def _open_archive(self, doc, flag, node, password):
+        def check():
+            if flag.is_set() or self.shutdown.is_set():
+                raise Cancelled
+
+        start = time.monotonic()
+        children = []
+        try:
+            check()
+            self._update(doc, state="RUNNING", started=now())
+            with verified_stream(self.ws, node, check) as stream:
+                members = zip_members(stream, password, check)
+            del password
+            doc["stages"]["verify"] = round((time.monotonic()-start)*1000, 2)
+            self._update(doc, stage="derive", progress=30, files=len(members))
+            tick = time.monotonic()
+            children = publish(self.ws, node, "zip-member", members, check)
+            del members
+            doc["stages"]["derive"] = round((time.monotonic()-tick)*1000, 2)
+            tick = time.monotonic()
+            self._update(doc, stage="analyze", progress=45, output_uri=children[0]["uri"])
+            for i, (cached, warning) in enumerate(self._parse_members(children, check), 1):
+                doc["cached"] += int(cached)
+                doc["warnings"] += int(warning)
+                if i % 8 == 0 or i == len(children):
+                    self._update(doc, done=i, progress=45+int(50*i/len(children)))
+            doc["stages"]["analyze"] = round((time.monotonic()-tick)*1000, 2)
+            check()
+            tick = time.monotonic()
+            self._update(doc, stage="publish", progress=98)
+            self.ws.resolve(node["uri"])
+            self.index.refresh()
+            self.board.extracted(node["uri"], len(children))
+            doc["stages"]["publish"] = round((time.monotonic()-tick)*1000, 2)
+            self._update(doc, state="SUCCEEDED", stage="publish", progress=100,
+                         message="归档成员已登记并完成索引", elapsed_ms=int((time.monotonic()-start)*1000))
+        except Exception as exc:
+            if children:
+                try:
+                    self.index.refresh()
+                except Exception:
+                    self._log(doc["id"]+"-manifest")
+            state = "CANCELLED" if isinstance(exc, Cancelled) else "FAILED"
+            error = str(exc)[:200] if isinstance(exc, Fault) else "归档处理已停止，请核对检材"
+            self._update(doc, state=state, error=error, elapsed_ms=int((time.monotonic()-start)*1000))
+        finally:
+            with self.lock:
+                self.archive_pending = False
+                self.cancel_flags.pop(doc["id"], None)
+            self.ws.emit("PIPELINE_DONE", {"id": doc["id"], "state": doc["state"]})
+
+    def _parse_members(self, children, check):
+        graph = AnalysisGraph.members(children)
+        for layer in graph.layers():
+            for child in layer:
+                check()
+                yield self._parse(child, graph.inputs[child["uri"]], check)
+
     def cancel(self, id):
         with self.lock:
             flag = self.cancel_flags.get(id)
@@ -176,6 +262,8 @@ class ProcessingCore:
 
     def retry(self, id):
         previous = self.ws.require("job", id)
+        if previous.get("origin") == "archive":
+            raise Fault("请重新选择归档并通过交互窗口提供已知口令")
         if previous["state"] not in TERMINAL:
             raise Fault("仅可重试已结束的任务")
         if previous.get("origin") == "digest":

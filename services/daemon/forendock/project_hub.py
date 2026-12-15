@@ -18,7 +18,7 @@ from .service import Service
 from .settings import GlobalSettings
 from .workspace import atomic_write, key, now, private_dir
 
-SCOPED_DENY = {"settings.update", "settings.reset", "tools.set_path", "tools.launch",
+SCOPED_DENY = {"settings.update", "settings.reset", "tools.set_path", "tools.launch", "archive.unlock",
                "tools.run", "human.respond", "human.cancel", "agent.setup", "tools.all", "tools.probe"}
 
 

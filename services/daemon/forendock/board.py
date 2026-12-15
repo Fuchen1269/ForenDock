@@ -58,6 +58,17 @@ class Blackboard:
     def reviews(self, cursor=0):
         return result("人工复核队列", self.ws.listing("review", cursor, newest=True))
 
+    def extracted(self, uri, count):
+        """Record the outcome, retaining the examiner's original note."""
+        ident = uri.split("/")[3]
+        with self.ws.transaction():
+            self.ws.resolve(uri)
+            doc = self.ws.get("review", ident)
+            if doc:
+                doc.update(status="reviewed", extracted=count, ts=now())
+                self.ws.put("review", ident, doc)
+                self.ws.emit("REVIEW_UPDATED", doc)
+
     def update(self, id, status, note=""):
         if status not in ("pending", "reviewed", "deferred"):
             raise Fault("无效复核状态")

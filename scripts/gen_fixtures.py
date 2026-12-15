@@ -21,11 +21,13 @@ else:
 
 OUTPUT = Path(__file__).resolve().parents[1] / "tests/fixtures"
 EPOCH = 1_704_067_200
-# Fixed encrypted test vector. Only its central directory is used for triage.
+# Fixed synthetic ZipCrypto vector. The lab input is public and never stored in a case.
+DEMO_ZIP_PASSWORD = "FD-Lab-17"
 SEALED = base64.b64decode(
-    "UEsDBBQAAQAAAAAAIQB40i9sIAAAABQAAAAKAAAAbGVkZ2VyLmNzdr8+Us6Tjr+j"
-    "Nmy4l6XGJEsW1YEQ5+cpmldZCbZhvYADUEsBAhQDFAABAAAAAAAhAHjSL2wgAAAA"
-    "FAAAAAoAAAAAAAAAAAAAAIABAAAAAGxlZGdlci5jc3ZQSwUGAAAAAAEAAQA4AAAASAAAAAAA"
+    "UEsDBBQAAQAIAAAAIQCWSyS8bwAAAJcAAAAKAAAAbGVkZ2VyLmNzdouENEdoA3OyMzUdwufId7V5UUmo"
+    "jq7feaLRT+Xi4iTJcz+6MlbhpkSsbPhoY9/2+MM3ldTXTjt4/wl/QgiMIYrXg5uL6/z4rXc5k4MAIfrJ"
+    "+fcK0bkYwrT+aRJvK3iQ9uimAEQb2g09AeEOtgSi01BLAQIUAxQAAQAIAAAAIQCWSyS8bwAAAJcAAAAK"
+    "AAAAAAAAAAAAAACAgQAAAABsZWRnZXIuY3N2UEsFBgAAAAABAAEAOAAAAJcAAAAAAA=="
 )
 
 

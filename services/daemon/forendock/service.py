@@ -89,6 +89,7 @@ class Service:
             "clue.list": self.board.list,
             "clue.delete": self.board.delete,
             "review.list": self.board.reviews,
+            "archive.unlock": self.engine.unlock,
             "review.update": self.board.update,
         }
 

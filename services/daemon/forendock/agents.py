@@ -116,6 +116,12 @@ class AgentBridge:
         if isinstance(parsed, dict):
             return parsed
         method, params = parsed
+        if method == "archive.unlock":
+            uri = params.get("uri")
+            if not uri or self.ws.node(uri)["kind"] != "zip":
+                raise Fault("请指定已登记的 ZIP 指针")
+            self.ws.resolve(uri)
+            return result("请在桌面窗口输入已知口令", {"method": method, "params": {"uri": uri}})
         if method.startswith("project.") or method in ("agent.command", "tools.launch", "tools.run",
                 "tools.set_path", "settings.reset", "settings.update", "human.respond", "human.cancel"):
             raise Fault("此操作请在对应管理页完成")

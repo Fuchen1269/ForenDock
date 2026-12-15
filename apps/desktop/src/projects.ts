@@ -133,10 +133,11 @@ export class Hub implements Panel {
 }
 
 const stages:Record<string,string>={discover:"检材发现",fingerprint:"哈希登记",analyze:"分流解析",publish:"发布索引"}
-const allStages:Record<string,string>={...stages,digest:"复算文件摘要",copy:"复制检材",verify:"核验副本",handoff:"交接清单",invoke:"调用工具",recheck:"复核输入"}
-const origins:Record<string,string>={human:"人工协查",tool:"工具联动",imports:"外部回流",digest:"文件复算",demo:"演示案件"}
+const allStages:Record<string,string>={...stages,digest:"复算文件摘要",copy:"复制检材",verify:"校验输入",derive:"登记派生件",handoff:"交接清单",invoke:"调用工具",recheck:"复核输入"}
+const origins:Record<string,string>={human:"人工协查",tool:"工具联动",imports:"外部回流",digest:"文件复算",demo:"演示案件",archive:"归档解压"}
 function sequence(j?:Job) {
   if(j?.origin==="digest")return ["digest"]
+  if(j?.origin==="archive")return ["verify","derive","analyze","publish"]
   if(j?.origin!=="tool")return Object.keys(stages)
   if(j.operation==="run")return ["copy","verify","invoke","recheck"]
   return ["copy","verify","handoff",...j.interactive?["invoke"]:[]]
@@ -191,7 +192,9 @@ export class Processing implements Panel {
       <div>${stateBadge(j.state)}</div>
       <div><div class="row"><small>${allStages[j.stage]||"识图"} · ${j.done}/${j.files}</small><b>${j.progress}%</b></div>${progress(j.progress)}</div>
       <div class="job-meta">${duration(j.elapsed_ms)}<small>${j.error||j.message||(j.origin==="tool"||j.origin==="digest"||j.stage==="fingerprint"?size(j.processed_bytes||0):"缓存 "+j.cached+" · 告警 "+j.warnings)}</small></div>
-      ${j.origin==="human"?button("human-inbox","协查","eye",j.id,"small"):["RUNNING","QUEUED"].includes(j.state)?button("job-cancel","取消","stop",j.id,"small"):j.interactive?button("nav","工具","tools","lab","small"):button("job-retry","重跑","refresh",j.id,"small")}
+      ${j.origin==="human"?button("human-inbox","协查","eye",j.id,"small"):["RUNNING","QUEUED"].includes(j.state)?button("job-cancel","取消","stop",j.id,"small"):
+        j.origin==="archive"?(j.output_uri?button("open-file","派生件","file",j.output_uri,"small"):button("open-review","复核","eye","","small")):
+        j.interactive?button("nav","工具","tools","lab","small"):button("job-retry","重跑","refresh",j.id,"small")}
     </div>`
   }
   async act(action:string,id:string) {

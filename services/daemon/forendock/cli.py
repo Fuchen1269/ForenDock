@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import os
 import sys
 from pathlib import Path
@@ -41,6 +42,9 @@ def parse(argv):
     group = argv.pop(0)
     aliases = {"analysis": "analyze", "question": "questions", "import": "case",
                "status": "case", "manifest": "case", "scan": "case", "events": "case"}
+    if group == "unlock":
+        group = "archive"
+        argv.insert(0, "unlock")
     if group in ("import", "status", "manifest", "scan", "events"):
         argv.insert(0, group)
     group = aliases.get(group, group)
@@ -115,6 +119,13 @@ def main(argv=None):
             from .mcp import serve
             return serve(root, project)
         parsed = parse(argv)
+        if not isinstance(parsed, dict) and parsed[0] == "archive.unlock":
+            if not parsed[1].get("uri") or not sys.stdin.isatty():
+                raise Fault("请指定 ZIP 的本案 URI，并在交互终端或桌面窗口输入已知口令")
+            try:
+                parsed[1]["password"] = getpass.getpass("所选 ZIP 的已知口令：")
+            except EOFError:
+                raise Fault("已取消本次归档解压") from None
         reply = parsed if isinstance(parsed, dict) else execute(root, *parsed, project=project)
         if reply["data"].get("accepted") is False:
             status = 1

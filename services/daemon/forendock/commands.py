@@ -19,6 +19,7 @@ GROUPS = {
     "focus": ("向桌面发送文件定位，offset 从 0 开始，line 从 1 开始", "focus"),
     "clue": ("钉入、检索普通线索及其来源", "clue"),
     "review": ("查看或标记人工复核项", "review"),
+    "archive": ("对选定 ZIP 使用已知口令，口令仅在交互提示中输入", "archive"),
     "ask-human": ("以本案图片 URI 发起人工协查，wait 默认真，timeout 单位秒", "human.ask"),
     "human": ("查看人工协查及结果", "human"),
     "questions": ("导入或按赛道筛选赛题，每行一题", "questions"),
@@ -43,12 +44,15 @@ for group, (_, categories) in GROUPS.items():
 # Project administration, host execution and human judgements remain explicit desktop/CLI actions.
 MCP_EXCLUDE = {"project.delete", "project.archive", "project.export", "settings.reset", "settings.update",
                "tools.set_path", "tools.probe", "tools.all", "tools.launch", "tools.run", "agent.command", "agent.setup",
-               "human.respond", "human.cancel"}
+               "human.respond", "human.cancel", "archive.unlock"}
 SIMPLE = {"gate", "micro", "focus", "ask-human"}
 
 
 def fields(method):
     spec = METHODS[method].copy()
+    if method == "archive.unlock":
+        # The CLI prompts on the controlling terminal. Never put passwords in argv.
+        spec.pop("password")
     if method == "human.ask":
         spec.update({"wait?": "boolean", "timeout?": "integer"})
     return spec

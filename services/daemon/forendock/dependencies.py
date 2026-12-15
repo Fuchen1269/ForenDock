@@ -5,7 +5,7 @@ import os
 import re
 from collections import defaultdict
 from graphlib import TopologicalSorter
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .protocol import Fault
 
@@ -20,11 +20,20 @@ def ios_root(path):
 class AnalysisGraph:
     """A batch can change prior results, e.g. a matrix arrives after an ASC log."""
 
+    @classmethod
+    def members(cls, batch):
+        # Logical paths are local to one container. Never scan or join a host directory.
+        return cls(None, batch, lambda: None)
+
     def __init__(self, ws, batch, check):
         self.nodes = {n["uri"]: n for n in batch}
         self.inputs = defaultdict(list)
         self.edges = 0
         self.sorter = TopologicalSorter()
+        if ws is None:
+            self._members(batch)
+            self._prepare()
+            return
         matrices, logs, manifests, payloads, sidecars = (defaultdict(list) for _ in range(5))
         folders = set()
         for n in batch:
@@ -93,6 +102,26 @@ class AnalysisGraph:
             if db:
                 link(dict(db), sides)
 
+        self._prepare()
+
+    def _members(self, batch):
+        folders = defaultdict(list)
+        for node in batch:
+            path = PurePosixPath(node["relative"])
+            folders[node["source"], path.parent].append(node)
+        for (parent, directory), items in folders.items():
+            for node in items:
+                name = node["name"]
+                if PurePosixPath(name).suffix.lower() in CAN_EXT:
+                    self.inputs[node["uri"]] = [n for n in items if n["name"].lower().endswith(".dbc")]
+                elif node["kind"] == "sqlite":
+                    refs = [n for n in items if n["name"] in (name+"-wal", name+"-journal")]
+                    if name.lower() == "manifest.db":
+                        refs.extend(n for n in batch if n["source"] == parent and FILE_ID.fullmatch(n["name"])
+                                    and ios_root(PurePosixPath(n["relative"])) == directory)
+                    self.inputs[node["uri"]] = refs
+
+    def _prepare(self):
         for uri in self.nodes:
             parents = [n["uri"] for n in self.inputs[uri] if n["uri"] in self.nodes]
             self.sorter.add(uri, *parents)

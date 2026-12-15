@@ -1,6 +1,8 @@
 """Service inventory, deployment relationships and document-backed vector data."""
 from __future__ import annotations
 
+import csv
+import io
 import json
 import re
 import sqlite3
@@ -9,8 +11,8 @@ from urllib.parse import urlsplit
 
 from ..board import SENSITIVE
 from ..native.configs import LIMIT, SERVICE_KEYS, environment, port, safe_name
-from ..native.database import database
-from ..protocol import encode
+from ..native.database import database, minor_units, money
+from ..protocol import Fault, encode
 
 TRACK = "server"
 MODELS = ("ollama", "vllm", "dify", "fastgpt", "open-webui", "openwebui")
@@ -263,6 +265,47 @@ def sqlite_analysis(ctx, name):
             ctx.add(TRACK, "ledger", summary)
 
 
+def csv_ledger(ctx):
+    """Only infer a ledger from explicit column semantics. Never evaluate cell expressions."""
+    if ctx.node["size"] > 4*1024**2:
+        raise Fault("账单超过 CSV 自动分析上限")
+    raw = ctx.read(4*1024**2)
+    if raw.count(b"\n") > 50001 or raw.count(b"\r") > 50001:
+        raise Fault("账单行数超过预算")
+    rows = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""), strict=True)
+    names = rows.fieldnames or []
+    if "amount_cents" not in names or len(names) != len(set(names)) or len(names) > 64:
+        raise Fault("账单需要唯一的 amount_cents 列和有效列名")
+    income = expense = count = posted = 0
+    first = last = None
+    for item in rows:
+        if count >= 50000:
+            raise Fault("账单行数超过预算")
+        if count % 512 == 0:
+            ctx.check()
+        if None in item or None in item.values():
+            raise Fault("账单行列数不一致")
+        count += 1
+        if "status" in names and item["status"] != "posted":
+            continue
+        amount = minor_units(item["amount_cents"], "cents")
+        if amount >= 0:
+            income += amount
+        else:
+            expense -= amount
+        posted += 1
+        when = item.get("booked_utc", "")
+        if re.fullmatch(r"-?[0-9]{1,11}", when):
+            stamp = int(when)
+            first = stamp if first is None else min(first, stamp)
+            last = stamp if last is None else max(last, stamp)
+    ctx.add(TRACK, "ledger", {"format": "csv", "rows": count, "included": posted,
+                              "status": "posted" if "status" in names else None,
+                              "income": money(income), "expense": money(expense),
+                              "net": money(income-expense), "net_cents": str(income-expense),
+                              "first_booked": first, "last_booked": last})
+
+
 def analyze(ctx):
     name = ctx.node["name"].lower()
     rel = ctx.node["relative"].lower()
@@ -270,6 +313,8 @@ def analyze(ctx):
         sqlite_analysis(ctx, name)
         return
     text = ctx.head.decode("utf8", "replace")
+    if name.endswith(".csv") and b"amount_cents" in ctx.head.split(b"\n", 1)[0]:
+        csv_ledger(ctx)
     if name in DB_NAMES:
         ctx.add(TRACK, "rdbms", db_config(name, text))
     if name == ".env" or name.endswith(".env"):

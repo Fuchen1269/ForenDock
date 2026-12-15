@@ -104,6 +104,8 @@ export class Viewer {
         ${isImage&&button("viewer-mode","图片","image","image","small "+(this.mode==="image"?"tinted":""))}
         ${textFile(n.name,n.kind)&&button("viewer-mode","文本","file","text","small "+(this.mode==="text"?"tinted":""))}
         ${n.kind==="sqlite"&&button("db-open","数据表","db",n.uri,"small")}
+        ${n.kind==="zip"&&this.facts.some(f=>f.type==="archive"&&Number(f.data.encrypted)>0)
+          &&button("archive-prompt","解压 ZIP","archive",n.uri,"small")}
         <span class="spacer"></span>
         ${this.mode==="image"?h`<select data-change="viewer-zoom" aria-label="图片缩放" class="fit">${[50,100,150,200,300].map(z=>option(String(z),z+"%",String(this.zoom)))}</select>`:
           h`<form data-form="viewer-seek" class="row compact" data-keep="seek-${this.uri}-${this.focusAt}"><input id="seek" name="offset" aria-label="文件偏移" value="${this.focusAt}">${submit("定位","","small")}</form>`}
