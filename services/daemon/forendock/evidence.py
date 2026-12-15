@@ -65,7 +65,7 @@ def companions(ws, node, entity):
                 raise Fault("证据实体已更新，请重新绑定")
             if fact[0] == "ios_file" and fact[1]:
                 link("iOS 映射文件", fact[1])
-            if fact[0] in ("http_file", "repair", "abx", "arkdata", "document", "vector_store") and fact[2]:
+            if fact[0] in ("http_file", "repair", "abx", "arkdata", "document", "vector_store", "disk_entry") and fact[2]:
                 link("派生结果", fact[2])
         vehicle = fact and fact[0] in ("can_summary", "can_review", "can_frame", "edr")
         if vehicle or node["source"]:

@@ -9,6 +9,7 @@ from forendock.gate import difference
 from forendock.protocol import BUDGET, Fault, encode
 from forendock.questions import DEMO_QUESTIONS, constraints
 from forendock.service import Service
+from scripts.fixture_disks import TITLE, fat_image
 from scripts.gen_fixtures import OUTPUT
 
 
@@ -64,7 +65,9 @@ class Competition(unittest.TestCase):
         self.assertEqual(related["role"], "DBC 信号矩阵")
         self.assertEqual(self.ws.resolve(related["uri"]), matrix)
         exported = self.s.reports.export("md")
-        self.assertIn(related["sha256"], Path(exported["artifact_path"]).read_text())
+        report = Path(exported["artifact_path"]).read_text()
+        self.assertIn(related["sha256"], report)
+        self.assertNotIn("BLF 帧位置", report)
         matrix.write_bytes(matrix.read_bytes()+b"\n")
         with self.assertRaisesRegex(Fault, "关联文件"):
             self.s.reports.export("csv")
@@ -94,6 +97,34 @@ class Competition(unittest.TestCase):
                 self.assertEqual(ref["uri"], fact["data"][field])
                 self.assertEqual(ref["sha256"], self.ws.node(ref["uri"])["sha256"])
         self.s.reports.export("md")
+
+    def test_disk_entry_reference_keeps_physical_offset_and_member_identity(self):
+        self.s.questions.ingest("Q9 [computer] 镜像中的文件名\nQ10 [computer] 镜像中的目录名")
+        image = self.ws.imports/"volume.raw"
+        image.write_bytes(fat_image())
+        self.assertEqual(self.s.engine.submit(image, wait=True)["data"]["warnings"], 0)
+        entries = self.s.engine.index.search(kind="disk_entry")["data"]["items"]
+        file = next(e for e in entries if e["data"]["path"].endswith(TITLE))
+        directory = next(e for e in entries if e["data"]["directory"])
+        answer = self.s.questions.submit("Q9", TITLE, file["uri"], "FAT 目录项", entity=file["id"])["data"]
+        folder = self.s.questions.submit("Q10", "CASE", directory["uri"], "目录", entity=directory["id"])["data"]
+        self.assertNotIn("related", folder)
+        self.assertEqual(answer["location"], {"offset": file["offset"]})
+        self.assertEqual(self.ws.resolve(answer["uri"]), image)
+        self.assertEqual(answer["related"], [{"role": "派生结果", "uri": file["data"]["derived"],
+                                              "sha256": file["data"]["sha256"]}])
+        self.assertLessEqual(len(encode(answer)), BUDGET)
+        report = Path(self.s.reports.export("md")["artifact_path"]).read_text()
+        self.assertIn(file["data"]["derived"], report)
+        self.assertIn(file["data"]["sha256"], report)
+        self.assertIn(f'"offset":{file["offset"]}', report)
+        # Extracted bytes and their location are distinct from the parent directory entry.
+        with self.assertRaisesRegex(Fault, "定位与所选实体不符"):
+            self.s.questions.submit("Q9", TITLE, file["uri"], "目录", entity=file["id"],
+                                    offset=file["data"]["data_offset"])
+        self.ws.resolve(file["data"]["derived"]).write_bytes(b"modified synthetic copy")
+        with self.assertRaisesRegex(Fault, "关联文件"):
+            self.s.reports.export("md")
 
     def test_locked_rules_gate_and_submission(self):
         for qid, rule in [("Q1", {"length": 2}), ("Q3", {"kind": "text"}),

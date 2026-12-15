@@ -75,6 +75,28 @@ class Reports:
         return [h for h in self.ws.docs("human", qid=q["qid"], state="RESOLVED")
                 if h["ended"] <= answer["ts"] and answer["uri"] in h["uris"]]
 
+    def blf_position(self, answer):
+        """Resolve the exact bound entity. Compressed frames can share a file offset."""
+        if not answer.get("entity"):
+            return None
+        with self.ws.lock:
+            row = self.ws.db.execute(
+                """SELECT json_extract(body,'$.data.frame'),json_extract(body,'$.data.timestamp_ns'),
+                          json_extract(body,'$.data.container_offset'),json_extract(body,'$.data.uncompressed_offset'),
+                          json_extract(body,'$.data.compressed'),json_extract(body,'$.data.end_container_offset'),
+                          json_extract(body,'$.offset')
+                   FROM entities WHERE id=? AND uri=? AND kind IN ('blf_frame','can_frame','edr','can_review')""",
+                (answer["entity"], answer["uri"])).fetchone()
+        if not row or row[0] is None or row[1] is None:
+            return None
+        frame, timestamp, container, inner, compressed, end, offset = row
+        parts = [f"帧号 {frame}", f"相对时间 {timestamp} ns", f"文件偏移 {offset} B"]
+        if container is not None:
+            parts.extend([f"{'zlib' if compressed else '未压缩'}容器起点 {container} B", f"容器内展开偏移 {inner} B"])
+        if end is not None:
+            parts.append(f"末段容器起点 {end} B")
+        return " · ".join(parts)
+
     def markdown(self, pairs):
         submitted = sum(1 for _, answer in pairs if answer)
         out = ["# 证枢 · 竞赛解题记录", "", f"案件 {inline(self.ws.root.name)}", "",
@@ -89,6 +111,8 @@ class Reports:
                         "解析方法或操作记录", "", literal(a["command"]), "",
                         "位置与门禁规则", "", literal(encode({"location": a["location"], "rule": a["rule"],
                                                      "entity": a["entity"]}).decode()), ""])
+            if position := self.blf_position(a):
+                out.extend(["BLF 帧位置", "", literal(position), ""])
             if a["rule"].get("proof"):
                 doc = self.ws.require("calculation", a["rule"]["proof"])
                 out.extend(["只读核算及绑定参数", "", literal(encode(doc["result"]).decode()), ""])

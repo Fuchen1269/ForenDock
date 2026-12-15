@@ -208,6 +208,55 @@ class BinaryLogPipeline(unittest.TestCase):
         self.assertIn(101, {r["data"]["frame"] for r in rows})
         self.assertTrue(100 <= len(rows) <= 120)
 
+    def test_markdown_resolves_exact_bound_frame_even_when_offsets_match(self):
+        self.log.write_bytes(sample())
+        self.dbc.write_bytes(MATRIX)
+        self.assertEqual(self.submit(self.s.ws.imports)["warnings"], 0)
+        self.s.questions.ingest("Q1 [车联网] 碰撞时帧号\nQ2 [车联网] 碰撞后一秒帧号\nQ3 [车联网] 分段帧号")
+        rows = self.facts("edr")
+        first, second, split = rows[5], rows[6], rows[3]
+        self.assertEqual(first["offset"], second["offset"])
+        self.assertNotEqual(first["data"]["uncompressed_offset"], second["data"]["uncompressed_offset"])
+        for i, row in enumerate((first, second, split), 1):
+            answer = self.s.call("answer.submit", {"qid": f"Q{i}", "uri": row["uri"], "command": "复核帧号",
+                                                   "value": str(row["data"]["frame"]), "entity": row["id"]})["data"]
+            self.assertLessEqual(len(encode(answer)), BUDGET)
+            self.assertEqual(answer["location"], {"offset": row["offset"]})
+            self.assertEqual(answer["entity"], row["id"])
+        report = Path(self.s.reports.export("md")["artifact_path"]).read_text()
+        self.assertEqual(report.count("BLF 帧位置"), 3)
+        cursor, parts = 0, []
+        while cursor is not None:
+            page = self.s.call("report.preview", {"cursor": cursor})["data"]
+            self.assertLessEqual(len(encode(page)), BUDGET)
+            parts.append(page["text"])
+            cursor = page["next"]
+        self.assertEqual("".join(parts), report)
+        for row in (first, second, split):
+            data = row["data"]
+            line, = (s for s in report.splitlines() if f"帧号 {data['frame']} ·" in s)
+            self.assertIn(f"相对时间 {data['timestamp_ns']} ns", line)
+            self.assertIn(f"文件偏移 {row['offset']} B", line)
+            self.assertIn(f"容器起点 {data['container_offset']} B", line)
+            self.assertIn(f"容器内展开偏移 {data['uncompressed_offset']} B", line)
+            if data["compressed"]:
+                self.assertIn("zlib", line)
+            else:
+                self.assertIn(f"末段容器起点 {data['end_container_offset']} B", line)
+        answers = Path(self.s.reports.export("json")["artifact_path"]).read_bytes()
+        self.assertEqual(json.loads(answers), {"Q1": "7", "Q2": "8", "Q3": "5"})
+
+    def test_raw_standalone_frame_without_matrix_needs_no_container_location(self):
+        self.log.write_bytes(recording(record(3, unit=1)))
+        self.submit(self.log)
+        self.s.questions.ingest("Q1 [车联网] 记录相对时刻")
+        row, = self.facts("blf_frame")
+        answer = self.s.questions.submit("Q1", "30000", row["uri"], "复核时刻", entity=row["id"])["data"]
+        self.assertNotIn("related", answer)
+        report = Path(self.s.reports.export("md")["artifact_path"]).read_text()
+        self.assertIn("帧号 1 · 相对时间 30000 ns · 文件偏移 144 B", report)
+        self.assertNotIn("容器起点", report)
+
     def test_derived_members_choose_only_matrix_in_same_logical_directory(self):
         ws = self.s.ws
         evidence = ws.imports / "container.raw"

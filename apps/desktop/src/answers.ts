@@ -9,6 +9,23 @@ const calculations:Record<string,string>={
   text:"格式校验",beijing:"UTC → 北京时间",duration:"时间差 · 秒",finance:"资金核算",money:"金额精度",
   sha256:"SHA-256",md5:"MD5",sha1:"SHA-1",sha512:"SHA-512",crc32:"CRC32",crc64:"CRC64"
 }
+
+function answerLocation(v:Values){
+  const offset=v.offset?Number(v.offset):undefined
+  const line=v.line?Number(v.line):undefined
+  if(offset!==undefined&&(!Number.isSafeInteger(offset)||offset<0))throw new Error("请填写从 0 开始的整数字节偏移")
+  if(line!==undefined&&(!Number.isSafeInteger(line)||line<1))throw new Error("请填写从 1 开始的整数行号")
+  return {offset,line,table:v.table||undefined}
+}
+
+function openEvidence(app:Desk,uri:string,where:Dict){
+  const kind=app.node(uri)?.kind
+  if(where.table&&kind&&kind!=="sqlite")throw new Error("只有 SQLite 文件能指定数据表")
+  const view=where.table||(kind==="sqlite"&&where.line)?"sqlite":
+    where.line?"text":where.offset?"hex":undefined
+  return app.jump({...where,uri,view})
+}
+
 export class QuestionsPage implements Panel {
   app:Desk
   filter=""
@@ -27,11 +44,13 @@ export class QuestionsPage implements Panel {
   capture(form:HTMLFormElement) {
     const qid=form.dataset.id!
     const values=Object.fromEntries(new FormData(form).entries()) as Values
-    const prev=this.drafts.get(qid)
+    const current=this.app.question
+    const prev=current?.qid===qid?this.current(current):this.drafts.get(qid)
     if(prev?.uri && values.uri!==prev.uri) {
-      values.entity=""
-      const input=form.elements.namedItem("entity") as HTMLInputElement
-      if(input)input.value=""
+      for(const field of ["entity","table","line","offset","proof"]){
+        const input=form.elements.namedItem(field)
+        if(input instanceof HTMLInputElement)values[field]=input.value=""
+      }
     }
     this.drafts.set(qid,values)
     this.checks.delete(qid)
@@ -46,7 +65,7 @@ export class QuestionsPage implements Panel {
     const receipt=d.calculation?.uri===ref.uri ? d.calculation.result : undefined
     const money=q.rule.kind==="finance"&&receipt
     const next:Values={...prior,uri:ref.uri,command:ref.text,entity:ref.entity||"",offset:String(ref.offset??""),
-      line:String(ref.line??""),table:ref.table||"",value:value??prior.value}
+      line:String(ref.line??""),table:ref.table||"",value:value??prior.value,proof:prior.uri===ref.uri?prior.proof:""}
     if(money) {
       next.proof=money.proof
       next.value=String(money[q.rule.field as "net"|"income"|"expense"||"net"])
@@ -146,11 +165,11 @@ export class QuestionsPage implements Panel {
     if(action==="q-vision"){d.work.tab="human";await d.go("bench");await d.work.ask(d.qid);return}
     if(action==="q-open"||action==="q-money"){
       if(!v.uri)throw new Error("请先选择证据文件")
-      await d.jump({uri:v.uri})
-      if(action==="q-money"){
-        if(d.node(v.uri)?.kind!=="sqlite") throw new Error("请选择流水数据库")
-        d.work.db.view="money";d.paint()
-      }
+      if(action==="q-open")return openEvidence(d,v.uri,answerLocation(v))
+      if(d.node(v.uri)?.kind!=="sqlite") throw new Error("请选择流水数据库")
+      await d.jump({uri:v.uri,view:"sqlite",table:v.table||undefined})
+      if(d.page!=="bench"||d.work.tab!=="sql"||d.work.db.uri!==v.uri)return
+      d.work.db.view="money";d.paint()
       return
     }
     const q=d.questions.find(q=>q.qid===id)
@@ -169,7 +188,7 @@ export class QuestionsPage implements Panel {
     }
     if(!uri||!v.command.trim())throw new Error("提交前请选择证据并填写复核方法")
     const out=await d.api.get("answer.submit",{qid:id,value,uri,rule,command:v.command,entity:v.entity||undefined,
-      table:v.table||undefined,offset:v.offset?Number(v.offset):undefined,line:v.line?Number(v.line):undefined})
+      ...answerLocation(v)})
     if("issues" in out){this.checks.set(id,out);d.paint();return}
     this.checks.set(id,{accepted:true,issues:[],expected:value,kind:String(q.rule.kind||"text")})
     toast(id+" 已记录，证据链已更新");await d.reload()
@@ -248,7 +267,7 @@ export class Evidence implements Panel {
   async act(a:string,id:string,_values:Values,el:HTMLElement){
     if(a==="chain-locate"){
       const item=this.items.find(x=>x.id===id)
-      if(item)await this.app.jump({uri:item.uri,...item.location})
+      if(item)await openEvidence(this.app,item.uri,item.location)
       return
     }
     if(a==="chain-history"){
