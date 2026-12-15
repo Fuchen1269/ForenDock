@@ -290,6 +290,24 @@ class ProjectTests(unittest.TestCase):
         sample.write_text("abc")
         self.assertEqual(len(self.query("imports.scan")["queued"]), 1)
 
+    def test_deployment_variants_wait_for_stable_inbox_and_ignore_staging(self):
+        inbox = self.s.ws.imports
+        for name in (".env.production.local", ".env.part", ".env.production.TMP", ".env.test.swp",
+                     ".env.production~", ".hidden"):
+            (inbox/name).write_bytes(b"APP_PORT=8080\n")
+        def stable_jobs():
+            return self.s.engine.scan(stability=True)["data"]["queued"]
+        self.assertFalse(stable_jobs())
+        (inbox/".env.production.local").write_bytes(b"APP_PORT=8111\nAPP_NAME=west\n")
+        self.assertFalse(stable_jobs())
+        job, = stable_jobs()
+        self.assertEqual(self.wait_job(job)["state"], "SUCCEEDED")
+        self.assertFalse(self.query("imports.scan")["queued"])
+        node, = self.query("vfs.list")["items"]
+        self.assertEqual(node["name"], ".env.production.local")
+        facts = self.query("analysis.search", kind="environment_entry", uri=node["uri"])["items"]
+        self.assertEqual([(f["line"], f["data"]["value"]) for f in facts], [(1, "8111"), (2, "west")])
+
     def test_returned_subdirectories_and_staging(self):
         inbox = self.s.ws.imports
         staged = inbox/".pending"/"irrelevant.jpg"

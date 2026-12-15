@@ -669,8 +669,10 @@ class ProcessingCore:
         queued = []
         with self.lock:
             for path in walk(self.ws.imports, incoming=True):
-                if ((path.name.startswith(".") and path.name not in (".env", ".bash_history", ".zsh_history"))
-                        or path.suffix.lower() in (".part", ".tmp", ".crdownload")):
+                if path.suffix.lower() in (".part", ".tmp", ".crdownload", ".swp", ".swx"):
+                    continue
+                if (path.name.startswith(".") and path.name not in (".bash_history", ".zsh_history", ".ash_history")
+                        and not re.fullmatch(r"\.env(?:\.[\w-]+)*", path.name, re.IGNORECASE)):
                     continue
                 try:
                     status = path.lstat()
