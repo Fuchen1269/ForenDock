@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process"
 import assert from "node:assert/strict"
 import { readFileSync,existsSync } from "node:fs"
 import { join } from "node:path"
+import { exerciseSpectrum } from "./ui_spectrum.mjs"
 
 export async function exercise({page,el,nav,act,shot,wait}) {
   const cli=(...args)=>JSON.parse(execFileSync("./fdock",args,{encoding:"utf-8",timeout:12000,shell:false})).data
@@ -123,6 +124,7 @@ export async function exercise({page,el,nav,act,shot,wait}) {
   await submit("viewer-seek")
   await text(".hex-line.mark","FD-SYNTH")
   await shot("15-hex")
+  await exerciseSpectrum({page,el,act,file,text,select,input,submit,shot,narrow})
   await file("campus.raw")
   await act("viewer-members")
   const report=el(".finding:visible").filter({hasText:"西区 2024 年度报表.csv"}).first()

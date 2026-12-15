@@ -59,6 +59,8 @@ def identify(head: bytes, tail: bytes = b"", suffix="") -> Identification:
         return Identification("sqlite", b"" if head.startswith(b"SQLite") else b"SQLi", "SQLite header")
     if head[257:262] == b"ustar":
         return Identification("tar")
+    if head.startswith(b"RIFF") and head[8:12] == b"WAVE":
+        return Identification("wav")
     if tail[-512:-504] == b"conectix":
         return Identification("vhd")
     if (head[510:512] == b"\x55\xaa" and (head[512:520] == b"EFI PART"

@@ -161,6 +161,7 @@ export class Desk {
 
   disconnect() {
     this.api.close()
+    this.work.viewer.clearSpectrum()
     this.work.clearPhotos()
     if(this.scheduled!==undefined)window.clearTimeout(this.scheduled)
     this.scheduled=undefined
@@ -224,6 +225,7 @@ export class Desk {
     const panel=this.panels[this.page]
     const el=$("#page-"+this.page)
     mount(el,panel.render())
+    this.work.viewer.syncSpectrum()
   }
   async go(page:Route) {
     this.page=page

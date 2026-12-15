@@ -1,5 +1,6 @@
 import type {Desk,Jump,Ref,Values} from "./desk.js"
 import type {Entity} from "./api.js"
+import {Spectrogram} from "./spectrogram.js"
 import {h,icon,button,ib,empty,fileIcon,size,option,badge,submit,message} from "./ui.js"
 
 const hex=(n:number,width=2)=>n.toString(16).toUpperCase().padStart(width,"0")
@@ -24,11 +25,31 @@ export class Viewer {
   loading=false
   error=""
   private generation=0
+  private spectrum?:Spectrogram
   constructor(app:Desk){this.app=app}
   get item(){return this.app.node(this.uri)}
   release(){
+    this.clearSpectrum()
+    this.spectrum=undefined
     if(this.image) URL.revokeObjectURL(this.image)
     this.image=""
+  }
+  clearSpectrum(){this.spectrum?.clear()}
+  syncSpectrum(){
+    if(!this.spectrum)return
+    const d=this.app,n=this.item
+    if(d.page!=="bench"||d.work.tab!=="file"||this.mode!=="spectrum"||!n){
+      this.clearSpectrum()
+      return
+    }
+    this.spectrum.sync(
+      (offset,length,signal)=>d.api.window(n.uri,offset,length,signal),n.size,
+      ()=>d.paint(),offset=>{void this.waveHex(offset)})
+  }
+  private async waveHex(offset:number){
+    this.mode="hex"
+    await this.load(offset)
+    this.app.paint()
   }
   async open(ref:Jump) {
     const id=++this.generation
@@ -81,13 +102,18 @@ export class Viewer {
       if(generation===this.generation)this.loading=false
     }
   }
-  get ref():Ref{return {uri:this.uri,text:this.app.name(this.uri)+" · 0x"+hex(this.focusAt,8),offset:this.focusAt}}
+  get ref():Ref{
+    const peak=this.spectrum?.peak
+    const offset=peak?.offset??this.focusAt
+    return {uri:this.uri,text:this.app.name(this.uri)+(peak?" · "+peak.text:"")+" · 0x"+hex(offset,8),offset}
+  }
   render(){
     const n=this.item
     if(!n)return empty("尚未选择检材","从左侧文件树打开原始检材或派生件。","file")
     const repair=this.facts.find(f=>f.type==="repair")
     const children=this.app.files.filter(node=>node.source===this.uri)
     const isImage=fileIcon(n.kind)==="image"&&!repair
+    const isWave=n.kind==="wav"||/\.wav$/i.test(n.name)||this.facts.some(f=>f.type==="audio"&&f.data.container==="wav")
     return h`<div class="bench-section">
       <div class="file-tabs">${this.openTabs.map(uri=>h`<span class="${uri===n.uri?"active":""}">
         <button data-act="open-file" data-id="${uri}">${this.app.name(uri)}</button>${ib("viewer-close","关闭标签","close",uri)}</span>`)}</div>
@@ -102,21 +128,22 @@ export class Viewer {
       <div class="row file-tools">
         ${button("viewer-mode","Hex","hash","hex","small "+(this.mode==="hex"?"tinted":""))}
         ${isImage&&button("viewer-mode","图片","image","image","small "+(this.mode==="image"?"tinted":""))}
+        ${isWave&&button("viewer-mode","语谱图","","spectrum","small "+(this.mode==="spectrum"?"tinted":""))}
         ${textFile(n.name,n.kind)&&button("viewer-mode","文本","file","text","small "+(this.mode==="text"?"tinted":""))}
         ${n.kind==="sqlite"&&button("db-open","数据表","db",n.uri,"small")}
         ${n.kind==="raw"&&button("viewer-members","镜像目录","folder",n.uri,"small")}
         ${n.kind==="zip"&&this.facts.some(f=>f.type==="archive"&&Number(f.data.encrypted)>0)
           &&button("archive-prompt","解压 ZIP","archive",n.uri,"small")}
         <span class="spacer"></span>
-        ${this.mode==="image"?h`<select data-change="viewer-zoom" aria-label="图片缩放" class="fit">${[50,100,150,200,300].map(z=>option(String(z),z+"%",String(this.zoom)))}</select>`:
+        ${this.mode==="spectrum"?"":this.mode==="image"?h`<select data-change="viewer-zoom" aria-label="图片缩放" class="fit">${[50,100,150,200,300].map(z=>option(String(z),z+"%",String(this.zoom)))}</select>`:
           h`<form data-form="viewer-seek" class="row compact" data-keep="seek-${this.uri}-${this.focusAt}"><input id="seek" name="offset" aria-label="文件偏移" value="${this.focusAt}">${submit("定位","","small")}</form>`}
       </div>
       <div class="bench-scroll viewer-content" data-scroll="viewer-${this.uri}-${this.mode}-${this.offset}">
-        ${this.error?empty("读取失败",this.error,"warn"):this.loading?empty("读取中"):this.mode==="image"?
+        ${this.spectrum?this.spectrum.render():this.error?empty("读取失败",this.error,"warn"):this.loading?empty("读取中"):this.mode==="image"?
           h`<div class="photo"><img src="${this.image}" alt="${n.name}" style="width:${this.zoom}%"></div>`:
           this.mode==="text"?this.text():this.hex()}
       </div>
-      ${this.mode!=="image"&&h`<div class="file-paging row">
+      ${this.mode!=="image"&&!this.spectrum&&h`<div class="file-paging row">
         <select class="fit" data-change="viewer-size" aria-label="读取窗口">${[4,16,64].map(k=>option(String(k*1024),k+" KB",String(this.chunk)))}</select>
         <small>${this.offset}–${this.offset+this.data.length} / ${n.size} B</small><span class="spacer"></span>
         ${this.offset>0&&ib("viewer-page","上一页","back","-1")}${this.offset+this.data.length<n.size&&ib("viewer-page","下一页","arrow","1")}
@@ -146,9 +173,22 @@ export class Viewer {
   }
   async act(action:string,id:string,v:Values,el:HTMLElement){
     const d=this.app
+    if(action==="viewer-wave-hex")return this.waveHex(Number(id))
+    if(action.startsWith("viewer-wave-")){
+      this.spectrum?.change(action,v.time??id)
+      d.paint()
+      return
+    }
     switch(action){
       case "viewer-page":await this.load(Math.max(0,this.offset+this.chunk*Number(id)));break
-      case "viewer-mode":this.mode=id;await this.load(0);break
+      case "viewer-mode":
+        this.mode=id
+        if(id==="spectrum"){
+          this.generation++
+          this.release()
+          this.spectrum=new Spectrogram()
+        }else await this.load(0)
+        break
       case "viewer-size":this.chunk=Number(id);await this.load(this.focusAt,this.line);break
       case "viewer-zoom":this.zoom=Number(id);break
       case "viewer-seek":await this.load(Number(v.offset));break

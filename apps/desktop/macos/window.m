@@ -80,6 +80,11 @@
         "if (document.querySelectorAll('#rail .rail-btn').length!==7)throw Error('rail');"
         "if (!window.webkit.messageHandlers.chooseEvidence)throw Error('file chooser');"
         "query('[data-act=demo]').click();await wait('#page-bench .finding');"
+        "(await wait('.tree-file[data-id$=\"/bands.wav\"]')).click();"
+        "(await wait('[data-act=viewer-mode][data-id=spectrum]')).click();"
+        "const canvas=await wait('.wave-plot canvas');"
+        "if(!canvas.width||!canvas.height||!canvas.getAttribute('aria-label')?.includes('1000 Hz'))"
+        "throw Error('spectrum');"
         "query('#rail [data-id=process]').click();await wait('#page-process .stage.done');"
         "return document.querySelectorAll('#page-process .track').length;";
     [view callAsyncJavaScript:test arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld
@@ -88,7 +93,7 @@
                 fprintf(stderr, "WebKit smoke test failed (%ld)\n", (long)error.code);
                 exit(1);
             }
-            printf("WebKit · native window, local connection, demo, DAG and seven tracks OK\n");
+            printf("WebKit · native window, local connection, WAV spectrum, DAG and seven tracks OK\n");
             [NSApp terminate:nil];
         }];
 }

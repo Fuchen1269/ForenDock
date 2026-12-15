@@ -15,11 +15,13 @@ from pathlib import Path
 from struct import pack
 
 if __package__:
+    from .fixture_audio import files as audio_files
     from .fixture_blf import files as blf_files
     from .fixture_disks import fat_image
     from .fixture_tracks import media_samples, tracks
     from .fixture_windows import files as windows_files
 else:
+    from fixture_audio import files as audio_files
     from fixture_blf import files as blf_files
     from fixture_disks import fat_image
     from fixture_tracks import media_samples, tracks
@@ -342,6 +344,7 @@ def generate(root=OUTPUT):
     files.update(windows_files())
     files.update(blf_files())
     files.update(media_samples(exif(), jpeg()))
+    files.update(audio_files())
     files["network/events.pcapng"] = network_sample()
     files["network/keepalive.pcap"] = keepalive()
     expected = {"label": "A17", "gps": [30.25, 120.15], "duration": "2.75",

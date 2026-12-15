@@ -18,7 +18,8 @@ from .computer import local, xml_root
 TRACK = "ai_forensics"
 EXTENSIONS = {"jpeg": ("jpg", "jpeg", "jfif"), "png": ("png",), "gif": ("gif",),
               "bmp": ("bmp",), "tiff": ("tif", "tiff"), "pdf": ("pdf",), "pe": ("exe", "dll", "sys"),
-              "elf": ("so", "elf", "bin", "o"), "sqlite": ("sqlite", "sqlite3", "db", "rdb")}
+              "elf": ("so", "elf", "bin", "o"), "sqlite": ("sqlite", "sqlite3", "db", "rdb"),
+              "wav": ("wav", "wave")}
 CAP = 16*1024**2
 
 
@@ -234,9 +235,14 @@ def inspect_image(ctx, raw, kind):
 
 def audio(raw, size):
     if raw.startswith(b"RIFF") and raw[8:12] == b"WAVE":
+        end = int.from_bytes(raw[4:8], "little")+8
+        if not 12 <= end <= size:
+            raise Fault("RIFF 文件长度无效")
         p, props, chunks = 12, {}, []
-        while p+8 <= len(raw) and len(chunks) < 128:
+        while p+8 <= min(end, len(raw)) and len(chunks) < 128:
             typ, length = struct.unpack_from("<4sI", raw, p)
+            if p+8+length > end:
+                raise Fault("WAV 分块长度越过 RIFF 边界")
             chunks.append({"id": typ.decode("ascii", "replace"), "bytes": length, "offset": p})
             p += 8
             if typ == b"fmt " and length >= 16 and p+16 <= len(raw):
@@ -253,9 +259,12 @@ def audio(raw, size):
                         values = struct.unpack(f"<{len(part)//2}h", part[:len(part)//2*2])
                         envelope.append(round(math.sqrt(sum(v*v for v in values)/len(values))/32768, 4))
                     props["rms"] = envelope
-            p += length + length%2
-        props.update(container="wav", chunks=chunks[:32],
-                     trailing=max(0, size-int.from_bytes(raw[4:8], "little")-8))
+            p += length
+            if p < end:
+                p += length%2
+        if p < end and end-p < 8:
+            raise Fault("WAV 分块头截断")
+        props.update(container="wav", chunks=chunks, partial=p < end, trailing=size-end)
         return props
     if raw.startswith(b"ID3") and len(raw) >= 10:
         length = sum((raw[6+i] & 127) << (7*(3-i)) for i in range(4))

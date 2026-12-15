@@ -614,3 +614,26 @@ button.deploy-node:hover{border-color:var(--accent)}
   .deploy-node{padding:8px;gap:5px}
   .deploy-node .ico{display:none}
 }
+/* Linear time/frequency axes stay outside the sample canvas for high-contrast inspection. */
+.wave-plot{padding:15px 18px 12px}
+.wave-settings{margin:12px 0 18px}
+.wave-grid{display:grid;grid-template-columns:auto minmax(0,1fr);gap:7px 9px;font:11px var(--mono);color:var(--mid)}
+.wave-grid canvas{display:block;cursor:crosshair;width:100%;height:clamp(190px,32vh,420px);border-radius:4px;background:#09172d;image-rendering:pixelated}
+.wave-frequency,.wave-time{display:flex;justify-content:space-between}
+.wave-frequency{flex-direction:column;text-align:right;margin:-5px 0}
+.wave-time{grid-column:2}
+.wave-time span{overflow-wrap:anywhere;text-align:center}
+.wave-scale{justify-content:flex-end;color:var(--mid);font:11px var(--mono);margin:12px 0}
+.wave-scale i{width:clamp(100px,28%,245px);height:7px;border-radius:4px;background:linear-gradient(to right,#09172d,#263b75,#0a91a0,#55d3a9,#ffe477)}
+.wave-plot figcaption{justify-content:space-between;gap:3px}
+.wave-plot output{font:12px/1.8 var(--mono);color:#21545d}
+.wave-plot>small{display:block}
+.wave-plot footer{margin-top:13px;padding-top:11px;border-top:1px solid var(--line);gap:6px}
+.wave-plot input{font:12px var(--mono);width:104px;min-height:30px;padding:5px 8px}
+@media(max-width:1090px),(max-height:740px){
+  .wave-plot{padding:10px 12px}
+  .wave-settings{margin:8px 0 12px}
+  .wave-grid canvas{height:clamp(130px,22vh,240px)}
+  .wave-plot footer{margin-top:8px;padding-top:6px}
+  .wave-scale{margin:6px 0}
+}

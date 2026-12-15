@@ -174,8 +174,10 @@ export class Client {
   locate(uri:string,line:number):Promise<{offset:number,encoding:string}> {
     return bridge(this.session.signal,"locate",{uri,line,project:this.project})
   }
-  async window(uri:string,offset=0,length=4096):Promise<Uint8Array> {
-    return new Uint8Array(await bridge<ArrayBuffer>(this.session.signal,"window",{uri,offset,length,project:this.project},true))
+  async window(uri:string,offset=0,length=4096,signal?:AbortSignal):Promise<Uint8Array> {
+    const session=this.session.signal
+    const active=signal?AbortSignal.any([session,signal]):session
+    return new Uint8Array(await bridge<ArrayBuffer>(active,"window",{uri,offset,length,project:this.project},true))
   }
   async image(uri:string,kind:string):Promise<string> {
     const bytes = await bridge<ArrayBuffer>(this.session.signal,"image",{uri,project:this.project},true)
