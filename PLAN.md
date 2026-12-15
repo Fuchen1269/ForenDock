@@ -4,7 +4,7 @@
 
 六个核心子系统、七赛道演示和九套技能已接到同一条本地工作流。运行 `./scripts/start_dev.sh` 或打开本机构建的 `apps/desktop/out/ForenDock.app`。使用方法见 [README](README.md)，适配策略见 [工具清单](docs/TOOLCHAIN.md)，解析限制与技术决策见 [决策记录](docs/DECISIONS.md)。
 
-- `./scripts/verify.sh --clean` 验收范围为 207 项 Python 测试、5 项 Rust 测试、69 个控制方法、78 个合成样本、8 道演示题，以及 Chromium、原生 WebKit 和打包应用三种启动路径。另用 20 GiB 稀疏 RAW 验证全长 SHA-256、CRC64 与首中尾读取窗口。
+- `./scripts/verify.sh --clean` 验收范围为 208 项 Python 测试、5 项 Rust 测试、69 个控制方法、78 个合成样本、8 道演示题，以及 Chromium、原生 WebKit 和打包应用三种启动路径。另用 20 GiB 稀疏 RAW 验证全长 SHA-256、CRC64 与首中尾读取窗口。
 - 当前 macOS 交付为 AppKit/WebKit 窗口与 Rust 数据层。可选 Tauri 2 宿主只完成离线工程校验。未实机验证 Windows 或外部取证软件。虚拟机功能为配置和状态预演。
 - 本轮**保留以下限制**，未开放全链路凭据明文采集、系统认证文件采集或重置、口令恢复工具启动、黑板口令池与跨归档自动试密。这些能力不计入下方的已验收项目。配置、历史命令等按支持的普通字段索引，未收录部分须回到原件核对。
 

@@ -13,7 +13,7 @@
 | `metrics.sqlite`、`settings.abx` | 普通字段名、引号、中文长文本、换行及原值。`session_stats.token_count` 为 900。 |
 | `server.tar` 与配置样本 | 站点与命令行号、重复设置、环境变量占位符、Docker 映射。路径和指令按字符串处理。 |
 | `sealed.zip` | 生成器内的 `DEMO_ZIP_PASSWORD` 仅用于该合成样本。导入时只登记待复核项。手动输入后核对 `ledger.csv`、原始摘要、派生摘要与 101.25 的净额。 |
-| `computer/volumes/campus.raw` | 跨两个不相邻区段的中文长文件名 CSV，24 条记录合计 3000 分。另在临时目录构造 GPT、扩展分区和损坏簇链。 |
+| `computer/volumes/campus.raw` | 跨两个不相邻区段的中文长文件名 CSV，24 条记录合计 3000 分。另在临时目录构造 FAT12 跨读取边界的簇号、GPT、扩展分区和损坏簇链。 |
 | `computer/Windows/` | 主机名 `FD-LAB-17`、时区 Bias 为 -480 分钟、版本 23H2、RID 1001，EVTX 中 6005 和 6006 的记录号为 11、12，相差一个 FILETIME 刻度。 |
 | `vehicle/zvector/trace.blf` | 混合普通与 zlib 容器。碰撞触发在 6.123456789 秒，13 帧中有 11 帧在闭区间内。 |
 | `media/bands.wav` | 8000 Hz 双声道，4 秒，数据起点 4150。前后两段各 2 秒，左右声道依次为 1000/500 Hz 和 2000/1500 Hz。 |

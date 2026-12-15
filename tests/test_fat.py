@@ -13,7 +13,7 @@ from forendock.native import fat, headers
 from forendock.project_hub import ProjectHub
 from forendock.protocol import Fault
 from forendock.workspace import digest, fingerprint
-from scripts.fixture_disks import REPORT, TITLE, directory_image, extended_image, fat_image
+from scripts.fixture_disks import REPORT, TITLE, directory_image, extended_image, fat_image, fat12_image
 
 
 class DiskTests(unittest.TestCase):
@@ -125,6 +125,21 @@ class DiskTests(unittest.TestCase):
         self.assertEqual(self.ws.resolve(self.report()["data"]["derived"]).read_bytes(), REPORT)
         self.assertEqual(self.ingest(bare=True)["warnings"], 0)
         self.assertEqual(self.report()["data"]["path"], "p0/CASE/"+TITLE)
+
+    def test_fat12_packed_entry_across_cache_boundary_and_reverse_extents(self):
+        self.assertEqual(self.ingest(fat12_image())["warnings"], 0)
+        volume, = self.facts("filesystem")
+        self.assertEqual((volume["data"]["format"], volume["data"]["clusters"]), ("FAT12", 2847))
+        item = self.report()
+        self.assertEqual(item["data"]["path"], "p0/"+TITLE)
+        child = item["data"]["derived"]
+        path = self.ws.resolve(child)
+        self.assertEqual(path.read_bytes(), REPORT)
+        proof = json.loads(path.with_name(path.name+".provenance.json").read_bytes())
+        self.assertEqual(proof["details"]["extents"], [[2761*512, 512], [38*512, len(REPORT)-512]])
+        self.assertEqual(self.facts("ledger", child)[0]["data"]["net"], "30.00")
+        self.assertEqual(self.ingest(fat12_image(cycle=True))["warnings"], 1)
+        self.assertFalse(self.facts("disk_entry"))
 
     def test_bad_lfn_checksum_uses_short_alias(self):
         self.assertEqual(self.ingest(flaw="checksum")["warnings"], 0)

@@ -101,6 +101,28 @@ def fat_image(*, wide=False, gpt=False, bare=False, flaw=""):
     return bytes(image)
 
 
+def fat12_image(*, cycle=False):
+    """1.44 MiB bare FAT12. Cluster 2730's packed entry straddles a 4 KiB read boundary."""
+    image = bytearray(2880*SECTOR)
+    image[:11] = b"\xeb\x3c\x90FDLAB12 "
+    struct.pack_into("<HBHBHHBHHH", image, 11, SECTOR, 1, 1, 2, 224, 2880, 0xf0, 9, 18, 2)
+    image[54:62] = b"FAT12   "
+    image[510:512] = b"\x55\xaa"
+    table = bytearray(9*SECTOR)
+    table[:3] = b"\xf0\xff\xff"
+    table[4095:4098] = b"\x07\x00\x00"  # even cluster 2730 points to odd cluster 7
+    table[9:12] = ((2730 if cycle else 0xfff) << 12).to_bytes(3, "little")
+    image[SECTOR:19*SECTOR] = table*2
+    alias = b"REPORT~1CSV"
+    entries = long_slots(TITLE, alias)+entry(alias, 2730, len(REPORT))
+    image[19*SECTOR:19*SECTOR+len(entries)] = entries
+    for index, cluster in enumerate((2730, 7)):
+        start = (33+cluster-2)*SECTOR
+        fragment = REPORT[index*SECTOR:(index+1)*SECTOR]
+        image[start:start+len(fragment)] = fragment
+    return bytes(image)
+
+
 def directory_image(*, extra=0, split=False, gbk=False):
     """Place directory continuations at cluster 9, away from both report fragments."""
     image = bytearray(fat_image())
