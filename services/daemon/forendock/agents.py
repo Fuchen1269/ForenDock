@@ -164,13 +164,15 @@ class AgentBridge:
         if not terminal_allowed(method):
             raise Fault("此操作请在对应管理页完成")
         # Only bind typed URI fields. A quoted SQL literal, filter or note is never rewritten.
-        if params.get("uri") == "@current" or (isinstance(params.get("uris"), list) and "@current" in params["uris"]):
+        placeholders = [field for field in ("uri", "left_uri", "right_uri", "source_uri")
+                        if params.get(field) == "@current"]
+        if placeholders or (isinstance(params.get("uris"), list) and "@current" in params["uris"]):
             if not current:
                 raise Fault("请先在工作台选择本案检材，或直接输入 VFS 指针")
             self.ws.resolve(current)
             uri = self.ws.node(current)["uri"]
-            if params.get("uri") == "@current":
-                params["uri"] = uri
+            for field in placeholders:
+                params[field] = uri
             if "uris" in params:
                 params["uris"] = [uri if item == "@current" else item for item in params["uris"]]
         if method == "archive.unlock":

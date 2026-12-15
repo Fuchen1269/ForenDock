@@ -100,7 +100,7 @@ class Tables:
                 raise Fault("FTS5 存储列不匹配")
         for row in rows.values():
             self.batch.check()
-            locator = {"table": name, "key": row.key, "rowid": row.rowid}
+            locator = {"table": name, "key": row.key, "rowid": row.rowid, "line": row.line}
             values = row.values
             if table in self.fts:
                 locator["storage_table"] = storage

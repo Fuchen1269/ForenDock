@@ -74,6 +74,7 @@ class _Row:
     key: dict
     values: dict
     first_seen: int
+    line: int
     rowid: int | None = None
 
 
@@ -111,7 +112,7 @@ def _read_table(db, name, info, rows, index, row_limit, budget):
     db.text_factory = _text
     try:
         row_limit = min(row_limit, budget.rows)
-        for record in db.execute(query, (row_limit + 1,)):
+        for line, record in enumerate(db.execute(query, (row_limit + 1,)), 1):
             if len(rows) == row_limit:
                 return "row_limit"
             values = dict(zip(columns, map(_value, record[1:] if alias else record), strict=True))
@@ -131,7 +132,7 @@ def _read_table(db, name, info, rows, index, row_limit, budget):
             if budget.remaining_bytes < 0:
                 return "byte_limit"
             budget.rows -= 1
-            rows[identity] = _Row(key, values, index, record[0] if alias else None)
+            rows[identity] = _Row(key, values, index, line, record[0] if alias else None)
     finally:
         db.text_factory = old_factory
         db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, old_limit)

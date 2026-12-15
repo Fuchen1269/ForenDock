@@ -9,6 +9,7 @@ const calculations:Record<string,string>={
   text:"格式校验",beijing:"UTC → 北京时间",duration:"时间差 · 秒",finance:"资金核算",money:"金额精度",
   sha256:"SHA-256",md5:"MD5",sha1:"SHA-1",sha512:"SHA-512",crc32:"CRC32",crc64:"CRC64"
 }
+const needsReview=(q:Question)=>q.state==="STALE"||!!q.stale_reason
 
 function answerLocation(v:Values){
   const offset=v.offset?Number(v.offset):undefined
@@ -102,6 +103,7 @@ export class QuestionsPage implements Panel {
     const d=this.app, draft=this.current(q)
     const kind=String(q.rule.kind||"text")
     const gate=this.checks.get(q.qid)
+    const stale=needsReview(q)
     return h`<header><div class="row">${badge(q.qid,"blue")}${badge(trackName[q.track])}${stateBadge(q.state)}</div>
       ${button("track","查看专项证据","go",q.track,"small subtle")}</header>
       <h2 class="question-text">${q.text}</h2>
@@ -112,6 +114,7 @@ export class QuestionsPage implements Panel {
         ${q.rule.packet_time&&badge(q.rule.packet_time==="first"?"首包时钟":"按包序计算","blue")}
         ${q.rule.pattern&&h`<code>${q.rule.pattern}</code>`}</div>
       ${q.state==="WAITING_HUMAN"&&h`<p class="notice warn">本题正在等待人工协查。${button("human-inbox","前往识图","eye","","small")}</p>`}
+      ${stale&&h`<p class="notice warn" role="status">${icon("warn")}${q.stale_reason||"上游证据或移动裁决已变更"}，历史提交已保留，请复核后重新提交。</p>`}
       <form class="stack" data-form="answer-submit" data-draft="true" data-id="${q.qid}">
         <input type="hidden" name="entity" value="${draft.entity}">
         <label>证据文件<div class="row"><select name="uri" id="answer-source">${option("","选择本案检材或派生件",draft.uri)}${fileOpts(d.files,draft.uri)}</select>
@@ -131,8 +134,8 @@ export class QuestionsPage implements Panel {
         <details class="fold" data-state="q-advanced-${q.qid}"><summary>补充门禁规则</summary>
           <label>JSON 参数，已锁定的题干要求不能被改写<textarea class="mono" name="rule" rows="2">${draft.rule||"{}"}</textarea></label></details>
         <label>机评答案<input id="answer-value" autocomplete="off" name="value" value="${draft.value}" placeholder="原样提交，注意大小写和小数位"></label>
-        ${gate&&h`<div class="gate-state notice ${gate.accepted?"":"warn"}">${icon(gate.accepted?"check":"warn")}
-          ${gate.accepted?"门禁通过，仍需确认题意与证据对应。":gate.issues.join(" · ")}
+        ${gate&&h`<div class="gate-state notice ${gate.accepted&&!stale?"":"warn"}">${icon(gate.accepted&&!stale?"check":"warn")}
+          ${gate.accepted?(stale?"格式检查通过，证据变更仍需复核。":"门禁通过，仍需确认题意与证据对应。"):gate.issues.join(" · ")}
           ${gate.job&&button("watch-job","查看进度","process",gate.job,"small")}
           ${!gate.accepted&&gate.expected!==null&&h`<b>复算值 ${gate.expected}</b>`}</div>`}
         <div class="row wrap-row">
@@ -227,6 +230,7 @@ export class Evidence implements Panel {
   render(){
     const d=this.app
     const latest=new Set(d.questions.map(q=>q.answer_id))
+    const stale=new Set(d.questions.filter(needsReview).map(q=>q.answer_id))
     const entries=this.items.filter(a=>latest.has(a.id))
     return h`<div class="wrap">
       ${heading("证据链与解题记录","按答题版本追溯证据，导出前再次核验文件身份。",h`
@@ -240,7 +244,7 @@ export class Evidence implements Panel {
               ${this.origin(a.source,a.source_sha256,"原始检材")}
               ${a.source!==a.uri&&this.origin(a.uri,a.sha256,"派生证据")}
               ${a.related?.map(link=>this.origin(link.uri,link.sha256,link.role))}
-              <div><b>机评门禁通过</b><code>${Object.entries(a.location).map(([k,v])=>k+" "+v).join(" · ")}</code></div>
+              <div>${stale.has(a.id)?stateBadge("STALE"):h`<b>机评门禁通过</b>`}<code>${Object.entries(a.location).map(([k,v])=>k+" "+v).join(" · ")}</code></div>
             </div>
             <div class="row">${button("chain-locate","查看位置","target",a.id,"subtle small")}${button("chain-history","提交版本","clock",a.qid,"subtle small")}</div>
           </article>`):empty("等待首个提交",button("nav","前往答题","questions","questions","small"),"evidence")}

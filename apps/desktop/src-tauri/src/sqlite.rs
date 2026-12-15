@@ -186,8 +186,9 @@ pub(super) fn page(
         }
     }
     let quoted = table.replace('"', "\"\"");
+    // Match the table scan used to assign mobile evidence line numbers.
     let stmt = db.prepare(&format!(
-        "SELECT * FROM \"{quoted}\" LIMIT {} OFFSET {offset}",
+        "SELECT * FROM \"{quoted}\" NOT INDEXED LIMIT {} OFFSET {offset}",
         limit + 1
     ))?;
     let count = unsafe { sqlite3_column_count(stmt.0) };

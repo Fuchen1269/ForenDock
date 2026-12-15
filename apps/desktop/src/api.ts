@@ -25,7 +25,7 @@ export interface EvidenceLink {
 }
 export interface Clue extends EvidenceLink { id:string, text:string, ts:string, tag:string }
 export interface Review { id:string, uri:string, reason:string, status:string, note?:string }
-export interface Question { qid:string, text:string, state:string, rule:Dict, track:Track, value?:string, answer_id?:string }
+export interface Question { qid:string, text:string, state:string, rule:Dict, track:Track, value?:string, answer_id?:string, stale_reason?:string }
 export interface Answer {
   id:string, qid:string, value:string, ts:string, command:string, rule:Dict, entity?:string,
   related?:{uri:string,sha256:string,role:string}[],
@@ -56,7 +56,54 @@ export interface Finance {
 export interface AgentConfig {
   host:string, available:boolean, command:string, config:string, guide:string, skills:string[], cwd:string
 }
-interface Replies {
+export interface MobilePiece {row_index:number, part:number, json:string, last:boolean}
+export interface MobileMetadata {section:"metadata", value:Dict}
+export type MobilePage<T> = Page<T|MobilePiece|MobileMetadata> & {paged_metadata?:boolean,state_version?:number}
+export interface MobileSource {
+  source_uri:string, relative:string, app_family:string, platform:string, user_space:string, source_role:string,
+  counts:Record<string,number>, queues:Record<string,number>, families:Record<string,number>, partial:boolean
+}
+export interface MobileRef {
+  source_uri:string, obs_id?:string, source_role?:string,
+  wal_snapshot?:{wal_uri:string,commit_frame:number,offset:number}
+  locator?:Dict & {wal_uri?:string,derived?:string,table?:string,line?:number,start_line?:number,offset?:number,
+    byte_range?:number[],json_pointer?:string,key_path?:string[],sheet?:string,row?:number}
+}
+export interface MobileMessage extends MobileRef {
+  obs_id:string, target_id:string, app_family:string, user_space:string, version_tag:string, event_type?:string,
+  chat_id?:string|number, msg_id?:string|number, sender_name?:string, sender_id?:string|number,
+  sent_ts?:string|number, sent_ns?:number, body_text?:unknown, card_title?:string, url?:string, attachment?:unknown,
+  body_source?:MobileRef & {obs_id:string}, weak_reason?:string, conflicts:string[], independent_source_count:number
+}
+export interface MobileHistory extends MobileRef {
+  tier?:string, table?:string, table_candidate?:string, event?:string, version_tag:string, verified_commit?:boolean,
+  commit_index?:number, commit_frame?:number, first_frame?:number, last_seen_commit?:number, first_missing_commit?:number,
+  diff?:Record<string,{before:unknown,after:unknown}>, page?:number, offset?:number, byte_range?:number[],
+  byte_ranges?:number[][], commit_page?:number, commit_byte_range?:number[], values?:unknown[], row?:Dict
+}
+export type MobileCandidate = MobileRef & {value:unknown,raw_value?:unknown}
+export interface MobileField {
+  status:string, target_id:string, left:MobileCandidate[], right:MobileCandidate[], missing_reason?:string,
+  adjudication?:{source_uri:string,reason:string}, excluded?:MobileCandidate[]
+}
+export type MobileDiff =
+  | {status:string, target_id:string, chat_id?:string|number, msg_id?:string|number, version_tag:string,
+     sources:MobileRef[], fields:Record<string,MobileField|string>, paged_fields?:boolean}
+  | {target_id:string, field:string, detail:MobileField}
+  | {status:"weak_candidate", side:string, reason:string, observation:MobileRef & Dict, target_id?:string}
+export interface MobileTemplateRow extends Dict {
+  table?:string, columns?:string[], tag?:string, sample_count?:number, partial?:boolean, fields?:Dict
+}
+export type MobilePreview = MobilePage<MobileTemplateRow> & {
+  can_apply?:boolean, join_inflation?:boolean, counterexamples?:Dict[], orphan_fks?:Dict[],
+  missing_columns?:Dict[], missing_tables?:string[], base_count?:number, joined_count?:number
+}
+export interface MobileTotal {currency:string,project?:string,display_amount:string|null,calculation:string|null}
+export interface MobileScore {
+  unique_correct:number, missing:number, unique_wrong:number, conflict_with_truth:number,
+  conflict_without_truth:number, extra_keys:number
+}
+export interface Replies {
   "case.status": Status
   "case.import": Job
   "archive.unlock": Job
@@ -76,6 +123,20 @@ interface Replies {
   "analysis.search": Page<Entity>
   "analysis.detail": TextPage & {id:string,total:number}
   "analysis.timeline": Page<Entity>
+  "mobile.inventory": MobilePage<MobileSource> & {state_version:number}
+  "mobile.messages": MobilePage<MobileMessage> & {state_version:number,view:string,incomplete_index:boolean}
+  "mobile.history": MobilePage<MobileHistory>
+  "mobile.diff": MobilePage<MobileDiff> & {state_version:number,summary:Record<string,number>}
+  "mobile.trace": MobilePage<{section:string,value:Dict}> & {independent_source_count:number,occurrence_count:number,unique_content_count:number}
+  "mobile.decide": {version:number,state_version:number,action:string,target_id?:string}
+  "mobile.template": MobilePreview | {version:number,name?:string,run_id?:string,counts?:Record<string,number>}
+  "mobile.ledger": MobilePage<{section:string,value:Dict}> & {
+    totals?:MobileTotal[],formula:string,proof:string,counts:Record<string,number>,display_unit:string
+  }
+  "mobile.benchmark": MobilePage<{key:string,states:Record<string,string>}> & {
+    truth_count:number,scores:Record<string,MobileScore>,vs_union:{net_delta:number,regressions:number},
+    vs_best:{net_delta:number},best_tool:string,needs_fix:boolean
+  }
   "manifest.get": Page<Dict>
   "vfs.list": Page<VfsNode>
   "vfs.resolve": VfsNode & {stamp:string}
@@ -129,6 +190,16 @@ const token = sessionStorage.getItem("fd.session") ?? ""
 export const chooseEvidence = window.webkit?.messageHandlers?.chooseEvidence
 export const desktopMode = window.__TAURI__ ? "Tauri" : chooseEvidence ? "WebKit" : "本机预览"
 
+// Preserve native 64-bit IDs and integer amounts through both ordinary and split JSON rows.
+export function mobileJSON(text:string,ledger=false) {
+  return JSON.parse(text.replace(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[Ee][+-]?\d+)?/g, token=>{
+    if(token.startsWith('"'))return token
+    // A decimal amount must reach Decimal without a floating point conversion.
+    if(ledger&&/[.Ee]/.test(token))return JSON.stringify(token)
+    return /^-?\d{16,}$/.test(token)&&!Number.isSafeInteger(Number(token))?JSON.stringify(token):token
+  }))
+}
+
 async function bridge<T>(signal:AbortSignal, endpoint:string, request:unknown, binary=false):Promise<T> {
   signal.throwIfAborted()
   if (window.__TAURI__) {
@@ -142,6 +213,9 @@ async function bridge<T>(signal:AbortSignal, endpoint:string, request:unknown, b
     cache:"no-store", credentials:"omit", redirect:"error", body:JSON.stringify(request),
   })
   if (!reply.ok) throw new Error((await reply.json()).message || "本机服务连接异常")
+  if(endpoint==="rpc" && (request as {method:string}).method.startsWith("mobile.")){
+    return mobileJSON(await reply.text()) as T
+  }
   return binary ? await reply.arrayBuffer() as T : await reply.json() as T
 }
 

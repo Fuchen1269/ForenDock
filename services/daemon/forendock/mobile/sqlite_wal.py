@@ -251,6 +251,17 @@ class _Group:
     def connection(self):
         return _connection(self.path)
 
+    def commit_location(self, index):
+        """The verified closing frame locates the snapshot, not an individual cell."""
+        if not 1 <= index <= len(self.info["commits"]):
+            raise Fault("未找到已验证的 WAL 提交")
+        commit = self.info["commits"][index-1]
+        frame = self.info["frames"][commit["commit_frame"]-1]
+        offset = frame["offset"]
+        return dict(first_frame=commit["first_frame"], commit_frame=commit["commit_frame"],
+                    commit_page=frame["page"], offset=offset,
+                    commit_byte_range=[offset, offset+self.info["page_size"]])
+
     def _baseline(self):
         # A checkpoint can have placed later versions in the base file. A page
         # matching any WAL version is reliable only from its first overwrite.
@@ -282,9 +293,8 @@ class _Group:
         comparison = history.finish()
         partial = self.info["partial"] or comparison["partial"] or first > 0 or count > max_commits
         for event in comparison["events"]:
-            commit = self.info["commits"][event["commit_index"]-1]
             event.update(tier="committed_wal_history", region="wal_commit", verified_commit=True,
-                         confidence="verified_wal_commit", commit_frame=commit["commit_frame"])
+                         confidence="verified_wal_commit", **self.commit_location(event["commit_index"]))
             if (count > max_commits or self.info["partial"]) and "missing_in_final" in event:
                 event["missing_in_final"] = None
         return {**self.info, **comparison, "partial": partial, "first_comparable_commit": first,

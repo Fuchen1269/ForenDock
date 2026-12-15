@@ -5,7 +5,7 @@
 | 专项 | 建议核对的记录 |
 | --- | --- |
 | [系统痕迹与本地模型](computer-domestic-ai/SKILL.md) | 系统版本、模型头、文件摘要和时间 |
-| [三端应用证据](mobile-tri-os/SKILL.md) | ABX、iOS 备份域与路径、鸿蒙 RDB、历史残留 |
+| [三端应用证据](mobile-tri-os/SKILL.md) | 多源消息对账、WAL 历史与残留、未知库映射、ABX、iOS 备份、鸿蒙 RDB、附件与账本 |
 | [服务拓扑与资金口径](server-llm-vectordb/SKILL.md) | 端口、依赖、向量库文档与流水凭证 |
 | [静态程序画像与复算](binary-reverse-crypto/SKILL.md) | PE 节表、ELF 依赖、APK 与编码校验 |
 | [流量与对象复核](network-pcap-ir/SKILL.md) | 包时间、流向、重组对象与偏移 |

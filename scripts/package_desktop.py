@@ -36,7 +36,7 @@ def resources(runtime):
     files = [ROOT/"packages/protocol/contract.json",
              *(ROOT/"scripts"/name for name in
                ("desktop_server.py", "desktop_process.py", "bundle_session.py", "fdock.py")),
-             *(file for path in (source, source/"analyzers", source/"native") for file in path.glob("*.py")),
+             *(file for path in (source, source/"analyzers", source/"mobile", source/"native") for file in path.glob("*.py")),
              source/"native/target/libfd_crc64.dylib",
              *(path for _, path, _ in local_skills())]
     dist = DESKTOP/"dist"
@@ -153,6 +153,7 @@ def smoke_test(app):
                               env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               timeout=90, shell=False, check=True)
         assert b"seven tracks OK" in proc.stdout and b"WAV spectrum" in proc.stdout and b"http://" not in proc.stdout
+        assert b"mobile EX-14" in proc.stdout
         assert not list(workspace.rglob(".control.json")), "packaged process left a descriptor"
         registry = json.loads((workspace/"projects.json").read_bytes())
         case = workspace/"projects"/registry["active"]

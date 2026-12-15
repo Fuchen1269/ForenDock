@@ -17,12 +17,13 @@ export function hostConfig(out:AgentConfig){
   </div>`,true)
 }
 
-type Operation={method:Method,params:Params[Method]}
+type Operation={method:Method,params:Params[Method],version?:number}
 interface Entry {
   id:number, command:string, text:string, error?:boolean, next?:Operation, job?:string, uri?:string, source?:string
 }
 const paged=new Set<Method>(["analysis.search","analysis.detail","analysis.timeline","manifest.get","vfs.list","job.list","clue.list",
   "review.list","questions.list","human.list","answer.list","agent.list","sql.schema","tools.list","tools.native",
+  "mobile.inventory","mobile.messages","mobile.history","mobile.diff","mobile.trace","mobile.template","mobile.ledger","mobile.benchmark",
   "skills.list","skills.get","report.preview","vm.list"])
 
 export class CaseTerminal {
@@ -58,9 +59,11 @@ export class CaseTerminal {
     const choices=[
       ["帮助","help"],["案件状态","case status"],["赛道统计","stats"],["检材清单","vfs list"],
       ["案件时间线","timeline"],["待复核项","review list"],["任务进度","jobs"],["题目","questions list"],
+      ["移动研判帮助","help mobile"],["移动来源","mobile inventory"],["移动消息","mobile messages"],
       ...(uri?[["文件指针","vfs resolve @current"],["当前文件结果","search --uri @current"],
         ["当前文件时间线","timeline --uri @current"],["定位文件","focus @current"]]:[]),
-      ...(kind==="sqlite"?[["数据库结构","schema @current"],["查询帮助","help sql"]]:[]),
+      ...(kind==="sqlite"?[["数据库结构","schema @current"],["查询帮助","help sql"],
+        ["提交历史与残留","mobile history --uri @current"],["候选映射表","mobile template discover --uri @current"]]:[]),
       ...(kind==="raw"?[["镜像目录","search --kind disk_entry --uri @current"],["提取帮助","help disk"]]:[]),
       ...(kind==="zip"?[["解压选定 ZIP","unlock @current"]]:[]),
     ]
@@ -125,11 +128,16 @@ export class CaseTerminal {
         const result=await d.api.call(method,params,signal)
         signal.throwIfAborted()
         const data=result.data as Dict
+        if(action.version!==undefined&&data.state_version!==action.version){
+          if(previous)previous.next=undefined
+          throw new Error("移动来源版本已变化，请重新查询")
+        }
         const source=(params as Dict).uri
         if(typeof source==="string"&&source.startsWith("vfs://"))entry.source=source
         if(method==="agent.setup")hostConfig(result.data as AgentConfig)
         if(paged.has(method)&&typeof data.next==="number"&&data.next>Number((params as Dict).cursor??0)){
-          entry.next={method,params:{...params,cursor:data.next}}
+          entry.next={method,params:{...params,cursor:data.next},
+            version:typeof data.state_version==="number"?data.state_version:undefined}
         }
         if(typeof data.job==="string")entry.job=data.job
         if(typeof data.id==="string"&&typeof data.stage==="string")entry.job=data.id

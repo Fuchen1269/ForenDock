@@ -29,7 +29,7 @@ FIELDS = {"msg_id", "chat_id", "sender_id", "sender_name", "sent_ts", "body_text
 
 
 @contextmanager
-def _snapshot(path, wal, *, expected=(None, None), check=lambda: None):
+def _snapshot(path, wal, *, expected=(None, None), check=lambda: None, location=None):
     """Allow the processing pipeline to reuse its already-verified isolated snapshot."""
     try:
         if isinstance(path, sqlite3.Connection):
@@ -46,6 +46,8 @@ def _snapshot(path, wal, *, expected=(None, None), check=lambda: None):
             if group.info["partial"] or (wal is not None and group.wal is None):
                 raise Fault("WAL 不完整，不能将历史前缀作为当前消息")
             group.advance(len(group.info["commits"]))
+            if location is not None and group.index:
+                location.update(group.commit_location(group.index))
             with group.connection() as db:
                 yield db
         validate(path)
@@ -329,7 +331,7 @@ def _extract(value, kind, parts):
 
 
 def _locate(name, row):
-    return dict(table=name, key=row.key, rowid=row.rowid) if row else dict(table=name, key=None)
+    return dict(table=name, key=row.key, rowid=row.rowid, line=row.line) if row else dict(table=name, key=None)
 
 
 def _emit(batch, rule, base, captures, linked, specs):
@@ -532,7 +534,10 @@ def rerun_template(store, node, name, *, files=(), check=None):
     wal_path = store.ws.resolve(wal["uri"]) if wal else None
     expected = main["sha256"], wal["sha256"] if wal else None
     batch = Batch(main, companions, check=check)
-    with _snapshot(path, wal_path, expected=expected, check=check) as db:
+    location = {}
+    with _snapshot(path, wal_path, expected=expected, check=check, location=location) as db:
+        if wal and location:
+            batch.context["wal_snapshot"] = dict(wal_uri=wal["uri"], **location)
         output = _run(db, rule, batch, False)
     with store.ws.transaction():
         if store.templates(name) != revisions:
@@ -541,6 +546,6 @@ def rerun_template(store, node, name, *, files=(), check=None):
         referenced = {attachment["mapped_uri"] for attachment in output["attachments"]}
         inputs = [ref for ref in companions if ref == wal or ref["uri"] in referenced]
         return store.publish_run(main, files=inputs, check=check,
-                                 parser_version=f"custom-1/{revision['version']}",
+                                 parser_version=f"custom-2/{revision['version']}",
                                  **{key: output[key] for key in ("observations", "field_values", "attachments",
                                                                 "unknowns", "relations", "context", "summary")})

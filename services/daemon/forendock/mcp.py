@@ -27,6 +27,9 @@ def catalogue(scoped):
         notes = []
         for action, method in actions.items():
             args = fields(method)
+            if group == "mobile" and "action" in args:
+                # The MCP group selector already occupies "action".
+                args["operation"] = args.pop("action")
             mandatory = [k for k in args if not k.endswith("?")]
             if len(actions) == 1:
                 required.extend(mandatory)
@@ -34,6 +37,8 @@ def catalogue(scoped):
                 props[name.rstrip("?")] = SCHEMA[kind]
             if mandatory:
                 notes.append(f"{action}({','.join(mandatory)})")
+        if group == "mobile":
+            notes.append("template 的 save、apply、rollback 操作须带 expected_version")
         name = "fdock_" + group.replace("-", "_")
         schema = {"type": "object", "properties": props, "additionalProperties": False, "required": required}
         entry = {"name": name, "description": " · ".join([GROUPS[group][0], *notes]), "inputSchema": schema}
@@ -100,7 +105,10 @@ class Session:
             action = args.pop("action", None) if "action" in spec["inputSchema"]["properties"] else next(iter(actions))
             if not isinstance(action, str) or action not in actions:
                 raise Fault("工具操作无效")
-            return actions[action], args
+            method = actions[action]
+            if method.startswith("mobile.") and "action" in fields(method) and "operation" in args:
+                args["action"] = args.pop("operation")
+            return method, args
         raise Fault("未知 MCP 方法", -32601)
 
     def tool(self, method, params, cancel):

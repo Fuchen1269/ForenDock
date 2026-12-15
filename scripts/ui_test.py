@@ -1,17 +1,35 @@
 """Run the built UI in an isolated workspace with an existing local Chromium and Playwright."""
 import argparse
+import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 from build_native import ROOT, WINDOW
 
 sys.path[:0] = [str(ROOT / "services/daemon"), str(ROOT)]
 from start_dev import ready, start
+
+
+def mobile_pair(root):
+    """Two isolated Telegram sources, one disputed message and one split, 64-bit-ID record."""
+    phone = root / "device1/android/data/user/0/org.telegram.messenger/account12/chat.db"
+    report = root / "device1/primary/desktop/telegram/account12/result.json"
+    for path in (phone, report):
+        path.parent.mkdir(parents=True)
+    large_id = 9_007_199_254_740_993
+    body = "归档记录 🧭\n" * 400 + "末尾校验 017"
+    with closing(sqlite3.connect(phone)) as db, db:
+        db.execute("CREATE TABLE messages_v2(mid INTEGER PRIMARY KEY, uid INTEGER, body TEXT)")
+        db.executemany("INSERT INTO messages_v2 VALUES(?,?,?)", [(17, 12, "海棠原文"), (large_id, 12, body)])
+    doc = dict(id="user:12", type="personal_chat",
+               messages=[dict(id=17, text="牡丹异文"), dict(id=large_id, text=body)])
+    report.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf8")
 
 
 def resolve_browser():
@@ -69,6 +87,10 @@ def main():
         env["FDOCK_EXTRA_DIR"] = str(extra)
         for name in ("disk.raw", "trace.pcapng"):
             shutil.copyfile(ROOT/"tests/fixtures/sample"/name, extra/("later-"+name))
+        if not args.webkit and not args.survey:
+            mobile = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="fd-mobile-"))).resolve()
+            mobile_pair(mobile)
+            env["FDOCK_MOBILE_DIR"] = str(mobile)
         ui = [WINDOW, "--self-test"] if args.webkit else ["node", "scripts/ui_test.mjs"]
         outcome = subprocess.run(ui, env=env, timeout=65 if args.webkit else 145, cwd=ROOT,
                                  shell=False, input=(line+"\n").encode())

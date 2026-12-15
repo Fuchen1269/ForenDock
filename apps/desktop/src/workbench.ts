@@ -5,12 +5,13 @@ import {Analysis} from "./analysis.js"
 import {Timeline} from "./timeline.js"
 import {Viewer} from "./viewer.js"
 import {Micro} from "./micro.js"
+import {MobilePane} from "./mobile.js"
 import {DatabasePane} from "./database.js"
 import {h,put,icon,button,ib,empty,fileIcon,fileOpts,option,options,badge,submit,message,modal,closeModal,toast,
   stateBadge,hosts,short,time,$} from "./ui.js"
 
-const tabs={analysis:"赛道解析",timeline:"时间线",file:"文件",sql:"SQLite",micro:"微工具",human:"协查"}
-const tabIcons={analysis:"layers",timeline:"clock",file:"hash",sql:"db",micro:"tools",human:"eye"}
+const tabs={analysis:"赛道解析",mobile:"移动研判",timeline:"时间线",file:"文件",sql:"SQLite",micro:"微工具",human:"协查"}
+const tabIcons={analysis:"layers",mobile:"mobile",timeline:"clock",file:"hash",sql:"db",micro:"tools",human:"eye"}
 
 export class Workbench implements Panel {
   app:Desk
@@ -19,6 +20,7 @@ export class Workbench implements Panel {
   viewer:Viewer
   db:DatabasePane
   micro:Micro
+  readonly mobile:MobilePane
   private activeTab:keyof typeof tabs="analysis"
   private opening?:AbortController
   uri=""
@@ -43,6 +45,7 @@ export class Workbench implements Panel {
     this.db=new DatabasePane(app)
     this.viewer=new Viewer(app)
     this.micro=new Micro(app)
+    this.mobile=new MobilePane(app)
   }
   get tab(){return this.activeTab}
   set tab(value:keyof typeof tabs){
@@ -51,6 +54,7 @@ export class Workbench implements Panel {
   }
   private selectTab(value:keyof typeof tabs){
     if(this.activeTab==="analysis"&&value!=="analysis")this.analysis.cancel()
+    if(this.activeTab==="mobile"&&value!=="mobile")this.mobile.cancel()
     if(this.activeTab==="file"&&value!=="file")this.viewer.suspend()
     if(this.activeTab==="human"&&value!=="human")this.clearPhotos()
     this.activeTab=value
@@ -58,6 +62,7 @@ export class Workbench implements Panel {
   leave(){
     this.opening?.abort()
     this.analysis.cancel()
+    this.mobile.cancel()
     this.viewer.suspend()
     this.clearPhotos()
   }
@@ -98,6 +103,7 @@ export class Workbench implements Panel {
     return this.uri
   }
   async refresh(reason:string) {
+    if(this.tab==="mobile"&&this.app.page==="bench")await this.mobile.refresh(reason)
     if(this.tab==="timeline"&&(reason!=="events"||this.timeline.dirty||this.timeline.items[0]?.data.zone!==this.timeline.zone)){
       await this.timeline.load()
     }
@@ -110,7 +116,7 @@ export class Workbench implements Panel {
     if(this.tab==="human"&&this.app.page==="bench") await this.photos()
   }
   private indexCount=-1
-  invalidate(){this.indexCount=-1;this.timeline.invalidate()}
+  invalidate(){this.indexCount=-1;this.timeline.invalidate();this.mobile.dirty=true}
   clearPhotos(){
     this.photoRequest?.abort()
     this.photoRequest=undefined
@@ -300,7 +306,7 @@ export class Workbench implements Panel {
       <div class="bench-center">
         <div class="tabs primary-tabs">${(Object.keys(tabs) as (keyof typeof tabs)[]).map(k=>h`<button class="${this.tab===k?"active":""}" data-act="work-tab" data-id="${k}">${icon(tabIcons[k])}${tabs[k]}${k==="human"&&this.app.pending.length>0&&badge(this.app.pending.length,"amber")}</button>`)}</div>
         ${this.tab==="file"?this.viewer.render():this.tab==="analysis"?this.analysis.render():this.tab==="timeline"?this.timeline.render():
-          this.tab==="sql"?this.db.render():this.tab==="micro"?this.micro.render():this.humanView(this.human)}
+          this.tab==="mobile"?this.mobile.render():this.tab==="sql"?this.db.render():this.tab==="micro"?this.micro.render():this.humanView(this.human)}
       </div>
       ${this.rightBar()}
     </div>`
@@ -348,6 +354,7 @@ export class Workbench implements Panel {
     if(a.startsWith("time-"))return this.timeline.act(a,id,v)
     if(a.startsWith("db-"))return this.db.act(a,id,v)
     if(a.startsWith("micro-"))return this.micro.act(a,id,v)
+    if(a.startsWith("mobile-")&&this.tab==="mobile")return this.mobile.act(a,id,v,el)
     switch(a){
       case "work-tab":
         this.tab=id as keyof typeof tabs

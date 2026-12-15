@@ -9,7 +9,7 @@
 | 分类 | 参考项 | Tier 0 本机能力与入口 |
 | --- | --- | --- |
 | 计算机与恢复 `computer_binary` | 2 计算机、7 Office、11 二进制、15 哈希、16 数据恢复、18 编码 | `builtin-hex-magic` 只读窗口和派生修复，`builtin-binwalk-lite` 嵌套偏移与切分，`builtin-codec-hash` 哈希与校验，`builtin-codecs` 编码，`builtin-clocks` 时间换算，`builtin-office-meta` 文档属性与媒体，`builtin-os` 系统痕迹，同赛道支持 FAT 镜像、Windows Hive 与 EVTX，`builtin-ai-model-inspector` 模型头与清单 |
-| 手机 `mobile_forensics` | 1 手机、5 模拟器 | `builtin-android-parser` ABX 与应用包，`builtin-ios-backup` 路径映射，`builtin-harmony-parser` HAP 和 RDB，`builtin-sqlite-recovery` 删除残留候选 |
+| 手机 `mobile_forensics` | 1 手机、5 模拟器 | `builtin-android-parser` ABX 与应用包，`builtin-ios-backup` 路径映射，`builtin-harmony-parser` HAP 和 RDB，`builtin-sqlite-recovery` 残留候选。在[移动研判](../skills/mobile-tri-os/SKILL.md)核对多源消息、WAL 提交历史、附件与账本 |
 | 服务器与数据库 `server_database` | 6 数据库管理、8 终端、24 服务器、27 数据库工具 | `builtin-sqlite-workbench` 同案只读关联与资金核算，`builtin-ops-topology` 运维配置与站点，`builtin-llm-vectordb` 模型服务与向量库文档，`builtin-rdbms-domestic` 达梦、人大金仓等配置与 SQL 转储结构 |
 | 程序分析 `reverse_program` | 9 逆向、17 PE 资源、19 编程、23 Python、25 脚本 | `builtin-pe-elf-cff` PE/ELF/DEX/APK 静态结构、节熵和导入分类，`builtin-crypto-recipes` 短输入已知参数校验 |
 | 加密容器 `crypto_container` | 10 解密、14 容器、28 密码工具 | `builtin-volume-detector` ZIP 加密标记、BitLocker、LUKS 与高熵候选，支持登记复核结论、选定 ZIP 交互解压和独立明文回流 |

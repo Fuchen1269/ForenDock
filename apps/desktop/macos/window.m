@@ -85,6 +85,13 @@
         "const canvas=await wait('.wave-plot canvas');"
         "if(!canvas.width||!canvas.height||!canvas.getAttribute('aria-label')?.includes('1000 Hz'))"
         "throw Error('spectrum');"
+        "query('[data-act=work-tab][data-id=mobile]').click();"
+        "await wait('.mobile-strip article');await wait('.mobile-message');"
+        "query('[data-act=mobile-view][data-id=diff]').click();await wait('.mobile-weak');"
+        "query('[data-act=mobile-view][data-id=history]').click();await wait('.mobile-history');"
+        "query('[data-act=mobile-view][data-id=ledger]').click();query('[data-act=mobile-benchmark]').click();"
+        "const scores=await wait('.mobile-benchmark');"
+        "if(scores.querySelectorAll('tbody tr').length!==5||!scores.textContent.includes('净增 +3'))throw Error('EX-14');"
         "query('#rail [data-id=process]').click();await wait('#page-process .stage.done');"
         "return document.querySelectorAll('#page-process .track').length;";
     [view callAsyncJavaScript:test arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld
@@ -93,7 +100,7 @@
                 fprintf(stderr, "WebKit smoke test failed (%ld)\n", (long)error.code);
                 exit(1);
             }
-            printf("WebKit · native window, local connection, WAV spectrum, DAG and seven tracks OK\n");
+            printf("WebKit · native window, local connection, WAV spectrum, mobile EX-14, DAG and seven tracks OK\n");
             [NSApp terminate:nil];
         }];
 }

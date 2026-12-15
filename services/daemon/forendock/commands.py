@@ -23,6 +23,7 @@ GROUPS = {
     "disk": ("按本案 FAT 目录项的字节偏移提取成员并索引", "disk"),
     "ask-human": ("以本案图片 URI 发起人工协查，wait 默认真，timeout 单位秒", "human.ask"),
     "human": ("查看人工协查及结果", "human"),
+    "mobile": ("移动来源覆盖、消息检索、WAL 历史、多源对账、溯源、裁决、模板、资金精算与五路评测", "mobile"),
     "questions": ("导入或按赛道筛选赛题，每行一题", "questions"),
     "gate": ("复算哈希、北京时间、秒差与金额", "gate"),
     "answer": ("验证或提交答案，规则来自题干，提交时提供来源与方法", "answer"),

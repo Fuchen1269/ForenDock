@@ -653,3 +653,66 @@ button.deploy-node:hover{border-color:var(--accent)}
   .wave-plot footer{margin-top:8px;padding-top:6px}
   .wave-scale{margin:6px 0}
 }
+/* Mobile evidence shares the workbench's independent centre scroll area. */
+.bench-center>.primary-tabs{gap:clamp(10px,1.25vw,21px)}
+.mobile-pane{container-type:inline-size}
+.mobile-nav{display:flex;align-items:center;gap:5px;flex:none;padding:9px 16px;background:white;border-bottom:1px solid var(--line)}
+.mobile-nav>button:not(.ib){flex:1;padding:6px 3px;border-radius:6px;color:var(--mid);font-weight:500;font-size:12.5px;white-space:nowrap}
+.mobile-nav>button:hover{background:var(--muted)}
+.mobile-nav>button[aria-pressed=true]{background:var(--pale);color:var(--accent);font-weight:600}
+.mobile-inventory h3 .ico,.mobile-mapping h3 .ico{color:var(--accent)}
+.mobile-strip{display:flex;align-items:center;gap:8px;overflow-x:auto;padding:9px 0 13px}
+.mobile-strip article{display:grid;gap:4px;flex:0 0 auto;min-width:150px;max-width:260px;background:#fff;border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.mobile-strip article strong{font-size:13px}
+.mobile-strip article .badge,.mobile-strip article strong{max-width:142px;overflow:hidden;text-overflow:ellipsis}
+.mobile-strip article>div{justify-content:space-between}
+.mobile-search,.mobile-mapping{padding:14px;background:white;border:1px solid var(--line);border-radius:10px;margin-bottom:12px}
+.mobile-search{display:grid;gap:10px}
+.mobile-search .form-grid,.mobile-grid{gap:8px}
+.mobile-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+.mobile-search :is(input:not([type=checkbox]),select){font-size:12px;min-height:32px;padding:5px 9px}
+.mobile-search .check{font-size:12px}
+.mobile-caption{font-size:13px;color:var(--mid);margin:14px 1px 9px}
+.mobile-pane .finding,.mobile-trace article{overflow-wrap:anywhere;font-size:13px}
+.mobile-pane .finding>header{gap:7px;align-items:center;margin-bottom:7px}
+.mobile-message footer{gap:5px;justify-content:flex-start;border-top:1px solid var(--line);padding-top:9px;margin-top:10px}
+.mobile-meta,.mobile-path{font-size:12px;color:var(--soft)}
+.mobile-body{white-space:pre-wrap;font-size:14px;line-height:1.7;margin:8px 0;max-height:220px;overflow:auto}
+.mobile-path{margin-top:8px}
+.mobile-detail{font-size:12px;margin:7px 0}
+.mobile-detail summary{color:var(--accent);padding:3px 0}
+.mobile-trace article,.mobile-table,.mobile-field{border-top:1px solid var(--line);padding:10px 0}
+.mobile-trace article{margin-top:10px}
+.mobile-trace[aria-busy=true]{opacity:.6}
+.mobile-pane .readout,.mobile-trace .readout{margin:6px 0;padding:9px 12px;max-height:240px}
+.mobile-summary{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:9px;overflow:hidden;margin-bottom:12px}
+.mobile-summary>div{display:grid;justify-items:center;padding:9px 0;background:white}
+.mobile-summary b{font-size:16px}
+.mobile-summary div:nth-child(2) b,.mobile-total strong{color:var(--accent)}
+.mobile-summary div:nth-child(3) b{color:#b04a32}
+.mobile-summary small{font-size:11px}
+.mobile-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:7px}
+.mobile-key>.mobile-pair{padding-block:8px}
+.mobile-pair>div{padding:9px 11px;background:#f2f8f6;border-radius:6px}
+.mobile-pair>div+div{background:#f1f5fa}
+.mobile-pair pre{max-height:190px;overflow:auto;margin-bottom:6px}
+.mobile-pair .row{gap:5px;justify-content:space-between}
+.mobile-pair>div>div+div,.mobile-proof .mobile-detail>div{border-top:1px solid var(--line);margin-top:7px;padding-top:7px}
+.mobile-field>.notice,.mobile-history .tablewrap,.mobile-preview>.notice,.mobile-benchmark .tablewrap{margin-top:9px}
+.mobile-adjudication{justify-content:space-between}
+.mobile-mapping .end label{flex:1}
+.mobile-total{display:grid;gap:3px;margin:12px 0;padding:12px 14px;border-radius:7px;background:#edf8f4}
+.mobile-total strong{font-size:17px}
+@container (max-width:560px){
+  .mobile-nav{padding:7px 6px;gap:2px;flex-wrap:wrap}
+  .mobile-nav>button:not(.ib){font-size:11.5px;flex:1 0 auto}
+  .mobile-search,.mobile-mapping{padding:10px}
+  .mobile-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .mobile-summary{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .mobile-summary>div{display:flex;justify-content:space-between;align-items:center;padding:5px 9px}
+  .mobile-summary b{order:1;font-size:14px}
+  .mobile-message .spacer{display:none}
+}
+@media(max-width:1170px){
+  .bench .primary-tabs button>.ico{display:none}
+}

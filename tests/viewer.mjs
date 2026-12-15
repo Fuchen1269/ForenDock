@@ -8,7 +8,9 @@ globalThis.location={hash:""}
 globalThis.sessionStorage={getItem:()=>null}
 const build=process.argv[2]||"apps/desktop/dist"
 const {Workbench}=await import(pathToFileURL(resolve(build,"workbench.js")))
-const {Client}=await import(pathToFileURL(resolve(build,"api.js")))
+const {Client,mobileJSON}=await import(pathToFileURL(resolve(build,"api.js")))
+assert.deepEqual(mobileJSON('{"amount":9007199254740993.01,"account":"1.20","index":1}',true),
+  {amount:"9007199254740993.01",account:"1.20",index:1})
 const nextTurn=()=>new Promise(resolve=>setImmediate(resolve))
 const node=(name,size,kind="unknown")=>({name,uri:"vfs://synthetic/"+name,size,kind,area:"raw_evidence"})
 function bench(nodes,api={}){
@@ -80,6 +82,72 @@ function bench(nodes,api={}){
   pending[2].resolve({items:[],next:1})
   await c
   assert.deepEqual(scope.entries,[{type:"web_directive"}])
+}
+
+{
+  // A late page from a closed tab or a suspended case must never replace the current view.
+  const file=node("mobile.csv",2000),pending=[]
+  const work=bench([file],{get:async(method,params,signal)=>{
+    assert.ok(signal instanceof AbortSignal)
+    if(method==="mobile.inventory")return {items:[],next:null,state_version:3}
+    assert.equal(method,"mobile.messages")
+    return new Promise(resolve=>pending.push({resolve,signal,params}))
+  }})
+  const message=JSON.stringify({source_uri:file.uri,app_family:"telegram",user_space:"primary",
+    body_text:"长消息 <tag> 棠",obs_id:"row1",conflicts:[],msg_id:"native",version_tag:"current",
+    locator:{start_line:7}}).replace('"native"',"9007199254740993")
+  const piece=(part,version=3)=>({items:[{row_index:0,part,last:!!part,
+    json:part?message.slice(30):message.slice(0,30)}],next:part?null:1,state_version:version,view:"fused"})
+  work.tab="mobile"
+  const first=work.refresh("tab")
+  await nextTurn()
+  pending[0].resolve(piece(0))
+  await nextTurn()
+  assert.equal(pending[1].params.cursor,1)
+  work.tab="file"
+  assert.ok(pending[1].signal.aborted)
+  pending[1].resolve(piece(1))
+  await first
+  assert.ok(!work.mobile.render().value.includes("长消息"))
+  work.tab="mobile"
+  const second=work.refresh("tab")
+  await nextTurn()
+  work.leave()
+  assert.ok(pending[2].signal.aborted)
+  pending[2].resolve(piece(0))
+  await second
+  assert.equal(pending.length,3)
+  const query=async version=>{
+    const start=pending.length
+    const task=work.act("mobile-search","",{text:"棠",view:"fused"},{})
+    await nextTurn()
+    assert.equal(pending[start].params.text,"棠")
+    pending[start].resolve(piece(0))
+    await nextTurn()
+    pending[start+1].resolve(piece(1,version))
+    await task
+    return work.mobile.render().value
+  }
+  const mixed=await query(4)
+  assert.ok(mixed.includes("移动来源版本已变化")&&!mixed.includes("长消息"))
+  const complete=await query(3)
+  assert.ok(complete.includes("9007199254740993")&&complete.includes("长消息 &lt;tag&gt; 棠"))
+  assert.ok(complete.includes("第 7 行")&&!complete.includes("<tag>"))
+}
+
+{
+  const raw=node("chat.db",4096,"sqlite"),wal=node("chat.db-wal",8192)
+  const origin={source_uri:raw.uri,obs_id:"accepted",locator:{table:"messages",line:3},
+    wal_snapshot:{wal_uri:wal.uri,commit_frame:1,offset:56}}
+  const work=bench([raw,wal],{get:async method=>({next:null,state_version:1,view:"fused",
+    items:method==="mobile.inventory"?[]:[{source_uri:"other",obs_id:"primary",conflicts:["body_text"],
+      body_text:"已裁决",body_source:origin}]})})
+  work.tab="mobile"
+  await work.refresh("tab")
+  assert.ok(work.mobile.render().value.includes("快照末帧 #1"))
+  work.app.action=async action=>assert.equal(action,"pin-ref")
+  await work.act("mobile-pin","0",{},{})
+  assert.deepEqual(work.app.reference,{track:"mobile",uri:wal.uri,offset:56,text:"mobile.trace --obs_id accepted"})
 }
 
 for(const encoding of ["utf-8","utf-16le","utf-16be"]){

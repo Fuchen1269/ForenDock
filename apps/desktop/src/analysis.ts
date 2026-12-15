@@ -11,6 +11,8 @@ const labels:Record<string,string>={
   registry:"注册表",shortcut:"Windows 快捷方式",pdf:"PDF 元数据",office:"文档属性与批注",trailing_data:"尾部附加数据",
   registry_value:"注册表值",registry_run:"启动项",sam_rid:"本地用户 RID",evtx:"事件日志摘要",windows_event:"Windows 事件",
   abx:"Android ABX",android_boot:"启动时间",android_build:"系统属性",android_package:"应用包",ios_file:"iOS 路径还原",ios_backup:"iOS 备份",
+  mobile_app_summary:"移动应用记录汇总",mobile_unknown_queue:"移动应用待解析队列",sqlite_wal_history:"SQLite WAL 提交历史",
+  ios_photos_summary:"iOS 照片资产汇总",plist_typed_summary:"Plist 值类型统计",harmony_kv_summary:"鸿蒙键值与事件汇总",
   harmony_module:"鸿蒙模块",harmony_preferences:"鸿蒙首选项",arkdata:"鸿蒙 ArkData",sqlite_pages:"SQLite 页结构",residual:"删除残留候选",
   llm_service:"模型服务",compose_service:"服务编排",service_link:"服务依赖",prompt:"提示词配置",document:"向量库文档",vector_store:"向量存储",vector_index:"向量索引",
   rdbms:"数据库实例",database:"SQLite 表",sql_dump:"SQL 结构",ledger:"资金流水",startup:"启动项",web:"站点配置",proxy:"反向代理",panel:"宝塔面板",
@@ -27,7 +29,9 @@ const labels:Record<string,string>={
 const kinds:Record<Track,string[]>={
   computer:["model","model_manifest","ollama","local_chat","os","boot_log","connection","shortcut","registry","registry_value",
     "registry_run","sam_rid","evtx","windows_event","office","pdf","disk","filesystem","disk_entry","embedded_signature","review"],
-  mobile:["abx","ios_file","ios_backup","harmony_module","arkdata","residual","sqlite_pages","android_build","android_package","android_boot"],
+  mobile:["abx","mobile_app_summary","mobile_unknown_queue","sqlite_wal_history","ios_file","ios_backup","ios_photos_summary",
+    "plist_typed_summary","harmony_module","harmony_preferences","harmony_kv_summary","arkdata","residual","sqlite_pages",
+    "android_build","android_package","android_boot"],
   server:["service_link","llm_service","compose_service","prompt","document","vector_store","vector_index","rdbms","ledger","panel_site","panel","web","proxy","docker","startup","database","cron","cron_entry","history","history_entry","environment","environment_entry","web_directive"],
   binary_program:["pe","section","imports","elf","apk","dex","network_literals"],
   network_pcap:["capture","traffic_review","http_file","pcap_note","dns","tls_sni","tcp","stream_limit"],
@@ -50,6 +54,14 @@ const fields:Record<string,string>={
   relative_seconds:"相对秒数",network:"隔离网段",vmx:"VMware 方案",overlay:"差分盘",id:"标识",
   directory:"所属目录",configuration:"配置",created:"创建时间",database:"数据库",segments:"分段",provider:"提供方",
   sha256:"SHA-256",path:"逻辑路径",page:"页码",files:"文件数",candidates:"候选数",partial:"部分结果",
+  db_sha256:"主库 SHA-256",wal_sha256:"WAL SHA-256",wal_status:"WAL 状态",verified_commit:"有已验证提交",
+  commits:"提交数",first_comparable_commit:"首个可比提交序号",replayed_commits:"已回放提交数",unverified_frames:"未验证帧数",
+  tier:"恢复层级",commit_index:"提交序号",commit_frame:"提交帧号",page_size:"页大小（字节）",pages:"总页数",free_pages:"自由页数",inspected:"已检查页数",
+  primary_count:"主表记录数",fts_count:"全文索引记录数",fts_supplemental_count:"索引补充数",deduplicated_count:"去重记录数",
+  top_level_count:"顶层消息数",expanded_child_count:"展开子消息数",category_counts:"分类统计",observation_count:"观察记录数",
+  families:"各应用记录数",events:"事件分布",queues:"待解析项分类",fields:"字段名",file:"文件",counts:"类型分布",
+  metadata_only:"仅有元数据",thumbnail_only:"仅有缩略图",full_media_file:"已找到原片",within_20s_strict:"创建后不足 20 秒入库",
+  file_id:"备份文件标识",domain:"备份域",name_verified:"文件名校验通过",member:"归档成员",
   partition:"分区号",cluster:"起始簇",clusters:"簇数",cluster_size:"每簇字节数",data_offset:"数据起点",attributes:"属性位",
   short_name:"短文件名",deferred:"有未自动提取项",invalid_long_name:"长文件名校验失败",command:"命令行",schedule:"调度规则",
   short_name_hex:"短名原始字节",short_name_codepage:"短名码页",short_name_gbk:"GBK 候选",long_name_offsets:"长名目录项偏移",
@@ -88,8 +100,8 @@ function display(value:unknown):string {
   if(typeof value==="object")return Object.entries(value).map(([k,v])=>k+" "+display(v)).join("  /  ")||"—"
   return String(value)
 }
-export function keyValues(obj:Dict,limit=8) {
-  return h`<dl class="facts">${Object.entries(obj).filter(([,v])=>!(typeof v==="string"&&v.startsWith("vfs://"))).slice(0,limit).map(([k,v])=>h`<dt title="${k}">${fields[k]||k}</dt><dd>${display(v)}</dd>`)}</dl>`
+export function keyValues(obj:Dict,limit=8,names:Record<string,string>={}) {
+  return h`<dl class="facts">${Object.entries(obj).filter(([,v])=>!(typeof v==="string"&&v.startsWith("vfs://"))).slice(0,limit).map(([k,v])=>h`<dt title="${k}">${names[k]||fields[k]||k}</dt><dd>${display(v)}</dd>`)}</dl>`
 }
 function grid(data:Dict) {
   const scores=Array.isArray(data.scores)?data.scores.map(Number):[]
@@ -108,6 +120,8 @@ function details(fact:Entity) {
     return h`<div class="row">${badge(directory?"目录":"文件",directory?"":"green")}${on_demand===true&&badge("可按需提取","amber")}</div>${keyValues(rest,14)}`
   }
   if(fact.type==="block_grid") return grid(d)
+  if(fact.type==="sqlite_wal_history"||fact.type==="sqlite_pages")return keyValues(d,14,{frames:"WAL 帧数",events:"历史事件数"})
+  if(fact.type==="mobile_app_summary")return keyValues(d,12)
   if(fact.type==="c2pa") return h`<div class="claim">${Array.isArray(d.actions)&&d.actions.map(a=>h`${badge(a,"green")}${icon("chevron",12)}`)}${badge("签名未验证","amber")}</div>${keyValues({claims:d.claims,sha256:d.sha256})}`
   if(fact.type==="section") return h`<div class="entropy"><b>${d.name}</b><div class="progress"><i style="width:${Number(d.entropy)*12.5}%"></i></div>${d.entropy} / 8</div>${keyValues({offset:d.offset,size:d.size})}`
   if(fact.type==="document"||fact.type==="prompt") return h`<blockquote>${d.review?"此记录需要人工复核":d.text}</blockquote>
@@ -287,12 +301,14 @@ export class Analysis {
   }
   card(e:Entity) {
     const derived=e.data.derived??e.data.mapped_uri
-    const warn=["warning","media_limit","traffic_review","extension_mismatch","review","can_review","can_pending"].includes(e.type)
+    const warn=["warning","media_limit","traffic_review","extension_mismatch","review","can_review","can_pending","mobile_unknown_queue"].includes(e.type)
+      ||e.type==="sqlite_wal_history"&&e.data.partial===true
     return h`<article class="finding ${warn?"hint":""}" data-row="entity" data-index="${this.entries.indexOf(e)}">
       <header><div class="grow"><h3>${warn&&icon("warn",15)}${labels[e.type]||e.type}</h3>
         <button class="source" data-act="fact-source" data-id="${e.id}" title="${e.uri}">${e.relative||e.name} · ${e.line?"行 "+e.line:"0x"+e.offset.toString(16)}</button></div>
         ${ib("fact-pin","钉入黑板","pin",e.id)}${ib("fact-bind","绑定到赛题","evidence",e.id)}${ib("fact-view","查看索引详情","more",e.id)}</header>
       ${details(e)}
+      ${typeof e.data.wal_uri==="string"&&button("open-file","查看关联 WAL","open",e.data.wal_uri,"small subtle")}
       ${typeof derived==="string"&&h`<div class="row">${e.type==="document"&&e.data.derived_line?
         button("fact-document","定位派生文档","open",e.id,"small subtle"):
         button("open-file",e.data.mapped_uri?"打开映射原件":"查看派生件","open",derived,"small subtle")}</div>`}

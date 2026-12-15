@@ -51,6 +51,7 @@
 | 选择的文件 | 操作与核对值 |
 | --- | --- |
 | `metrics.sqlite` | 浏览 `session_stats`，核对 `file_hash`、`token_count` 的值及长中文单元格末尾的「末尾校验 🧭」。 |
+| `mobile/android/chat.sqlite` | 在**移动研判**查看历史与残留，回到原库核对 `messages` 表。用右栏终端的 `mobile template discover --uri @current` 查看候选列。 |
 | `sealed.zip` | 选**解压 ZIP**，在弹窗输入合成样本口令 `FD-Lab-17`。在任务中打开派生的 `ledger.csv`，服务器赛道应有 3 笔已入账流水，净额 `101.25`。 |
 | `campus.raw` | 选**镜像目录**，打开 FAT16 的 `西区 2024 年度报表.csv`。该文件分布在两段簇中，24 笔合计 `30.00`。超过自动提取预算的可用条目可按需提取。 |
 | `computer/Windows/` | 计算机赛道查看 SYSTEM 的 `FD-LAB-17`、SOFTWARE 的构建号 `22631`、SAM 的 RID `1001`。在时间线中核对 `System.evtx` 事件 6005、6006，相差 100 纳秒。 |
@@ -64,7 +65,7 @@
 | 赛道与检索名 | 在演示案中核对 |
 | --- | --- |
 | 计算机 `computer` | FAT 镜像、统信 UOS、麒麟与 Windows Hive、EVTX、文档元数据、文件头和尾部附加数据、GGUF、Safetensors、Ollama 清单及对话库 |
-| 手机 `mobile` | Android ABX 转译、iOS Manifest.db 路径映射、鸿蒙 HAP 清单与 RDB、SQLite 自由页和未分配区候选残留 |
+| 手机 `mobile` | Android ABX 转译、iOS Manifest.db 路径映射与 Plist 类型、鸿蒙 HAP 清单与首选项、RDB、SQLite 自由页和未分配区候选残留 |
 | 服务器 `server` | 宝塔、站点指令、历史与调度记录、部署变量、容器挂载与 Compose 依赖、模型服务、ChromaDB 文档、其他向量库随附导出、达梦和金仓配置、流水核算 |
 | 程序分析 `binary_program` | PE 节表、熵、导入类别和资源，ELF 依赖，APK/DEX 结构与普通常量。全程静态读取 |
 | 网络流量 `network_pcap` | PCAP/PCAPNG 时间与协议统计、DNS、TLS 主机名、HTTP 多对象重组和异常会话线索 |
@@ -89,12 +90,14 @@
 ./fdock report preview
 ./fdock skills list
 ./fdock help sql
+./fdock help mobile
 ```
 
 CLI 与 MCP 共用 [协议契约](packages/protocol/README.md)，返回 `summary`、`data`、`artifact_path`、`hints`。单次 `data` 最多 4,000 个 UTF-8 字节，按 `next` 继续传 `--cursor`。用 `./fdock agent setup codex` 在本案 `agent_sessions/` 下生成宿主配置、引导和技能副本。另支持 `claude-code`、`opencode` 和 `pi`。`./fdock mcp` 通过标准输入输出服务。配置生成不会自动启动模型或传出检材。
 
 **常用操作**
 
+- 在**勘验工作台 → 移动研判**核对应用与分身、消息差异、WAL 提交历史、附件和账本。用 `./fdock mobile inventory` 列出来源，再按[三端应用证据](skills/mobile-tri-os/SKILL.md)追溯字段。来源或裁决变更后，标为「已过期 · 待复核」的赛题需复核并重新提交才能导出。
 - 在右栏终端输入 `search --uri @current`、`timeline --uri @current` 或 `schema @current`。`@current` 指向当时选中的本案文件，只用于工作台的 URI 参数。翻页沿用原查询，方向键可回看当前会话最近 40 条成功命令。宿主设置可分别复制会话目录和启动命令。
 - 在系统终端执行 `./fdock analyze detail <实体ID>`，后续页传 `--cursor <next>`。拼接各页 `data.text` 可还原已索引的单条 JSON。工作台可直接点**分页查看索引全文**。
 - 用 `./fdock disk extract <镜像URI> <目录项偏移> --wait` 提取镜像内选定文件。偏移取自 `disk_entry`，接受十进制或 `0x` 十六进制字节数。

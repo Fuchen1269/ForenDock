@@ -144,7 +144,7 @@ def _publish(ctx, batch, *, history=(), wal_summary=None):
     archived = []
     for i, record in enumerate(history):
         committed = record.get("tier") == "committed_wal_history"
-        loc = {k: record[k] for k in ("table", "key", "commit_index", "commit_frame", "page", "byte_range",
+        loc = {k: record[k] for k in ("table", "key", "commit_index", "first_frame", "commit_frame", "page", "byte_range",
                                       "byte_ranges", "region", "offset", "frame") if k in record}
         if wal_summary and record["region"].startswith("wal_"):
             loc["wal_uri"] = wal_summary["wal_uri"]
@@ -202,6 +202,8 @@ def _database(ctx, batch, on_snapshot, scan_pages):
         # Never present a verified prefix of a damaged WAL as a current chat.
         if not group.info["partial"]:
             group.advance(len(group.info["commits"]))
+            if wal and group.index:
+                batch.context["wal_snapshot"] = dict(wal_uri=wal["uri"], **group.commit_location(group.index))
             with group.connection() as db:
                 info = snapshot_schema(db)
                 ctx.add("server", "database", info)

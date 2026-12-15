@@ -163,7 +163,8 @@ def table_page(path, table, offset=0, limit=50):
     with database(path) as (db, tables, _):
         if table not in tables:
             raise Fault("表不在只读清单")
-        cursor = db.execute(f"SELECT * FROM {quote_name(table)} LIMIT ? OFFSET ?", (limit+1, offset))
+        # Match the table scan used to assign mobile evidence line numbers.
+        cursor = db.execute(f"SELECT * FROM {quote_name(table)} NOT INDEXED LIMIT ? OFFSET ?", (limit+1, offset))
         rows = cursor.fetchall()
         return {"columns": [c[0] for c in cursor.description], "rows": rows[:limit],
                 "next": offset + limit if len(rows) > limit else None}

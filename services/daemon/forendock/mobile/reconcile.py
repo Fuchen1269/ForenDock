@@ -214,6 +214,7 @@ class _Record:
     chain: str
     outside: bool = False
     weak: str | None = None
+    rejection: dict | None = None
     blocked: set = field(default_factory=set)
 
     @property
@@ -225,7 +226,10 @@ class _Record:
         return (*self.base, self.version)
 
     def ref(self):
-        return {k: self.row.get(k) for k in ("source_uri", "run_id", "obs_id", "source_role", "locator")}
+        ref = {k: self.row.get(k) for k in ("source_uri", "run_id", "obs_id", "source_role", "locator")}
+        if self.row.get("wal_snapshot") and self.version == "current":
+            ref["wal_snapshot"] = self.row["wal_snapshot"]
+        return ref
 
     def candidate(self, name):
         detail = self.details.get(name, {})
@@ -277,7 +281,11 @@ def _by_observation(items):
 def _select(store, uris):
     if uris is None:
         return None
-    return {store.ws.node(uri)["uri"] for uri in ([uris] if isinstance(uris, str) else uris)}
+    if isinstance(uris, str):
+        uris = [uris]
+    if not isinstance(uris, (list, tuple, set, frozenset)) or any(not isinstance(uri, str) for uri in uris):
+        raise Fault("请指定本案移动来源")
+    return {store.ws.node(uri)["uri"] for uri in uris}
 
 
 class _Evidence:
@@ -303,7 +311,7 @@ class _Evidence:
             self.attachments = read(store.attachments)
             self.relations = read(store.relations)
         aliases = {}
-        rejected = set()
+        rejected = {}
         for target, choice in self.decisions.items():
             source = choice.get("source_uri")
             if choice["action"] == "confirm_mapping":
@@ -311,9 +319,9 @@ class _Evidence:
                 aliases[alias] = choice.get("value")
             elif choice["action"] == "reject_merge":
                 if target.startswith("mobile:"):
-                    rejected.add(":".join(target.split(":", 2)[:2]))
+                    rejected[":".join(target.split(":", 2)[:2])] = choice
                 else:
-                    rejected.add((source, target) if source and source != target else target)
+                    rejected[(source, target) if source and source != target else target] = choice
         aliases.update(mappings or {})
         attachments = _by_observation(self.attachments)
         chains = _chains(self.sources)
@@ -381,9 +389,12 @@ class _Evidence:
                 rec.weak = "missing_native_id"
             elif any(e.get("error") in ID_ERRORS for e in errors):
                 rec.weak = "identity_mismatch"
-            if rejected.intersection((obs, uri, row.get("namespace"), (uri, obs), (uri, row.get("namespace")),
-                                      _token(rec.key))):
-                rec.weak = "reject_merge"
+            if rejected:
+                targets = (obs, uri, row.get("namespace"), (uri, obs), (uri, row.get("namespace")), _token(rec.key))
+                rec.rejection = max((rejected[k] for k in targets if k in rejected),
+                                    key=lambda choice: choice["version"], default=None)
+                if rec.rejection:
+                    rec.weak = "reject_merge"
             self.records.append(rec)
         self.groups = defaultdict(list)
         for rec in self.records:
@@ -398,9 +409,10 @@ class _Evidence:
                     rec.version += f"@{suffix}"
                     self.groups[rec.key].append(rec)
         for key, group in list(self.groups.items()):
-            if _token(key) in rejected:
+            if rejection := rejected.get(_token(key)):
                 for rec in self.groups.pop(key):
                     rec.weak = "reject_merge"
+                    rec.rejection = rejection
             else:
                 _check_cards(group)
         self.columns = defaultdict(set)
@@ -561,7 +573,10 @@ def compare_sources(store, *, left_uris=None, right_uris=None, app_family=None, 
                 and not all(_outside(sources[uri], rec.row) for uri in comparable)):
             rec.weak = "unmapped_chat"
         if rec.weak:
-            weak.append(dict(side=side, reason=rec.weak, observation=rec.row))
+            candidate = dict(side=side, reason=rec.weak, observation=rec.row)
+            if rec.rejection:
+                candidate["target_id"] = rec.rejection["target_id"]
+            weak.append(candidate)
     for key, rows in evidence.groups.items():
         group = [r for r in rows if not r.weak and r.uri in participants]
         if not group:
@@ -612,8 +627,8 @@ def compare_sources(store, *, left_uris=None, right_uris=None, app_family=None, 
 def _fuse(evidence, group):
     first = group[0]
     result = _summary(group)
-    result.update({k: first.row.get(k) for k in ("obs_id", "device", "app_family", "user_space", "namespace",
-                                                "source_uri", "source_role", "record_status", "locator")})
+    result.update(first.ref())
+    result.update({k: first.row.get(k) for k in ("device", "app_family", "user_space", "namespace", "record_status")})
     fields, candidates, decisions, conflicts = {}, {}, {}, []
     for name in sorted({k for rec in group for k in rec.values}):
         records = [rec for rec in group if rec.has(name)]
@@ -630,6 +645,15 @@ def _fuse(evidence, group):
             if decision:
                 fields[name] = decision["value"]
                 decisions[name] = decision
+        # Keep the group identity stable, but cite the record supporting the displayed text.
+        if name == "body_text" and name in fields:
+            preferred = decisions.get(name, {}).get("source_uri")
+            matches = [r for r in records if r.values[name] == fields[name]]
+            origin = next((r for r in matches if r.uri == preferred), matches[0])
+            location = origin.candidate(name)["locator"] or {}
+            # A template can read the body from a joined table.
+            if origin is not first or location.get("table") != (first.row.get("locator") or {}).get("table"):
+                result["body_source"] = dict(origin.ref(), locator=location)
     result.update({k: fields.get(k) for k in FIELDS})
     result.update(fields=fields, candidates=candidates, conflicts=conflicts, adjudications=decisions,
                   weak_reason=first.weak)
@@ -647,16 +671,32 @@ def fused_view(store, *, view="fused", app_family=None, user_space=None, chat_id
     return [_fuse(evidence, group) for group in groups]
 
 
-def decision_sources(store, target_id):
+def decision_sources(store, target_id, source_uri=None, *, revert=False):
     """Resolve the durable target shown in a diff even when no particular side was selected."""
+    if revert:
+        # A rejected merge no longer has a live group. Its active decision
+        # retains the exact case-local sources that the undo must invalidate.
+        decision = _active(store.decisions(target_id)).get(target_id)
+        if not decision or not (decision.get("source_uris") or decision.get("source_uri")):
+            raise Fault("本案没有可撤销的移动裁决")
+        return decision.get("source_uris") or [decision["source_uri"]]
     if target_id.startswith("vfs://"):
-        return [target_id]
+        return [s["source_uri"] for s in store.sources(source_uri=target_id)]
     if target_id.startswith("mobile:"):
         data = _Evidence(store, include_history=True)
-        return [r.uri for key, group in data.groups.items()
-                if target_id == _token(key) or target_id.startswith(_token(key) + ":") for r in group]
-    # Observation IDs are resolved by MobileStore, which also checks ambiguity.
-    return list(dict.fromkeys(r["source_uri"] for r in store.observations() if target_id == r.get("namespace")))
+        for key, group in data.groups.items():
+            token = _token(key)
+            if target_id == token or (target_id.startswith(token + ":")
+                                      and any(target_id[len(token)+1:] in r.values for r in group)):
+                return list(dict.fromkeys(r.uri for r in group))
+        return []
+    observations = store.observations(obs_id=target_id, source_uri=source_uri, limit=2)
+    if len(observations) > 1:
+        raise Fault("观察编号对应多个来源，请指定裁决来源")
+    if observations:
+        return [observations[0]["source_uri"]]
+    return list(dict.fromkeys(r["source_uri"] for r in store.observations(source_uri=source_uri)
+                              if target_id == r.get("namespace")))
 
 
 def _related(evidence, selected):
@@ -728,6 +768,9 @@ def trace_evidence(store, *, obs_id=None, field=None, attachment_sha256=None, ch
     if attachment_sha256 is not None and not _sha(attachment_sha256):
         raise Fault("请使用完整的附件 SHA-256")
     data = _Evidence(store, include_history=True)
+    if (obs_id is not None and not any(r.row["obs_id"] == obs_id for r in data.records)
+            and not any(event["obs_id"] == obs_id for events in data.history.values() for event in events)):
+        raise Fault("观察编号未登记或不属于本案当前来源")
     matched = [a for a in data.attachments if attachment_sha256 is None
                or _sha(a.get("sha256")) == _sha(attachment_sha256)]
     refs = {(a["run_id"], a.get("obs_id")) for a in matched}

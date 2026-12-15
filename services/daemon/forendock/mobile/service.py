@@ -1,6 +1,8 @@
-"""Bounded mobile control-plane operations. RPC registration belongs to the desktop integration."""
+"""Bounded mobile control-plane operations on the active case."""
 from __future__ import annotations
 
+import os
+from functools import partialmethod
 from itertools import chain, islice
 from pathlib import Path
 
@@ -50,10 +52,11 @@ def _sections(doc, keys):
 
 def _message(item):
     # Full candidates and raw objects are accessible through trace(obs_id).
-    names = ("target_id", "obs_id", "source_uri", "source_role", "device", "user_space", "app_family",
+    names = ("target_id", "obs_id", "source_uri", "source_role", "locator", "device", "user_space", "app_family",
              "namespace", "chat_id", "msg_id", "version_tag", "record_status", "event_type", "sender_id",
              "sender_name", "sent_ts", "sent_ns", "edit_ts", "body_text", "reply_to_msg_id", "url", "card_title",
-             "attachment", "weak_reason", "conflicts", "adjudications", "independent_source_count")
+             "attachment", "body_source", "wal_snapshot", "weak_reason", "conflicts", "adjudications",
+             "independent_source_count")
     return {k: item[k] for k in names if item.get(k) is not None}
 
 
@@ -121,11 +124,13 @@ class MobileService:
         return _page("移动消息与证据引用", rows(), cursor, state_version=version, view=view, incomplete_index=busy)
 
     def history(self, uri=None, table=None, tier=None, cursor=0):
-        rows = self.store.observations(source_uri=uri)
+        with self.ws.lock:
+            version = self.store.version()
+            rows = self.store.observations(source_uri=uri)
         return _page("已提交历史与分级残留", (r for r in rows if (
             r.get("tier") or r.get("version_tag", "current") != "current" or r.get("source_kind") == "wal_history")
             and (table is None or r.get("table", r.get("locator", {}).get("table")) == table)
-            and (tier is None or r.get("tier") == tier)), cursor)
+            and (tier is None or r.get("tier") == tier)), cursor, state_version=version)
 
     def diff(self, left_uri=None, right_uri=None, app_family=None, user_space=None, chat_id=None,
              status=None, include_history=False, cursor=0):
@@ -153,13 +158,18 @@ class MobileService:
         return _page("逐键逐字段对账", rows(), cursor, summary=comparison["summary"], state_version=version)
 
     def trace(self, obs_id=None, field=None, attachment_sha256=None, chat_id=None, msg_id=None, cursor=0):
-        trace = trace_evidence(self.store, obs_id=obs_id, field=field, attachment_sha256=attachment_sha256,
-                               chat_id=chat_id, msg_id=msg_id)
+        with self.ws.lock:
+            version = self.store.version()
+            trace = trace_evidence(self.store, obs_id=obs_id, field=field, attachment_sha256=attachment_sha256,
+                                   chat_id=chat_id, msg_id=msg_id)
         names = ("missing", "occurrences", "history", "relations", "related", "attachments", "unknowns", "excluded")
-        return _page("移动证据与缺失原因", _sections(trace, names), cursor,
+        return _page("移动证据与缺失原因", _sections(trace, names), cursor, state_version=version,
                      **{k: v for k, v in trace.items() if k not in names})
 
-    def decide(self, target_id, action, reason, expected_version, source_uri=None, value=None, note=""):
+    def decide(self, target_id, action, reason, expected_version, source_uri=None, value=None, note="", mapping=None,
+               *, registered_only=False):
+        if value is None:
+            value = mapping
         if (not isinstance(target_id, str) or not target_id.strip() or not isinstance(reason, str)
                 or not reason.strip() or action not in ("accept", "accept_value", "reject_merge", "confirm_mapping", "revert")):
             raise Fault("请指定裁决目标、动作与依据")
@@ -167,10 +177,21 @@ class MobileService:
             alias = value.get("canonical_namespace", value.get("namespace")) if isinstance(value, dict) else value
             if not isinstance(alias, str) or not alias.strip():
                 raise Fault("请提供已确认的命名空间")
+            if isinstance(value, dict):
+                for key in ("chat_id", "msg_id"):
+                    if key in value and (type(value[key]) not in (str, int) or not str(value[key]).strip()):
+                        raise Fault("映射中的会话和消息编号须为整数或非空文本")
         with self.ws.transaction():
-            refs = decision_sources(self.store, target_id) if not source_uri or target_id.startswith("mobile:") else []
-            if target_id.startswith("mobile:") and not refs and action != "revert":
+            if type(expected_version) is not int or expected_version != self.store.version():
+                raise Fault("移动研判版本已更新，请重新核对")
+            if source_uri is not None:
+                source_uri = self.ws.node(source_uri)["uri"]
+            refs = decision_sources(self.store, target_id, source_uri, revert=action == "revert")
+            # Only direct Python callers can attach a free-form label to an explicit source.
+            if not refs and (registered_only or not source_uri or target_id.startswith(("mobile:", "vfs://"))):
                 raise Fault("移动裁决目标已变化，请重新核对")
+            if source_uri is not None and refs and source_uri not in refs:
+                raise Fault("采纳来源与移动裁决目标不符")
             if action in ("accept", "accept_value") and len(set(refs)) > 1 and source_uri is None and value is None:
                 raise Fault("多来源裁决须指定采纳值或来源")
             decision = self.store.decide(target_id, action, reason, expected_version, source_uri=source_uri,
@@ -181,6 +202,8 @@ class MobileService:
             else:
                 data["detail_stored"] = True
             return result("已登记移动裁决", data)
+
+    decide_rpc = partialmethod(decide, registered_only=True)
 
     def _group(self, uri):
         if not uri:
@@ -194,13 +217,14 @@ class MobileService:
             if node["source"]:
                 refs = self.ws.db.execute("SELECT * FROM nodes WHERE source=? AND is_current=1", (node["source"],))
             else:
-                prefix = str(Path(node["path"]).parent) + "/"
+                prefix = str(Path(node["path"]).parent / "_")[:-1]
+                upper = prefix[:-1] + chr(ord(os.sep) + 1)
                 refs = self.ws.db.execute("""SELECT * FROM nodes WHERE area='raw_evidence' AND is_current=1
-                                          AND path>=? AND path<?""", (prefix, prefix[:-1] + "0"))
+                                          AND path>=? AND path<?""", (prefix, upper))
             files = [dict(r) for r in refs if r["uri"] != node["uri"]]
         return node, files
 
-    def template(self, action, uri=None, name=None, rule=None, expected_version=None, cursor=0):
+    def template(self, action, uri=None, name=None, rule=None, expected_version=None, cursor=0, rollback_version=None):
         if action in ("discover", "preview"):
             node, files = self._group(uri)
             wal = wal_companion(node, files)
@@ -223,13 +247,17 @@ class MobileService:
             if type(expected_version) is not int or self.store.version() != expected_version:
                 raise Fault("移动研判版本已更新，请重新核对")
             if action == "save":
+                if uri is not None:
+                    self.ws.resolve(uri)
                 revision = custom_rules.save_template(self.store, rule, expected_version)
                 return result("已保存映射模板", dict(name=revision["name"], version=revision["version"]))
             if not name:
                 raise Fault("请指定已保存的模板名称")
             if action == "rollback":
                 revisions = self.store.templates(name, history=True)
-                version = rule.get("version") if isinstance(rule, dict) else rule
+                version = rollback_version
+                if version is None:
+                    version = rule.get("version") if isinstance(rule, dict) else rule
                 if version is None and len(revisions) > 1:
                     version = revisions[-2]["version"]
                 custom_rules.rollback_template(self.store, name, version, expected_version)
@@ -253,9 +281,19 @@ class MobileService:
         response = _page("移动资金核算与逐笔凭证", _sections(proof, sections), cursor, proof=key,
                          counts={k: len(proof[k]) for k in sections},
                          **{k: v for k, v in proof.items() if k not in sections})
-        if not cursor:
-            with self.ws.transaction():
-                self.ws.put("mobile_ledger", key, proof)
+        with self.ws.lock:
+            for entry in entries:
+                # Keep free-text sources verbatim. Explicit evidence references
+                # must resolve in this case before a proof can cite them.
+                for field in ("uri", "source_uri"):
+                    uri = entry.get(field)
+                    if uri is not None:
+                        if not isinstance(uri, str):
+                            raise Fault("账目来源须为本案检材指针")
+                        self.ws.resolve(uri)
+            if not cursor:
+                with self.ws.transaction():
+                    self.ws.put("mobile_ledger", key, proof)
         return response
 
     def benchmark(self, dataset=None, truth=None, tool_a=None, tool_b=None, native_n=None, fused_f=None,

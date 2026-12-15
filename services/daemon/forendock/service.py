@@ -8,6 +8,7 @@ from .reports import Reports
 from .engine import ProcessingCore
 from .settings import SettingsCenter
 from .microtools import Microtools
+from .mobile.service import MobileService
 from .gate import AnswerGate
 from .native.database import DatabaseService
 from .protocol import Fault, validate
@@ -23,6 +24,7 @@ class Service:
         self.board = Blackboard(self.ws)
         self.tools = ToolHub(self.ws, settings=self.settings, **tool_options)
         self.engine = ProcessingCore(self.ws, self.board, self.settings, watch, tools=self.tools)
+        self.mobile = MobileService(self.ws, self.engine)
         self.database = DatabaseService(self.ws)
         self.gate = AnswerGate(self.ws, self.engine.file_hash)
         self.vm = Simulation(self.ws, self.tools)
@@ -75,6 +77,15 @@ class Service:
             "analysis.search": self.engine.index.search,
             "analysis.detail": self.engine.index.detail,
             "analysis.timeline": self.engine.index.timeline.search,
+            "mobile.inventory": self.mobile.inventory,
+            "mobile.messages": self.mobile.messages,
+            "mobile.history": self.mobile.history,
+            "mobile.diff": self.mobile.diff,
+            "mobile.trace": self.mobile.trace,
+            "mobile.decide": self.mobile.decide_rpc,
+            "mobile.template": self.mobile.template,
+            "mobile.ledger": self.mobile.ledger,
+            "mobile.benchmark": self.mobile.benchmark,
             "sql.schema": self.database.describe,
             "sql.query": self.database.query,
             "sql.finance": self.database.finance,
