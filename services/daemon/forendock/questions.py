@@ -7,6 +7,7 @@ from .board import clean_note
 from .entities import TRACKS
 from .gate import epoch, fullmatch
 from .evidence import companions, entity_location, lineage, location
+from .mobile.invalidation import invalidate_stale_questions, mobile_snapshot
 from .protocol import Fault, encode, result
 from .workspace import key, now
 
@@ -189,16 +190,20 @@ class Questions:
                   "source_sha256": raw["sha256"], "location": locator, "accepted": True}
         with self.ws.transaction():
             latest = self.ws.require("question", qid)
-            if latest.get("answer_id") != q.get("answer_id"):
+            if (latest.get("answer_id") != q.get("answer_id")
+                    or latest.get("stale_reason") != q.get("stale_reason")):
                 raise Fault("本题已被其他会话更新，请刷新")
             if latest["state"] == "WAITING_HUMAN":
                 raise Fault("请先完成本题人工协查")
             self.ws.resolve(node["uri"])
             if links := companions(self.ws, node, entity):
                 answer["related"] = links
+            if snapshot := mobile_snapshot(self.ws, latest, answer):
+                answer["mobile_snapshot"] = snapshot
             if len(encode(answer)) > 3550:
                 raise Fault("答题摘要过长，请精简参数或命令摘要")
             latest.update(state="SUBMITTED", answer_id=answer["id"], value=value)
+            latest.pop("stale_reason", None)
             self.ws.put("answer", answer["id"], answer)
             self.ws.put("question", qid, latest)
             self.ws.emit("GATE_UPDATED", {"qid": qid, "answer_id": answer["id"], "state": "SUBMITTED"})

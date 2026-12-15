@@ -119,7 +119,9 @@ class Timeline:
         sql = """SELECT t.*,n.name,n.relative,e.kind,json_extract(e.body,'$.offset') AS offset,
                  json_extract(e.body,'$.line') AS line
                  FROM clock_events t JOIN nodes n ON t.uri=n.uri JOIN entities e ON e.id=t.entity WHERE """
-        sql += " AND ".join(conditions) + " ORDER BY t.sec,t.nano,t.entity,t.field LIMIT 51 OFFSET ?"
+        # Entity IDs incorporate a random case identity. Break simultaneous
+        # events by stable evidence attributes before the case-local ID.
+        sql += " AND ".join(conditions) + " ORDER BY t.sec,t.nano,e.kind,n.relative,t.field,t.entity LIMIT 51 OFFSET ?"
         zone = self.settings.current()["timezone"]
         with self.ws.lock:
             rows = self.ws.db.execute(sql, [*args, cursor]).fetchall()

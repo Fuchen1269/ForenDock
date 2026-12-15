@@ -16,6 +16,7 @@ from . import analyzers
 from .dependencies import AnalysisGraph, check_rollback_journal, wal_companion
 from .entities import AnalysisContext, EntityIndex
 from .microtools import HASHES, checksum
+from .mobile.invalidation import invalidate_stale_questions
 from .native.headers import examine
 from .native.archives import zip_members
 from .native.fat import scan as scan_fat
@@ -649,6 +650,10 @@ class ProcessingCore:
             finish("analyze")
             check()
             progress("publish", total, 98, True)
+            # Retirement can invalidate the old run even when an unsupported
+            # replacement produced no mobile publication callback.
+            if self.ws.get("mobile_meta", "state_version"):
+                invalidate_stale_questions(self.ws)
             self.index.refresh()
             dirty = False
             finish("publish")

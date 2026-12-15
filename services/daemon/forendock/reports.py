@@ -4,6 +4,7 @@ import io
 import re
 
 from .native.database import check_sidecars
+from .mobile.invalidation import stale_reason
 from .protocol import Fault, encode, result
 from .evidence import companions, lineage
 from .workspace import atomic_write
@@ -41,9 +42,12 @@ class Reports:
 
     def snapshot(self, strict=False):
         pairs = []
+        checked_runs = {}
         with self.ws.lock:
             for q in self.ws.docs("question"):
                 answer = self.ws.require("answer", q["answer_id"]) if "answer_id" in q else None
+                if strict and (reason := stale_reason(self.ws, q, answer or {}, checked_runs=checked_runs)):
+                    raise Fault(f"{q['qid']} 已过期（STALE），{reason}，请复核后重新提交")
                 if strict and answer:
                     nodes = lineage(self.ws, answer["uri"])
                     if nodes[0]["sha256"] != answer["sha256"] or nodes[-1]["sha256"] != answer["source_sha256"]:
@@ -98,7 +102,7 @@ class Reports:
         return " · ".join(parts)
 
     def markdown(self, pairs):
-        submitted = sum(1 for _, answer in pairs if answer)
+        submitted = sum(1 for q, answer in pairs if answer and not q.get("stale_reason"))
         out = ["# 证枢 · 竞赛解题记录", "", f"案件 {inline(self.ws.root.name)}", "",
                f"已提交 {submitted} / {len(pairs)} 题。时间记录使用 UTC，文件偏移从 0 开始，行号从 1 开始。", ""]
         for q, a in pairs:
@@ -106,11 +110,15 @@ class Reports:
             if not a:
                 out.extend(["等待人工协查" if q["state"] == "WAITING_HUMAN" else "待作答", ""])
                 continue
-            out.extend(["**门禁通过**", "", literal(a["value"]), "",
+            status = ("**已过期（STALE）** " + inline(q["stale_reason"]) + "，请复核后重新提交"
+                      if q.get("stale_reason") else "**门禁通过**")
+            out.extend([status, "", literal(a["value"]), "",
                         "本次提交 " + a["ts"] + " · " + a["id"], "",
                         "解析方法或操作记录", "", literal(a["command"]), "",
                         "位置与门禁规则", "", literal(encode({"location": a["location"], "rule": a["rule"],
                                                      "entity": a["entity"]}).decode()), ""])
+            if "mobile_snapshot" in a:
+                out.extend(["移动来源与裁决快照", "", literal(encode(a["mobile_snapshot"]).decode()), ""])
             if position := self.blf_position(a):
                 out.extend(["BLF 帧位置", "", literal(position), ""])
             if a["rule"].get("proof"):
@@ -137,7 +145,7 @@ class Reports:
     def preview(self, cursor=0):
         pairs = self.snapshot()
         return result("解题记录预览", preview(self.markdown(pairs), cursor, total=len(pairs),
-                                           completed=sum(bool(a) for _, a in pairs)))
+                                           completed=sum(1 for q, a in pairs if a and not q.get("stale_reason"))))
 
     def render(self, pairs, format):
         if format not in ("md", "json", "csv", "txt"):

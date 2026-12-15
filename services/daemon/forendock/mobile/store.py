@@ -7,7 +7,7 @@ import sqlite3
 from contextlib import contextmanager
 
 from ..protocol import Fault, encode
-from ..workspace import now
+from ..workspace import canonical, now
 from .context import classify_source
 
 
@@ -130,14 +130,26 @@ class MobileStore:
                     inputs_sha256=None, field_values=(), attachments=(), unknowns=(), relations=(),
                     summary=None, check=None):
         """Atomically activate a complete batch. Detail rows may cite a zero-based obs_index or obs_id."""
+        from .invalidation import invalidate_stale_questions
+
         check = check or (lambda: None)
         with self._write():
             check()
             main = self._current_node(node)
             uri = main["uri"]
             others = sorted((self._current_node(f) for f in files), key=lambda n: n["uri"])
+            parent = main["source"]
+            if not parent and (context or {}).get("parent_uri"):
+                # A separately imported screenshot/export can cite a registered upstream report.
+                upstream = self._current_node({"uri": context["parent_uri"]})
+                parent = upstream["uri"]
+                if parent == uri:
+                    raise Fault("来源不能作为自己的上游")
+                if all(ref["uri"] != parent for ref in others):
+                    others.append(upstream)
+                    others.sort(key=lambda n: n["uri"])
             context = dict({**classify_source(main, others), **(context or {})}, source_uri=uri,
-                           sha256=main["sha256"], relative=main["relative"], parent_uri=main["source"])
+                           sha256=main["sha256"], relative=main["relative"], parent_uri=parent)
             inputs = [dict(uri=n["uri"], sha256=n["sha256"],
                            role=(context if n is main else classify_source(n))["source_role"])
                       for n in [main, *others]]
@@ -169,6 +181,10 @@ class MobileStore:
             self.db.execute("UPDATE mobile_runs SET active=0 WHERE source_uri=? AND active=1", (uri,))
             self.db.execute("UPDATE mobile_runs SET active=1 WHERE run_id=?", (run_id,))
             self._advance(self.version())
+            # Replacing a file at its registered path gives it a new VFS identity.
+            replaced = [r[0] for r in self.db.execute(
+                "SELECT uri FROM nodes WHERE path=? AND is_current=0", (main["path"],))]
+            invalidate_stale_questions(self.ws, changed_uris=[uri, *replaced])
             return dict(run, active=True)
 
     def _rows(self, table, *, source_uri=None, run_id=None, obs_id=None, query="", history=False,
@@ -252,18 +268,51 @@ class MobileStore:
         return self._rows("relations", **filters)
 
     def decide(self, target_id, action, reason, expected_version, **metadata):
+        from .invalidation import invalidate_stale_questions
+
         with self._write():
-            source = metadata.get("source_uri")
+            if not isinstance(target_id, str) or not target_id:
+                raise Fault("移动裁决目标无效")
+            sources = metadata.get("source_uris", [])
+            if not isinstance(sources, (tuple, list)) or any(not isinstance(u, str) for u in sources):
+                raise Fault("移动裁决来源无效")
+            sources = list(sources)
+            if metadata.get("source_uri") is not None:
+                if not isinstance(metadata["source_uri"], str):
+                    raise Fault("移动裁决来源无效")
+                sources.insert(0, metadata["source_uri"])
             if target_id.startswith("vfs://"):
-                self.ws.resolve(target_id)
-                source = source or target_id
+                sources.append(target_id)
+            if action == "revert":
+                prior = self.db.execute("""SELECT body FROM mobile_decisions WHERE target_id=?
+                    ORDER BY version DESC LIMIT 1""", (target_id,)).fetchone()
+                if prior:
+                    old = json.loads(prior[0])
+                    sources.extend(old.get("source_uris", []))
+                    if old.get("source_uri"):
+                        sources.append(old["source_uri"])
+            if not sources:
+                # Direct store users can name a single observation. Its id is
+                # guaranteed unique only within a run, so never guess on ties.
+                sources = [r[0] for r in self.db.execute(f"""SELECT r.source_uri FROM mobile_runs r
+                    JOIN nodes n ON n.uri=r.source_uri
+                    JOIN mobile_observations o ON o.run_id=r.run_id AND o.obs_id=?
+                    WHERE {CURRENT} LIMIT 2""", (target_id,))]
+                if len(sources) > 1:
+                    raise Fault("观察编号对应多个来源，请指定裁决来源")
+            sources = list(dict.fromkeys(canonical(u) for u in sources))
+            for uri in sources:
+                self.ws.resolve(uri)
+            source = sources[0] if sources else None
             if source is not None:
-                self.ws.resolve(source)
                 metadata["source_uri"] = source
+            if len(sources) > 1 or "source_uris" in metadata:
+                metadata["source_uris"] = sources
             version = self._advance(expected_version)
             item = dict(metadata, target_id=target_id, action=action, reason=reason, version=version, created=now())
             self.db.execute("INSERT INTO mobile_decisions VALUES(?,?,?,?)",
                             (version, target_id, source, encode(item).decode()))
+            invalidate_stale_questions(self.ws, changed_uris=sources, changed_targets=[target_id])
             return item
 
     def decisions(self, target_id=None, *, history=False):

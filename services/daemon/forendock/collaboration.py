@@ -59,7 +59,8 @@ class Collaboration:
         self.ws.emit("HUMAN_RESOLVED" if completed else "ASK_HUMAN_VISION", doc)
         if doc.get("qid"):
             q = self.ws.require("question", doc["qid"])
-            q["state"] = ("SUBMITTED" if q.get("answer_id") else "OPEN") if completed else "WAITING_HUMAN"
+            restored = "STALE" if q.get("stale_reason") else "SUBMITTED" if q.get("answer_id") else "OPEN"
+            q["state"] = restored if completed else "WAITING_HUMAN"
             self.ws.put("question", q["qid"], q)
             self.ws.emit("QUESTIONS_CHANGED", {"qid": q["qid"], "state": q["state"]})
 
