@@ -101,6 +101,43 @@ def publish_build(staged):
         raise
 
 
+def check_demo_index(db, case, catalog):
+    """Check facts from the actual packaged daemon and one complete derivation chain."""
+    def facts(name, kind):
+        return [json.loads(row[0])["data"] for row in db.execute(
+            """SELECT e.body FROM entities e JOIN nodes n USING(uri)
+               WHERE n.is_current=1 AND n.name=? AND e.kind=? ORDER BY e.rowid""", (name, kind))]
+
+    raw = dict(db.execute("SELECT relative,sha256 FROM nodes WHERE area='raw_evidence' AND is_current=1"))
+    assert raw == catalog, "演示检材与包内清单不符"
+    assert db.execute("SELECT COUNT(DISTINCT track) FROM entities").fetchone()[0] == 7
+    assert db.execute("SELECT COUNT(*) FROM docs WHERE topic='question'").fetchone()[0] == 8
+    assert not db.execute("SELECT 1 FROM entities WHERE kind='warning'").fetchone()
+    assert [r["event_id"] for r in facts("System.evtx", "windows_event")] == [6005, 6006]
+    assert any(r["rid"] == 1001 for r in facts("SAM", "sam_rid"))
+    can, = facts("trace.blf", "can_summary")
+    assert (can["frames"], can["window_frames"], can["trigger"]) == (13, 11, "6.123456789")
+    assert len(facts("trace.blf", "edr")) == 11
+    sound, = facts("bands.wav", "audio")
+    assert (sound["channels"], sound["sample_rate"], sound["duration"]) == (2, 8000, 4)
+    assert not db.execute("""SELECT 1 FROM nodes n JOIN nodes s ON s.uri=n.source
+                             WHERE s.name='sealed.zip'""").fetchone()
+    volume, = facts("campus.raw", "filesystem")
+    assert volume["format"] == "FAT16"
+    report, = [f for f in facts("campus.raw", "disk_entry") if f["path"].endswith(".csv")]
+    name, path, parent, sha = db.execute(
+        "SELECT name,path,source,sha256 FROM nodes WHERE area='derived' AND uri=?",
+        (report["derived"],)).fetchone()
+    file = Path(path)
+    assert file.resolve() == file and file.is_relative_to(case/"derived")
+    proof = json.loads(file.with_name(name+".provenance.json").read_bytes())
+    assert proof["source"] == parent and proof["source_sha256"] == raw["computer/volumes/campus.raw"]
+    assert digest(file) == sha == proof["sha256"] == report["sha256"]
+    assert proof["details"]["member"] == report["path"] and len(proof["details"]["extents"]) == 2
+    ledger, = facts(name, "ledger")
+    assert (ledger["included"], ledger["net"]) == (24, "30.00")
+
+
 def smoke_test(app):
     runtime = app/"Contents/Resources/runtime"
     assets = json.loads((runtime/"runtime.json").read_bytes())
@@ -110,22 +147,22 @@ def smoke_test(app):
     print(f"macOS .app · {len(assets)} resources, repository inputs and local manifest OK", flush=True)
     with tempfile.TemporaryDirectory(prefix="fd-packed-") as root:
         workspace = Path(root).resolve()/"临时 演示"
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "LANG": "en_US.UTF-8",
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(workspace.parent), "LANG": "en_US.UTF-8",
                "FDOCK_WORKSPACE": str(workspace)}
         proc = subprocess.run([app/"Contents/MacOS/ForenDock", "--self-test"], cwd=root,
                               env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               timeout=90, shell=False, check=True)
-        assert b"seven tracks OK" in proc.stdout and b"http://" not in proc.stdout
+        assert b"seven tracks OK" in proc.stdout and b"WAV spectrum" in proc.stdout and b"http://" not in proc.stdout
         assert not list(workspace.rglob(".control.json")), "packaged process left a descriptor"
         registry = json.loads((workspace/"projects.json").read_bytes())
         case = workspace/"projects"/registry["active"]
         db = sqlite3.connect((case/"case.db").as_uri()+"?mode=ro&immutable=1", uri=True)
         try:
-            assert db.execute("SELECT COUNT(DISTINCT track) FROM entities").fetchone()[0] == 7
-            assert db.execute("SELECT COUNT(*) FROM docs WHERE topic='question'").fetchone()[0] == 8
+            check_demo_index(db, case, demo_catalog(runtime/"tests/fixtures/sample"))
         finally:
             db.close()
-        print("macOS .app · isolated startup, WebKit, seven tracks, 8 questions and shutdown OK", flush=True)
+        print("macOS .app · isolated WebKit, seven tracks, 8 questions, FAT proofs, "
+              "Hive/EVTX, BLF, WAV and shutdown OK", flush=True)
 
 
 def main():
