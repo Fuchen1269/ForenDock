@@ -8,7 +8,7 @@ import struct
 from urllib.parse import urlsplit
 
 from ..board import SENSITIVE
-from ..native.configs import port, safe_name
+from ..native.configs import LIMIT, SERVICE_KEYS, environment, port, safe_name
 from ..native.database import database
 from ..protocol import encode
 
@@ -21,10 +21,6 @@ DB_NAMES = {"dm.ini": "DM", "kingbase.conf": "KingbaseES", "postgresql.conf": "P
 KEYS = {"port", "port_num", "mysql_port", "rpc_port", "tcpport", "db_name", "instance_name",
         "listen_addresses", "bind-address", "data_directory", "datadir", "path",
         "max_connections", "cluster", "zone", "server_id", "character-set-server"}
-SERVICE_KEYS = {"HOST", "PORT", "MODEL", "MODEL_NAME", "VECTOR_STORE", "EMBEDDING_MODEL",
-                "SERVED_MODEL_NAME", "OLLAMA_HOST", "OLLAMA_MODELS", "OLLAMA_BASE_URL",
-                "QDRANT_URL", "CHROMA_HOST", "CHROMA_PORT", "VLLM_ENDPOINT", "API_BASE_URL",
-                "DB_HOST", "DB_PORT", "REDIS_HOST", "REDIS_PORT", "DIFY_PORT", "FASTGPT_PORT"}
 
 
 def assignments(text):
@@ -47,10 +43,13 @@ def db_config(name, text):
 
 def host_value(value):
     if "://" in value:
-        url = urlsplit(value)
-        if url.scheme not in {"http", "https", "grpc"} or not url.hostname:
+        try:
+            url = urlsplit(value)
+            if url.scheme not in {"http", "https", "grpc"} or not url.hostname:
+                return None
+            return {"scheme": url.scheme, "host": url.hostname, "port": url.port}
+        except ValueError:
             return None
-        return {"scheme": url.scheme, "host": url.hostname, "port": url.port}
     return safe_name(value, r"[\w.:\-/]{1,180}")
 
 
@@ -62,7 +61,7 @@ def service_env(text, path):
             if val is not None:
                 output[k] = val
     services = [name for name in MODELS+STORES if name in (path+" "+json.dumps(output)).lower()]
-    return {"services": services, "endpoints": output}
+    return {"services": services, "endpoints": output, **environment(text.splitlines())}
 
 
 def compose(text):
@@ -274,7 +273,9 @@ def analyze(ctx):
     if name in DB_NAMES:
         ctx.add(TRACK, "rdbms", db_config(name, text))
     if name == ".env" or name.endswith(".env"):
-        ctx.add(TRACK, "llm_service", service_env(text, rel))
+        env = service_env(ctx.read(LIMIT).decode("utf-8-sig", "replace"), rel)
+        env["partial"] = ctx.node["size"] > LIMIT
+        ctx.add(TRACK, "llm_service", env)
     if name in ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"):
         entries = compose(ctx.read(2**20).decode("utf-8-sig", "replace"))
         for item in entries:

@@ -56,10 +56,11 @@ def computers(epoch, png):
         "computer/UOS/etc/os-release": 'NAME="UnionTech OS"\nID=uos\nVERSION_ID="20"\n'.encode(),
         "computer/Kylin/etc/os-release": 'NAME="银河麒麟"\nID=kylin\nVERSION_ID="V10"\n'.encode(),
         "computer/Kylin/var/log/syslog": b"Jan 1 00:00:00 kylin kernel: Linux version 5.4\n",
-        "computer/ops/demo.xsh": b"[CONNECTION]\nHost=192.0.2.10\nPort=2201\nProtocol=SSH\n",
-        "computer/ops/demo_connect_config.json": b'{"host":"files.example.test","port":2202}',
-        "computer/ops/demo.ncx": b'<Connections><Connection Host="db.example.test" Port="3306"/></Connections>',
-        "computer/ops/data-sources.json": b'{"connections":{"sample":{"configuration":{"host":"ds.example.test","port":"5432"}}}}',
+        "computer/ops/demo.xsh": (b"[CONNECTION]\nHost=192.0.2.10\nPort=2201\nProtocol=SSH\n"
+                                  b"[CONNECTION:AUTHENTICATION]\nUserName=lab\nAuthMethod=PublicKey\n"),
+        "computer/ops/demo_connect_config.json": b'{"host":"files.example.test","port":2202,"user":"reader"}',
+        "computer/ops/demo.ncx": b'<Connections><Connection Host="db.example.test" Port="3306" UserName="dev"/></Connections>',
+        "computer/ops/data-sources.json": b'{"connections":{"sample":{"user":"demo","configuration":{"host":"ds.example.test","port":"5432"}}}}',
         "computer/office/memo.docx": archive({
             "[Content_Types].xml": "<Types/>", "docProps/core.xml": props,
             "word/document.xml": '<document><body>Fixture</body></document>',
@@ -131,7 +132,8 @@ def servers():
         "server/dify/.env": b"VECTOR_STORE=qdrant\nQDRANT_URL=http://vectors.example.test:6333\nOLLAMA_BASE_URL=http://models.example.test:11434\nMODEL_NAME=westlake-mini\n",
         "server/dify/docker-compose.yml": b"services:\n  api:\n    image: lab/dify:1\n    depends_on: [vectors, model]\n    networks: [backend]\n    ports:\n      - '8001:5001'\n  model:\n    image: ollama/ollama:latest\n    networks: [backend]\n  vectors:\n    image: qdrant/qdrant:latest\n    networks: [backend]\n",
         "server/dify/prompt.txt": "只回答演示手册中的设备编号。".encode(),
-        "server/vLLM/.env": b"SERVED_MODEL_NAME=westlake-mini\nPORT=8000\n",
+        "server/vLLM/.env": b'SERVED_MODEL_NAME=westlake-mini\nPORT=8000\nMODE="test #1"\nMODE=offline\n',
+        "server/lab/.zsh_history": b": 1704067205:2;ls -la /srv\n: 1704067210:0;docker ps --all\n",
         "server/FastGPT/.env": b"API_BASE_URL=http://models.example.test:8000/v1\nDB_HOST=data.example.test\n",
         "server/chroma/chroma.sqlite3": sqlite("""
             CREATE TABLE embedding_metadata(id INTEGER, key TEXT, string_value TEXT,

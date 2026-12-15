@@ -28,6 +28,9 @@ class ComputerTests(unittest.TestCase):
                 self.assertEqual(values("shortcut")[0]["created_utc"], "2024-01-01T00:00:00+00:00")
                 self.assertEqual(values("registry")[0]["properties"]["ProductName"], "Windows Sample")
                 self.assertEqual({c["port"] for c in values("connection")}, {2201, 2202, 3306, 5432})
+                labels = {c["port"]: c.get("username", c.get("user")) for c in values("connection")}
+                self.assertEqual(labels, {2201: "lab", 2202: "reader", 3306: "dev", 5432: "demo"})
+                self.assertIn("PublicKey", [c.get("authmethod") for c in values("connection")])
                 self.assertEqual(values("pdf")[0]["properties"]["Author"], "Lin")
                 office = values("office")[0]
                 self.assertEqual(office["properties"]["creator"], "顾林")

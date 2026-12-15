@@ -112,7 +112,7 @@ def os_release(raw):
 
 
 def connections(name, raw):
-    """Only non-authentication connection topology. Omit passwords and terminal commands."""
+    """Read topology, account labels and connection modes from static exports."""
     text = raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "utf-8-sig", "replace")
     rows = []
     if name.endswith(".ncx"):
@@ -124,11 +124,21 @@ def connections(name, raw):
         except configparser.Error as exc:
             raise Fault("会话配置格式无效") from exc
         records = [dict(parser[s]) for s in parser.sections()]
+        # Xshell stores the account label in a separate section of a single-session file.
+        sessions = [r for r in records if "host" in r or "hostname" in r]
+        if len(sessions) == 1:
+            for section in parser.sections():
+                if section.casefold() in ("connection:authentication", "authentication"):
+                    for key in ("user", "username", "authmethod"):
+                        if key in parser[section]:
+                            sessions[0].setdefault(key, parser[section][key])
+            records = sessions
     else:
         data = json.loads(text)
         if not isinstance(data, dict):
             return []
-        records = ([c.get("configuration", {}) for c in data["connections"].values() if isinstance(c, dict)]
+        records = ([{**c, **c["configuration"]} if isinstance(c.get("configuration"), dict) else c
+                    for c in data["connections"].values() if isinstance(c, dict)]
                    if isinstance(data.get("connections"), dict) else [data])
     for record in records[:100]:
         if not isinstance(record, dict):
@@ -136,8 +146,15 @@ def connections(name, raw):
         lower = {k.lower(): v for k, v in record.items()}
         host = safe_name(lower.get("host", lower.get("hostname")), r"[\w.:-]{1,180}")
         if host:
-            rows.append({"host": host, "port": port(lower.get("port")),
-                         "protocol": safe_name(lower.get("protocol", lower.get("conntype")))})
+            entry = {"host": host, "port": port(lower.get("port")),
+                     "protocol": safe_name(lower.get("protocol", lower.get("conntype")))}
+            for field in ("user", "username", "database", "schema", "charset", "provider", "driver"):
+                if label := safe_name(lower.get(field), r"[\w .@\\\-]{1,160}"):
+                    entry[field] = label
+            for field in ("authtype", "authmethod", "authentication"):
+                if mode := safe_name(lower.get(field), r"(?i)password|publickey|agent|integrated|kerberos|none|sspi"):
+                    entry[field] = mode
+            rows.append(entry)
     return rows
 
 

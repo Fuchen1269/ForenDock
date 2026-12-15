@@ -35,7 +35,25 @@ class ArchiveTest(unittest.TestCase):
             self.assertEqual(configs[5]["port"], 8888)
             self.assertEqual(configs[7]["networks"], {"backend": "192.0.2.23"})
             self.assertEqual(configs[8]["ports"][0]["host_port"], 8080)
-            self.assertNotIn("MODE", json.dumps(configs))
+            self.assertEqual(configs[7]["environment"], [{"line": 1, "key": "MODE", "value": "fixture"}])
+            self.assertEqual(configs[7]["mounts"], [{"Type": "bind", "Source": "/srv/reports",
+                                                    "Destination": "/data", "RW": False}])
+            self.assertEqual(configs[3]["entries"][0]["command"], "/opt/run-report")
+            self.assertEqual(configs[4]["commands"][0]["epoch"], 1704067200)
+            self.assertEqual(configs[4]["commands"][1]["command"], "ls /srv")
+
+    def test_configuration_variants_and_limits(self):
+        mounts = config("config.v2.json", b'{"MountPoints":{"/app":{"Source":"/lab/app","RW":false}},'
+                        b'"HostConfig":{"Binds":["/srv/demo:/data:ro"]}}')
+        self.assertEqual(mounts["mounts"][0]["Destination"], "/app")
+        self.assertEqual(mounts["mounts"][1]["Mode"], "ro")
+        web = config("nginx.conf", b"server { listen 443 ssl; index index.php index.html; root /srv/demo; }")
+        self.assertEqual(web["directives"][1], {"key": "index", "value": "index.php index.html", "line": 1})
+        self.assertEqual(config("www/server/panel/data/path.pl", b"/srv/www\n")["site_path"], "/srv/www")
+        self.assertEqual(config("var/spool/cron/user", b"@reboot /opt/job\n")["entries"][0]["command"], "/opt/job")
+        result = config(".bash_history", b"ls -l\n"*520)
+        self.assertTrue(result["partial"])
+        self.assertEqual((len(result["commands"]), result["count"]), (512, 520))
 
     def test_metadata_only(self):
         docs = [config("config.v2.json", b'{"Config":{"Env":["OTHER=HIDDEN"]}}'),

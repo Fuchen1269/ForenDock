@@ -17,6 +17,7 @@ FIELDS = {
     "office": (("properties.created", "文档 · 创建", "iso"), ("properties.modified", "文档 · 修改", "iso")),
     "pe": (("linker_utc", "PE · 链接时间声明", "iso"),),
     "history": (("first_utc", "命令历史 · 首条", "unix"), ("last_utc", "命令历史 · 末条", "unix")),
+    "history_entry": (("epoch", "命令历史 · 执行记录", "unix"),),
     "ledger": (("first_booked", "流水 · 最早记录", "unix"), ("last_booked", "流水 · 最晚记录", "unix")),
     "android_boot": (("epoch_ms", "Android · 启动", "ms"),),
     "capture": (("first_epoch", "抓包 · 首包", "unix"), ("last_epoch", "抓包 · 末包", "unix")),

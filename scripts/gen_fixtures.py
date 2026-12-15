@@ -149,6 +149,7 @@ def server_tar() -> bytes:
         "www/server/panel/data/domain.conf": "panel.example.test\n",
         "var/lib/docker/containers/a01/config.v2.json": json.dumps({
             "Name": "/shop", "Config": {"Image": "shop:v1", "Env": ["MODE=fixture"]},
+            "Mounts": [{"Type": "bind", "Source": "/srv/reports", "Destination": "/data", "RW": False}],
             "NetworkSettings": {"Networks": {"backend": {"IPAddress": "192.0.2.23"}}},
         }),
         "var/lib/docker/containers/a01/hostconfig.json": json.dumps({

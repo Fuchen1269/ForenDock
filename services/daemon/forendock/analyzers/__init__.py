@@ -7,7 +7,7 @@ from ..workspace import reader
 from . import ai_forensics, binary_program, computer, iov_can, mobile, network_pcap, server
 
 OPERATORS = (computer, mobile, server, binary_program, iov_can, ai_forensics)
-VERSION = "3.6"
+VERSION = "3.7"
 DISKS = {"raw", "qcow2", "vmdk", "vhd", "vhdx", "ewf"}
 
 
@@ -55,6 +55,10 @@ def analyze(ctx):
         with reader(path) as f:
             info = configs.config(node["relative"], f.read(configs.LIMIT+1))
         ctx.add("server", info["type"], info)
+        # Only standalone source files have directly addressable physical line numbers.
+        if info["type"] in ("history", "cron"):
+            for row in info.get("commands", info.get("entries", [])):
+                ctx.add("server", info["type"]+"_entry", row, line=row["line"])
     if head[3:11] == b"-FVE-FS-" or head.startswith(b"LUKS\xba\xbe"):
         ctx.flag("磁盘加密容器标记")
     elif kind == "unknown" and len(head) >= 4096 and entropy > 7.85:

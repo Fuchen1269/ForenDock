@@ -65,6 +65,15 @@ networks:
                 self.assertEqual([r["dependency_line"] for r in links], [11, 8])
                 self.assertTrue(all(r["state"] == "declared" and r["service_line"] == 2 for r in links))
                 hosts = {v for doc in facts("llm_service") for v in doc["services"]}
+                mode = [e for doc in facts("llm_service") for e in doc["environment"] if e["key"] == "MODE"]
+                self.assertEqual([r["value"] for r in mode], ['"test #1"', "offline"])
+                self.assertEqual(facts("history")[0]["commands"][0],
+                                 {"line": 1, "epoch": 1704067205, "duration_seconds": 2,
+                                  "verb": "ls", "command": "ls -la /srv"})
+                self.assertEqual(facts("history_entry")[1]["command"], "docker ps --all")
+                events = s.call("analysis.timeline", {"track": "server", "filter": ".zsh_history"})["data"]
+                self.assertTrue(any(row["data"]["field"] == "epoch" and row["line"] == 2
+                                    for row in events["items"]))
                 self.assertTrue({"ollama", "qdrant", "dify", "vllm", "fastgpt"} <= hosts)
                 self.assertIn("设备编号", facts("prompt")[0]["text"])
                 engines = {r["engine"]: r["properties"] for r in facts("rdbms")}
@@ -108,4 +117,6 @@ networks:
         values = service_env("API_BASE_URL=http://a:x@demo.test:3322/view?ignored=yes\nPRIVATE=unused", "demo")
         self.assertEqual(values["endpoints"]["API_BASE_URL"], {"host": "demo.test", "port": 3322,
                                                                "scheme": "http"})
+        self.assertEqual(values["unindexed"], 2)
+        self.assertNotIn("a:x@", json.dumps(values))
         self.assertEqual(db_config("my.cnf", "port=3306\nOTHER=unused")["properties"], {"port": 3306})
