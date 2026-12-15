@@ -14,7 +14,7 @@ const categories:Record<string,string>={
   iov_aigc:"车联网与多媒体",simulation:"仿真环境",agent_host:"CLI Agent 宿主"
 }
 const toolNames:Record<string,string>={
-  "winhex":"WinHex / X-Ways",rstudio:"R-Studio","office-gui":"Office / LibreOffice",tsk:"TSK / mmls",ewfmount:"libewf / ewfinfo",
+  "winhex":"WinHex / X-Ways",rstudio:"R-Studio","office-gui":"Office / LibreOffice",tsk:"TSK / mmls","tsk-fls":"TSK / fls",ewfmount:"libewf / ewfinfo",
   "android-emulator":"安卓模拟器","db-gui":"Navicat / SQLite Expert",fqlite:"FQLite",dbeaver:"DBeaver",
   "ida-x64dbg-cff":"IDA / x64dbg / CFF Explorer","jadx-gui":"JADX GUI","veracrypt-passware":"VeraCrypt / Passware",
   "wireshark-gui":"Wireshark","external-iov-audio-gui":"SavvyCAN / Audacity","vmware-workstation":"VMware",

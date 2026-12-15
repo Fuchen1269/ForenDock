@@ -20,6 +20,7 @@ GROUPS = {
     "clue": ("钉入、检索普通线索及其来源", "clue"),
     "review": ("查看或标记人工复核项", "review"),
     "archive": ("对选定 ZIP 使用已知口令，口令仅在交互提示中输入", "archive"),
+    "disk": ("按本案 FAT 目录项的字节偏移提取成员并索引", "disk"),
     "ask-human": ("以本案图片 URI 发起人工协查，wait 默认真，timeout 单位秒", "human.ask"),
     "human": ("查看人工协查及结果", "human"),
     "questions": ("导入或按赛道筛选赛题，每行一题", "questions"),

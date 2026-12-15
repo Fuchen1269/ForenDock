@@ -90,6 +90,7 @@ class Service:
             "clue.delete": self.board.delete,
             "review.list": self.board.reviews,
             "archive.unlock": self.engine.unlock,
+            "disk.extract": self.engine.extract,
             "review.update": self.board.update,
         }
 

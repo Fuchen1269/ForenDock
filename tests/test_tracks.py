@@ -23,7 +23,9 @@ class AllTracks(unittest.TestCase):
             self.assertEqual(job["data"]["warnings"], 0)
             manifest = json.loads(Path(job["artifact_path"]).read_bytes())["items"]
             stats = s.call("analysis.stats")["data"]
-            self.assertEqual(len(manifest), len(expected))
+            originals = [m for m in manifest if m["uri"].startswith("vfs://raw_evidence/")]
+            self.assertEqual(len(originals), len(expected))
+            self.assertEqual(len(manifest)-len(originals), 2)
             self.assertEqual(stats["files"]["raw_evidence"], len(expected))
             self.assertGreaterEqual(stats["files"]["derived"], 12)
             self.assertEqual(stats["total"], sum(len(m["entities"]) for m in manifest))

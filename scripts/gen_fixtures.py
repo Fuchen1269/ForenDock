@@ -15,8 +15,10 @@ from pathlib import Path
 from struct import pack
 
 if __package__:
+    from .fixture_disks import fat_image
     from .fixture_tracks import media_samples, tracks
 else:
+    from fixture_disks import fat_image
     from fixture_tracks import media_samples, tracks
 
 OUTPUT = Path(__file__).resolve().parents[1] / "tests/fixtures"
@@ -332,6 +334,7 @@ def generate(root=OUTPUT):
              "server.tar": server_tar(), "trace.pcap": classic, "trace.pcapng": ng,
              "mobile.apk": apk(), "disk.raw": disk(), "metrics.sqlite": metrics()}
     files.update(tracks(EPOCH, png()))
+    files["computer/volumes/campus.raw"] = fat_image()
     files.update(media_samples(exif(), jpeg()))
     files["network/events.pcapng"] = network_sample()
     files["network/keepalive.pcap"] = keepalive()

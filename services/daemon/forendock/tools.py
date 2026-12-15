@@ -13,9 +13,9 @@ from pathlib import Path
 from .protocol import Fault, page, result
 
 # Tool families often share a version query but have different verbs and effects.
-METADATA_BINARY = {"tsk": "mmls", "ewfmount": "ewfinfo"}
+METADATA_BINARY = {"tsk": "mmls", "tsk-fls": "fls", "ewfmount": "ewfinfo"}
 CLI_FORMATS = {
-    "tsk": ("raw", "ewf"), "ewfmount": ("ewf",),
+    "tsk": ("raw", "ewf"), "tsk-fls": ("raw",), "ewfmount": ("ewf",),
     "qemu-img": ("raw", "qcow2", "vhd", "vhdx", "vmdk"),
     "capinfos": ("pcap", "pcapng"), "tshark": ("pcap", "pcapng"),
     "7zz": ("zip", "apk", "tar", "rar", "7z", "gzip"),
@@ -45,7 +45,8 @@ CATALOG = (
     spec("disk_fs", "ewfmount", "EWF 头与分段编号", "-V", "ewfinfo ewfmount", ("-m",)),
     spec("disk_fs", "qemu-img", "虚拟磁盘签名与容量", metadata=("info", "--output=json")),
     spec("disk_fs", "qemu-nbd", "本地只读文件，不映射块设备"),
-    spec("disk_fs", "tsk", "MBR / GPT 与归档目录", "-V", "mmls fls icat fsstat", ("-B",)),
+    spec("disk_fs", "tsk", "MBR / GPT 与 FAT 目录", "-V", "mmls fls icat fsstat", ("-B",)),
+    spec("disk_fs", "tsk-fls", "FAT 文件系统目录", "-V", "fls", ("-r", "-p", "-u")),
     spec("disk_fs", "7zz", "ZIP / TAR 只读目录", "--help", "7zz 7z", ("l", "-slt")),
     spec("memory", "memprocfs", "导入已导出的进程清单", "-version"),
     spec("memory", "volatility3", "离线文件类型与标记统计", "-h", "vol volatility3"),
@@ -127,7 +128,8 @@ class Adapter:
                  "status": "missing", "mode": "metadata" if self.template else "inventory"}
         if self.template:
             entry["kinds"] = list(CLI_FORMATS[self.tool.id])
-            entry["template"] = [METADATA_BINARY.get(self.tool.id, self.tool.id), *self.template, "<copy>"]
+            offset = ["-b", "<sector>", "-o", "<LBA>"] if self.tool.id == "tsk-fls" else []
+            entry["template"] = [METADATA_BINARY.get(self.tool.id, self.tool.id), *self.template, *offset, "<copy>"]
         if self.tool.tier == 2:
             entry["mode"] = "bridge"
         if not self.path:
@@ -145,13 +147,22 @@ class Adapter:
             entry["status"] = "unavailable"
         return entry
 
-    def metadata(self, source: Path, *, record=None):
+    def metadata(self, source: Path, *, record=None, partition=None):
         """Limited adapter for non-mutating metadata commands. Not an arbitrary CLI tunnel."""
         if not self.template or not self.path:
             return result("使用内置解析或人工核查", {"available": False}, hints=[self.tool.fallback])
         if source.is_symlink() or not source.is_file() or not source.is_absolute():
             raise Fault("外部适配器仅支持已登记的本地普通文件")
-        args = [self.path, *self.template, str(source)]
+        template = list(self.template)
+        if self.tool.id == "tsk-fls":
+            if not partition:
+                raise Fault("缺少已核验的分区起点")
+            sector, start = partition
+            if (type(sector) is not int or type(start) is not int or sector not in (512, 4096)
+                    or start < 0 or (start+1)*sector > source.stat().st_size):
+                raise Fault("分区起点超出镜像范围")
+            template.extend(["-b", str(sector), "-o", str(start)])
+        args = [self.path, *template, str(source)]
         try:
             code, text = self.runner(args, timeout=15)
         except (subprocess.TimeoutExpired, OSError):
@@ -160,7 +171,7 @@ class Adapter:
         rows = body[:65536].decode("utf-8", "replace").splitlines() if code == 0 else []
         lines = [s[:100] for s in rows[:5] if s.strip()]
         if code == 0 and record is not None:
-            record.update(tool=self.tool.id, executable=Path(self.path).name, template=list(self.template),
+            record.update(tool=self.tool.id, executable=Path(self.path).name, template=template,
                           partial=len(body)>65536, lines=rows)
         return result("元数据读取完成" if code == 0 else "读取失败",
                       {"available": code == 0, "lines": lines}, hints=[self.tool.fallback])

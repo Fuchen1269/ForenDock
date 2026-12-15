@@ -129,7 +129,8 @@ class ToolInventory(Base):
             cursor = data["next"]
             seen.extend(item["id"] for item in data["items"])
         self.assertEqual(len(calls), 0)
-        self.assertEqual(len(seen), 28)
+        self.assertEqual(len(seen), 29)
+        self.assertIn("tsk-fls", seen)
         self.assertEqual(set(seen), set(BY_ID))
         self.assertEqual(len({x.category for x in CATALOG if x.tier == 1}), 6)
         for tool in CATALOG:

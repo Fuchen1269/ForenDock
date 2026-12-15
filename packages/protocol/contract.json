@@ -47,6 +47,7 @@
     "review.list": {"cursor?": "integer"},
     "review.update": {"id": "string", "status": "string", "note?": "string"},
     "archive.unlock": {"uri": "string", "password": "string", "wait?": "boolean"},
+    "disk.extract": {"uri": "string", "offset": "integer", "wait?": "boolean"},
     "focus": {"uri": "string", "offset?": "integer", "line?": "integer", "table?": "string"},
     "human.ask": {"question": "string", "uris": "strings", "qid?": "string"},
     "human.get": {"id": "string", "timeout?": "integer"},

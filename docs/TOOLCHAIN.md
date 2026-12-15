@@ -1,6 +1,6 @@
 # 工具链与大赛参考工具映射
 
-设置中心列出八类取证工具和一组 Agent 宿主。当前有 **24 个内置入口、25 个外部 CLI、13 个 GUI 适配项和 4 个宿主**。下表保留仓库所附参考清单的原编号。一种软件可能服务多项考核，一行也可能适配多个同类产品。无人机相关编号 21、30、31 不在范围内。
+设置中心列出八类取证工具和一组 Agent 宿主。当前有 **24 个内置入口、26 个外部 CLI、13 个 GUI 适配项和 4 个宿主**。下表保留仓库所附参考清单的原编号。一种软件可能服务多项考核，一行也可能适配多个同类产品。无人机相关编号 21、30、31 不在范围内。
 
 以 [内置目录](../services/daemon/forendock/builtins.py)、[外部注册表](../services/daemon/forendock/tool_hub.py) 和 [CLI 模板](../services/daemon/forendock/tools.py) 为准。无需任何外部工具即可完成演示。列表中的软件名表示可识别的接口，安装状态以本机探测为准。
 
@@ -25,7 +25,7 @@
 
 | 分类 | 可执行的元数据模板 | 仅登记路径、探测版本与提供降级建议 |
 | --- | --- | --- |
-| 计算机与恢复 | `tsk` 用 mmls 读分区，`ewfmount` 用 ewfinfo 读单个 EWF 文件信息，`7zz` 列归档目录 | `volatility3`、`memprocfs`、`yara`、`binwalk` |
+| 计算机与恢复 | `tsk` 用 mmls 读分区，`tsk-fls` 对 RAW 工作副本按已校验的分区起点枚举已分配目录项（最多 16 个分区，每个分区 64 KiB 输出），`ewfmount` 用 ewfinfo 读单个 EWF 文件信息，`7zz` 列归档目录 | `volatility3`、`memprocfs`、`yara`、`binwalk` |
 | 手机 | — | `adb` |
 | 服务器与数据库 | — | `duckdb`、`container-engine` |
 | 程序分析 | — | `jadx`、`apktool` |

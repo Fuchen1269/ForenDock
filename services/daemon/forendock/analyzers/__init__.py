@@ -1,13 +1,13 @@
 """Offline analysis operators. Facts are stored locally and paged as bounded entities."""
 from __future__ import annotations
 
-from ..native import archives, configs, database, headers, media
+from ..native import archives, configs, database, fat, headers, media
 from ..workspace import reader
 
 from . import ai_forensics, binary_program, computer, iov_can, mobile, network_pcap, server
 
 OPERATORS = (computer, mobile, server, binary_program, iov_can, ai_forensics)
-VERSION = "3.8"
+VERSION = "3.9"
 DISKS = {"raw", "qcow2", "vmdk", "vhd", "vhdx", "ewf"}
 
 
@@ -30,7 +30,10 @@ def analyze(ctx):
         path = ctx.ws.resolve(fixed["uri"])
         uri = fixed["uri"]
     if kind in DISKS:
-        ctx.add("computer", "disk", headers.disk_summary(kind, head, tail, node["size"]))
+        layout = headers.disk_summary(kind, head, tail, node["size"])
+        ctx.add("computer", "disk", layout)
+        if kind == "raw" and node["area"] == "raw_evidence":
+            fat.analyze(ctx, layout)
     if kind == "abx":
         ctx.add("mobile", "abx", media.translate_abx(ctx.ws, uri))
     if kind in ("jpeg", "tiff"):

@@ -6,6 +6,7 @@ import type {Track} from "./protocol.js"
 
 const labels:Record<string,string>={
   signature:"文件签名",repair:"文件头修复",warning:"解析提示",review:"复核提示",disk:"磁盘布局",archive:"归档结构",embedded_signature:"嵌套签名",
+  filesystem:"文件系统",disk_entry:"镜像目录项",history_entry:"历史命令",cron_entry:"计划任务",
   os:"系统版本",boot_log:"开机事件",connection:"运维连接",model:"本地模型",model_manifest:"模型清单",local_chat:"本机对话库",ollama:"Ollama 模型",
   registry:"注册表",shortcut:"Windows 快捷方式",pdf:"PDF 元数据",office:"文档属性与批注",trailing_data:"尾部附加数据",
   abx:"Android ABX",android_boot:"启动时间",android_build:"系统属性",android_package:"应用包",ios_file:"iOS 路径还原",ios_backup:"iOS 备份",
@@ -20,9 +21,9 @@ const labels:Record<string,string>={
   exif:"EXIF 定位",xmp:"XMP 声明",iptc:"IPTC 作者",audio:"音频结构",
 }
 const kinds:Record<Track,string[]>={
-  computer:["model","model_manifest","ollama","local_chat","os","boot_log","connection","shortcut","registry","office","pdf","disk","embedded_signature","review"],
+  computer:["model","model_manifest","ollama","local_chat","os","boot_log","connection","shortcut","registry","office","pdf","disk","filesystem","disk_entry","embedded_signature","review"],
   mobile:["abx","ios_file","ios_backup","harmony_module","arkdata","residual","sqlite_pages","android_build","android_package","android_boot"],
-  server:["service_link","llm_service","compose_service","prompt","document","vector_store","vector_index","rdbms","ledger","panel_site","web","proxy","docker","startup","database","cron","history"],
+  server:["service_link","llm_service","compose_service","prompt","document","vector_store","vector_index","rdbms","ledger","panel_site","web","proxy","docker","startup","database","cron","cron_entry","history","history_entry"],
   binary_program:["pe","section","imports","elf","apk","dex","network_literals"],
   network_pcap:["capture","traffic_review","http_file","dns","tls_sni","tcp"],
   iov_can:["edr","can_summary","can_review","can_pending","can_frame","tbox","dbc"],
@@ -44,6 +45,8 @@ const fields:Record<string,string>={
   relative_seconds:"相对秒数",network:"隔离网段",vmx:"VMware 方案",overlay:"差分盘",id:"标识",
   directory:"所属目录",configuration:"配置",created:"创建时间",database:"数据库",segments:"分段",provider:"提供方",
   sha256:"SHA-256",path:"逻辑路径",page:"页码",files:"文件数",candidates:"候选数",partial:"部分结果",
+  partition:"分区号",cluster:"起始簇",clusters:"簇数",cluster_size:"每簇字节数",data_offset:"数据起点",attributes:"属性位",
+  short_name:"短文件名",deferred:"有未自动提取项",invalid_long_name:"长文件名校验失败",command:"命令行",schedule:"调度规则",
   packing_candidate:"疑似压缩或打包",api_groups:"API 分组",executable:"程序",review:"复核",count:"数量",income:"收入",
   dtypes:"数据类型",metadata_count:"元数据项",units:"单位",first_booked:"最早记录",last_booked:"最晚记录",
   frames:"有效帧",invalid:"无效帧",window_frames:"窗口内帧数",displayed_frames:"抽样帧数",trigger:"触发时刻",
@@ -78,6 +81,10 @@ function grid(data:Dict) {
 }
 function details(fact:Entity) {
   const d=fact.data
+  if(fact.type==="disk_entry"){
+    const {directory,on_demand,offset,...rest}=d
+    return h`<div class="row">${badge(directory?"目录":"文件",directory?"":"green")}${on_demand===true&&badge("可按需提取","amber")}</div>${keyValues(rest,14)}`
+  }
   if(fact.type==="block_grid") return grid(d)
   if(fact.type==="c2pa") return h`<div class="claim">${Array.isArray(d.actions)&&d.actions.map(a=>h`${badge(a,"green")}${icon("chevron",12)}`)}${badge("签名未验证","amber")}</div>${keyValues({claims:d.claims,sha256:d.sha256})}`
   if(fact.type==="section") return h`<div class="entropy"><b>${d.name}</b><div class="progress"><i style="width:${Number(d.entropy)*12.5}%"></i></div>${d.entropy} / 8</div>${keyValues({offset:d.offset,size:d.size})}`
@@ -234,6 +241,7 @@ export class Analysis {
         ${ib("fact-pin","钉入黑板","pin",e.id)}${ib("fact-bind","绑定到赛题","evidence",e.id)}${ib("fact-view","查看完整摘要","more",e.id)}</header>
       ${details(e)}
       ${typeof derived==="string"&&h`<div class="row">${button("open-file",e.data.mapped_uri?"打开映射原件":"查看派生件","open",derived,"small subtle")}</div>`}
+      ${e.type==="disk_entry"&&e.data.on_demand===true&&button("fact-extract","提取并解析","file",e.id,"small")}
       ${e.data.partial===true&&h`<small>部分摘要，完整解析记录见案件清单。</small>`}
     </article>`
   }
@@ -249,6 +257,11 @@ export class Analysis {
         const e=this.entries.find(f=>f.id===id)
         if(e){
           const ref=this.app.ref(e)
+          if(action==="fact-extract"&&e.type==="disk_entry"&&e.data.on_demand===true){
+            const job=await this.app.api.get("disk.extract",{uri:e.uri,offset:e.offset})
+            await this.app.action("watch-job",job.id,{},document.body)
+            return
+          }
           if(action==="fact-target"||action==="fact-origin"){
             const line=Number(action==="fact-target"?e.data.dependency_line:e.data.service_line)
             if(e.type==="service_link"&&line>0)await this.app.jump({uri:e.uri,view:"text",line})

@@ -18,7 +18,7 @@ class AnalysisContext:
     def __init__(self, ws, node, files, check):
         self.ws, self.node, self.files, self.check = ws, node, files, check
         self.path = ws.resolve(node["uri"])
-        self.facts, self.flags = [], []
+        self.facts, self.flags, self.members = [], [], []
 
     def read(self, limit):
         from .workspace import reader
@@ -92,6 +92,34 @@ class EntityIndex:
                                          "uri": uri, "sha256": node["sha256"], "size": node["size"],
                                          "facts": len(rows), "flags": doc["flags"], "revision": doc.get("revision"),
                                          "tracks": sorted({r[2] for r in rows})})
+
+    def link_member(self, node, offset, child):
+        """Add the result of a manual extraction to the parent inventory and its cache."""
+        uri = node["uri"]
+        with self.ws.transaction():
+            self.ws.resolve(uri)
+            self.ws.resolve(child["uri"])
+            doc = self.ws.require("analysis", uri)
+            facts = [json.loads(row[0]) for row in self.ws.db.execute(
+                "SELECT body FROM entities WHERE uri=? ORDER BY rowid", (uri,))]
+            for fact in facts:
+                if fact["type"] != "disk_entry" or fact["offset"] != offset:
+                    continue
+                data = fact["data"]
+                if data["path"] != child["relative"] or child["source"] != uri:
+                    raise Fault("镜像目录项与派生成员不一致")
+                if data.get("derived") == child["uri"]:
+                    return
+                data.pop("on_demand", None)
+                data.pop("reason", None)
+                data.update(derived=child["uri"], sha256=child["sha256"])
+                self.publish(node, dict(doc, facts=facts))
+                if doc.get("revision") and (cache := self.ws.get("cache", doc["revision"])):
+                    if child["uri"] not in cache["outputs"]:
+                        cache["outputs"].append(child["uri"])
+                        self.ws.put("cache", doc["revision"], cache)
+                return
+            raise Fault("未找到对应的镜像目录项")
 
     def search(self, track=None, filter="", uri=None, cursor=0, kind=None):
         if track and track not in TRACKS:

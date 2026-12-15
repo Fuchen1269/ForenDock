@@ -60,6 +60,7 @@ interface Replies {
   "case.status": Status
   "case.import": Job
   "archive.unlock": Job
+  "disk.extract": Job
   "project.list": Page<Project> & {active:string}
   "project.create": Project
   "project.edit": Project

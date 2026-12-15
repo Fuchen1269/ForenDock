@@ -180,6 +180,36 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(self.ws.node(out["data"]["uri"])["source"], self.pcap["uri"])
         self.assertFalse(self.tools.run("capinfos", self.pcap["uri"])["data"]["available"])
 
+    def test_fls_offsets_are_derived_only_from_verified_raw_copy(self):
+        from scripts.fixture_disks import fat_image
+        image = self.base/"lab.raw"
+        with patch.object(self.tools, "which", side_effect=lambda n: "/opt/fake/fls" if n == "fls" else None):
+            self.assertEqual(self.tools.describe("tsk-fls")["template"],
+                             ["fls", "-r", "-p", "-u", "-b", "<sector>", "-o", "<LBA>", "<copy>"])
+            for options, lba in (({}, 8), ({"gpt": True}, 34), ({"bare": True}, 0)):
+                image.write_bytes(fat_image(**options))
+                node = self.ws.register(image, kind="raw")
+                out = self.tools.run("tsk-fls", node["uri"])
+                self.assertTrue(out["data"]["available"])
+                args, timeout = self.runner.calls[-1]
+                self.assertEqual(args[:-1], ["/opt/fake/fls", "-r", "-p", "-u", "-b", "512", "-o", str(lba)])
+                self.assertEqual(timeout, 15)
+                self.assertTrue(Path(args[-1]).is_relative_to(self.ws.derived))
+                self.assertFalse(Path(args[-1]).exists())
+                detail = json.loads(Path(out["artifact_path"]).read_bytes())
+                self.assertFalse(detail["partial"])
+                part, = detail["partitions"]
+                self.assertEqual((part["offset"], part["lines"]), (lba*512, ["Fixture v2.4.0"]))
+                self.assertEqual(digest(image), detail["sha256"])
+            image.write_bytes(fat_image(gpt=True, flaw="gpt"))
+            node = self.ws.register(image, kind="raw")
+            with self.assertRaisesRegex(Fault, "CRC"):
+                self.tools.run("tsk-fls", node["uri"])
+            with self.assertRaisesRegex(Fault, "格式"):
+                self.tools.run("tsk-fls", self.pcap["uri"])
+            self.assertEqual(len(self.runner.calls), 3)
+        self.assertFalse(self.tools.run("tsk-fls", self.raw["uri"])["data"]["available"])
+
     def test_fixed_template_per_binary_and_type(self):
         with patch.object(self.tools, "which", side_effect=lambda name: "/opt/fake/"+name):
             self.assertEqual(self.tools.describe("tsk")["template"], ["mmls", "-B", "<copy>"])

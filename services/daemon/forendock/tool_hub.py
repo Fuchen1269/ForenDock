@@ -17,7 +17,7 @@ from .tools import Adapter, BY_ID, CLI_FORMATS, ToolRegistry, spec
 from .workspace import atomic_write, fingerprint, key, now, private_dir, reader
 
 DOMAINS = {
-    "computer_binary": ("tsk", "ewfmount", "7zz", "volatility3", "memprocfs", "yara", "binwalk"),
+    "computer_binary": ("tsk", "tsk-fls", "ewfmount", "7zz", "volatility3", "memprocfs", "yara", "binwalk"),
     "mobile_forensics": ("adb",),
     "server_database": ("duckdb", "container-engine"),
     "reverse_program": ("jadx", "apktool"),
@@ -264,6 +264,32 @@ class ToolHub(ToolRegistry):
             finally:
                 path.unlink(missing_ok=True)
 
+    @staticmethod
+    def _list_volumes(adapter, copy, stamp, details, progress):
+        from .native.fat import is_fat, partitions
+        from .native.headers import disk_summary
+
+        size = copy.stat().st_size
+        with reader(copy) as stream:
+            head = stream.read(65536)
+            layout = {} if is_fat(head[:512]) else disk_summary("raw", head, b"", size)
+            volumes = list(partitions(stream, size, layout))
+        sector = layout.get("sector_size", 512)
+        results = []
+        for number, offset, length in volumes[:16]:
+            progress("invoke", 0)
+            if fingerprint(copy.lstat()) != stamp:
+                raise Fault("工作副本在分区枚举期间发生变化")
+            part = {"partition": number, "offset": offset, "bytes": length}
+            reply = adapter.metadata(copy, record=part, partition=(sector, offset//sector))
+            part["available"] = reply["data"]["available"]
+            results.append(part)
+        available = any(p["available"] for p in results)
+        details.update(tool=adapter.tool.id, partitions=results, sector_size=sector,
+                       partial=len(volumes) > len(results) or any(
+                           not p["available"] or p["partial"] for p in results))
+        return result("目录枚举完成" if available else "未读取到文件系统目录", {"available": available})
+
     def run(self, id, uri, *, progress=lambda stage, n: None):
         path, node = self.ws.resolve(uri), self.ws.node(uri)
         adapter = self.adapter(id)
@@ -278,7 +304,8 @@ class ToolHub(ToolRegistry):
             stamp = fingerprint(copy.lstat())
             progress("invoke", 0)
             details = {"source": node["uri"], "sha256": node["sha256"]}
-            reply = adapter.metadata(copy, record=details)
+            reply = (self._list_volumes(adapter, copy, stamp, details, progress) if id == "tsk-fls"
+                     else adapter.metadata(copy, record=details))
             self._recheck(node, copy, stamp, progress)
         self.ws.resolve(uri)
         if reply["data"]["available"]:

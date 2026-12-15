@@ -96,7 +96,7 @@ export class Viewer {
           ${ib("viewer-menu","引用本文件","more")}${ib("viewer-facts","查看专项结果","layers")}</div>
         <div class="pathline row"><b>SHA-256</b><code title="${n.sha256}">${n.sha256}</code>${ib("copy","复制摘要","copy",n.sha256)}</div>
         ${repair&&h`<div class="notice warn">${icon("warn")} 签名前缀损坏 · ${repair.data.reason} · 已在派生件修复 ${repair.data.replaced} 字节</div>`}
-        ${children.length>0&&h`<div class="row wrap-row">${children.map(c=>button("open-file",c.name,"evidence",c.uri,"small subtle"))}</div>`}
+        ${children.length>0&&n.kind!=="raw"&&h`<div class="row wrap-row">${children.map(c=>button("open-file",c.name,"evidence",c.uri,"small subtle"))}</div>`}
         ${n.source&&button("open-file","返回来源 · "+this.app.name(n.source),"back",n.source,"small subtle")}
       </div>
       <div class="row file-tools">
@@ -104,6 +104,7 @@ export class Viewer {
         ${isImage&&button("viewer-mode","图片","image","image","small "+(this.mode==="image"?"tinted":""))}
         ${textFile(n.name,n.kind)&&button("viewer-mode","文本","file","text","small "+(this.mode==="text"?"tinted":""))}
         ${n.kind==="sqlite"&&button("db-open","数据表","db",n.uri,"small")}
+        ${n.kind==="raw"&&button("viewer-members","镜像目录","folder",n.uri,"small")}
         ${n.kind==="zip"&&this.facts.some(f=>f.type==="archive"&&Number(f.data.encrypted)>0)
           &&button("archive-prompt","解压 ZIP","archive",n.uri,"small")}
         <span class="spacer"></span>
@@ -152,6 +153,10 @@ export class Viewer {
       case "viewer-zoom":this.zoom=Number(id);break
       case "viewer-seek":await this.load(Number(v.offset));break
       case "viewer-menu":{const r=el.getBoundingClientRect();d.menu(this.ref,r.left,r.bottom);return}
+      case "viewer-members":
+        d.work.setTrack("computer","disk_entry",this.uri)
+        await d.work.refresh("nav")
+        break
       case "viewer-facts":{
         const track=this.facts.find(e=>e.type!=="signature")?.track||this.facts[0]?.track||"computer"
         d.work.setTrack(track,"",this.uri)

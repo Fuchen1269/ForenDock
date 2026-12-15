@@ -18,6 +18,7 @@ from .entities import AnalysisContext, EntityIndex
 from .microtools import HASHES, checksum
 from .native.headers import examine
 from .native.archives import zip_members
+from .native.fat import scan as scan_fat
 from .native.members import publish, verified_stream
 from .native.database import check_sidecars
 from .protocol import Fault, encode, result
@@ -177,16 +178,35 @@ class ProcessingCore:
             raise Fault("请选择本案已登记且不超过 64 MiB 的 ZIP")
         if not password or len(password.encode()) > 512:
             raise Fault("请输入已知的归档口令，最多 512 字节")
+        return self._container(node, "archive", wait, password=password)
+
+    def extract(self, uri, offset, wait=False, *, retry_of=None):
+        node = self.ws.node(uri)
+        self.ws.resolve(uri)
+        if node["kind"] != "raw" or node["area"] != "raw_evidence" or offset >= node["size"]:
+            raise Fault("请选择已登记的 RAW 镜像和有效目录项偏移")
+        with self.ws.lock:
+            found = self.ws.db.execute(
+                """SELECT 1 FROM entities WHERE uri=? AND kind='disk_entry' AND
+                   json_extract(body,'$.offset')=? AND json_extract(body,'$.data.directory')=0""",
+                (node["uri"], offset)).fetchone()
+        if not found:
+            raise Fault("请选择已索引的文件目录项偏移")
+        return self._container(node, "disk", wait, offset=offset, retry_of=retry_of)
+
+    def _container(self, node, origin, wait, *, password=None, offset=None, retry_of=None):
         with self.lock:
-            if self.shutdown.is_set() or self.archive_pending or len(self.cancel_flags) >= 128:
-                raise Fault("归档处理队列暂不可用")
-            doc = {"id": key(), "name": node["name"][:128], "uri": node["uri"], "origin": "archive",
-                   "state": "QUEUED", "interactive": True, "stage": "verify", "progress": 0,
+            if self.shutdown.is_set() or (origin == "archive" and self.archive_pending) or len(self.cancel_flags) >= 128:
+                raise Fault("成员提取队列暂不可用")
+            doc = {"id": key(), "name": node["name"][:128], "uri": node["uri"], "origin": origin,
+                   "state": "QUEUED", "interactive": origin == "archive", "stage": "verify", "progress": 0,
+                   "offset": offset, "retry_of": retry_of,
                    "created": now(), "files": 0, "done": 0, "warnings": 0, "cached": 0, "stages": {}}
             flag = self.cancel_flags[doc["id"]] = threading.Event()
             self._update(doc)
-            self.archive_pending = True
-            future = self.scheduler.submit(self._open_archive, doc, flag, node, password)
+            if origin == "archive":
+                self.archive_pending = True
+            future = self.scheduler.submit(self._open_container, doc, flag, node, password)
         if wait:
             try:
                 future.result(timeout=20)
@@ -194,7 +214,7 @@ class ProcessingCore:
                 pass
         return self.get(doc["id"])
 
-    def _open_archive(self, doc, flag, node, password):
+    def _open_container(self, doc, flag, node, password):
         def check():
             if flag.is_set() or self.shutdown.is_set():
                 raise Cancelled
@@ -204,13 +224,18 @@ class ProcessingCore:
         try:
             check()
             self._update(doc, state="RUNNING", started=now())
-            with verified_stream(self.ws, node, check) as stream:
-                members = zip_members(stream, password, check)
+            if doc["origin"] == "disk":
+                members = scan_fat(self.ws, node, check, target=doc["offset"]).members
+                operation = "fat-member"
+            else:
+                with verified_stream(self.ws, node, check) as stream:
+                    members = zip_members(stream, password, check)
+                operation = "zip-member"
             del password
             doc["stages"]["verify"] = round((time.monotonic()-start)*1000, 2)
             self._update(doc, stage="derive", progress=30, files=len(members))
             tick = time.monotonic()
-            children = publish(self.ws, node, "zip-member", members, check)
+            children = publish(self.ws, node, operation, members, check)
             del members
             doc["stages"]["derive"] = round((time.monotonic()-tick)*1000, 2)
             tick = time.monotonic()
@@ -225,11 +250,15 @@ class ProcessingCore:
             tick = time.monotonic()
             self._update(doc, stage="publish", progress=98)
             self.ws.resolve(node["uri"])
+            if doc["origin"] == "disk":
+                self.index.link_member(node, doc["offset"], children[0])
             self.index.refresh()
-            self.board.extracted(node["uri"], len(children))
+            if doc["origin"] == "archive":
+                self.board.extracted(node["uri"], len(children))
             doc["stages"]["publish"] = round((time.monotonic()-tick)*1000, 2)
             self._update(doc, state="SUCCEEDED", stage="publish", progress=100,
-                         message="归档成员已登记并完成索引", elapsed_ms=int((time.monotonic()-start)*1000))
+                         message=("归档" if doc["origin"] == "archive" else "镜像")+"成员已登记并完成索引",
+                         elapsed_ms=int((time.monotonic()-start)*1000))
         except Exception as exc:
             if children:
                 try:
@@ -237,11 +266,12 @@ class ProcessingCore:
                 except Exception:
                     self._log(doc["id"]+"-manifest")
             state = "CANCELLED" if isinstance(exc, Cancelled) else "FAILED"
-            error = str(exc)[:200] if isinstance(exc, Fault) else "归档处理已停止，请核对检材"
+            error = str(exc)[:200] if isinstance(exc, Fault) else "成员处理已停止，请核对检材"
             self._update(doc, state=state, error=error, elapsed_ms=int((time.monotonic()-start)*1000))
         finally:
             with self.lock:
-                self.archive_pending = False
+                if doc["origin"] == "archive":
+                    self.archive_pending = False
                 self.cancel_flags.pop(doc["id"], None)
             self.ws.emit("PIPELINE_DONE", {"id": doc["id"], "state": doc["state"]})
 
@@ -266,6 +296,8 @@ class ProcessingCore:
             raise Fault("请重新选择归档并通过交互窗口提供已知口令")
         if previous["state"] not in TERMINAL:
             raise Fault("仅可重试已结束的任务")
+        if previous.get("origin") == "disk":
+            return self.extract(previous["uri"], previous["offset"], retry_of=id)
         if previous.get("origin") == "digest":
             task = self.file_hash(previous["operation"], previous["uri"], background=True, retry_of=id)
             return self.get(task["job"])
@@ -489,6 +521,9 @@ class ProcessingCore:
         warning = False
         try:
             analyzers.analyze(ctx)
+            if ctx.members:
+                for _, child_warning in self._parse_members(ctx.members, check):
+                    warning |= child_warning
         except Cancelled:
             raise
         except Exception as exc:
