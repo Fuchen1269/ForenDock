@@ -19,7 +19,7 @@ export function hostConfig(out:AgentConfig){
 
 type Operation={method:Method,params:Params[Method]}
 interface Entry {
-  id:number, command:string, text:string, error?:boolean, next?:Operation, job?:string, uri?:string
+  id:number, command:string, text:string, error?:boolean, next?:Operation, job?:string, uri?:string, source?:string
 }
 const paged=new Set<Method>(["analysis.search","analysis.detail","analysis.timeline","manifest.get","vfs.list","job.list","clue.list",
   "review.list","questions.list","human.list","answer.list","agent.list","sql.schema","tools.list","tools.native",
@@ -73,11 +73,12 @@ export class CaseTerminal {
         ${choices.map(([title,cmd])=>option(cmd,title+" · "+cmd))}
       </select>
     </div><div class="terminal" data-scroll="console" aria-busy="${!!this.request}">
-      <div class="terminal-title">本地 fdock · ${short(d.status.name)}</div>
+      <div class="terminal-title">本地 fdock · ${short(d.status.name)} · 最近 40 条</div>
       ${!this.output.length&&h`<p>输入 help 查看可用命令。↑ ↓ 回看本案查询。</p>
         ${["stats","timeline","vfs list"].map(k=>button("work-example",k,"chevron",k,"small"))}`}
       ${this.output.map(item=>h`<section class="console-result">
         <div class="cmd">$ ${item.command}</div>
+        ${item.source&&h`<div class="console-origin" title="${item.source}">检材 · ${d.name(item.source)}</div>`}
         <pre class="${item.error?"error":""}" data-scroll="reply-${item.id}">${item.text}</pre>
         ${item.next&&button("console-next","下一页","arrow",String(item.id),"small")}
         ${item.job&&button("watch-job","查看任务","process",item.job,"small")}
@@ -124,6 +125,8 @@ export class CaseTerminal {
         const result=await d.api.call(method,params,signal)
         signal.throwIfAborted()
         const data=result.data as Dict
+        const source=(params as Dict).uri
+        if(typeof source==="string"&&source.startsWith("vfs://"))entry.source=source
         if(method==="agent.setup")hostConfig(result.data as AgentConfig)
         if(paged.has(method)&&typeof data.next==="number"&&data.next>Number((params as Dict).cursor??0)){
           entry.next={method,params:{...params,cursor:data.next}}

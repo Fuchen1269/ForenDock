@@ -379,6 +379,7 @@ figure .photo img{max-width:100%;max-height:370px;min-width:160px}
 .console-context .ib:hover{background:#36505c}
 .console-context select{width:100%;height:29px;padding:3px 6px;font-size:12px;background:#213e4b;color:#d7e7ec;border-color:#36505c}
 .console-result{margin-top:10px}
+.console-origin{color:#a4dccc;overflow-wrap:anywhere;white-space:normal;font-size:11px}
 .console-result pre{max-height:220px;overflow:auto;overflow-wrap:anywhere;margin:0;white-space:pre-wrap}
 .host-config summary{cursor:pointer}
 .host-config details>div{margin-top:8px}

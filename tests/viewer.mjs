@@ -18,6 +18,44 @@ function bench(nodes,api={}){
   return app.work=new Workbench(app)
 }
 
+{
+  const a=bench([]).analysis
+  const frame=(name,id,data)=>({name,id,uri:"vfs://synthetic/"+name,type:"edr",offset:36,
+    data:{channel:1,id:"100",relative_seconds:0,frame:8,...data}})
+  a.entries=[frame("long.blf","wide",{detail_paged:true}),frame("other.blf","basic",{signals:{Speed:"17.00"}})]
+  const empty=a.chart().value
+  assert.ok(empty.includes("edr-log")&&empty.includes("other.blf")&&empty.includes("fact-view")&&empty.includes("wide"))
+  await a.act("edr-log",JSON.stringify([a.entries[1].uri,1,"100"]),{})
+  assert.ok(a.chart().value.includes("17.00")&&a.chart().value.includes("<polyline"))
+  a.entries.push(frame("other.blf","last",{detail_paged:true}))
+  assert.ok(a.chart().value.includes("fact-view")&&a.chart().value.includes("last"))
+}
+
+{
+  globalThis.document={querySelector:()=>null,getElementById:()=>null}
+  const original=node("A.txt",128),later=node("B.txt",64)
+  const pages=[]
+  const work=bench([original,later],{call:async(method,args)=>{
+    if(method==="agent.command")return {data:{method:"analysis.search",params:{uri:args.current}}}
+    pages.push([method,args.uri,args.cursor??0])
+    return {data:{items:[],next:pages.length<42?pages.length:null}}
+  }})
+  work.app.status={name:"本地测试"}
+  work.tab="file"
+  work.viewer.uri=original.uri
+  await work.terminal.run("search --uri @current")
+  work.viewer.uri=later.uri
+  for(let i=1;i<42;i++)await work.terminal.more(String(i))
+  assert.deepEqual(pages,Array.from({length:42},(_,i)=>["analysis.search",original.uri,i]))
+  const history=work.terminal.render().value
+  assert.equal(history.match(/class="console-result"/g).length,40)
+  assert.equal(history.match(/检材 · A\.txt/g).length,40)
+  assert.ok(!history.includes("console-next"))
+  work.terminal.clear()
+  assert.ok(!work.terminal.render().value.includes("console-result"))
+  delete globalThis.document
+}
+
 for(const encoding of ["utf-8","utf-16le","utf-16be"]){
   const utf8=encoding==="utf-8"
   const encode=s=>{

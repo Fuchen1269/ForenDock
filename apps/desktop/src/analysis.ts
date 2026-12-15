@@ -194,7 +194,17 @@ export class Analysis {
     const values=points.map((e,i)=>({e,i,x:Number(e.data.relative_seconds),y:Number(signalMap(e)[key])})).filter(p=>Number.isFinite(p.y)&&Number.isFinite(p.x))
     const reviewed=values.filter(p=>reasons(p.e).length)
     const windowFrames=Number(points[0].data.window_frames||0),shown=Number(points[0].data.displayed_frames||0)
-    if(!values.length)return h`<article class="finding hint">该组信号超出摘要预算，请在 CAN 信号汇总中查看派生时间线。</article>`
+    const selector=h`<select class="fit" data-change="edr-log" aria-label="车辆日志">${logs.map(([uri,name])=>option(uri,name,frameGroup(points[0])))}</select>`
+    const paged=points.filter(e=>e.data.detail_paged===true)
+    const more=paged.length>0&&h`<details class="fold">
+      <summary>${paged.length} 帧有更多字段</summary>
+      <div class="row wrap-row">${paged.map(e=>button("fact-view",e.line?"行 "+e.line:
+        e.data.frame?"帧 "+e.data.frame:"位置 0x"+e.offset.toString(16),"more",e.id,"small subtle"))}</div>
+    </details>`
+    if(!values.length)return h`<article class="finding chart hint">
+      <header><h3>碰撞前后状态</h3>${selector}</header>
+      <small>当前摘要没有可绘制的信号。可查看帧详情或在 CAN 信号汇总中打开派生时间线。</small>${more}
+    </article>`
     const ymin=Math.min(...values.map(p=>p.y),0),ymax=Math.max(...values.map(p=>p.y),1)
     const xmin=Math.min(...values.map(p=>p.x),-1),xmax=Math.max(...values.map(p=>p.x),1)
     const x=(n:number)=>42+420*(n-xmin)/(xmax-xmin)
@@ -205,7 +215,7 @@ export class Analysis {
     ]).join(" ")
     return h`<article class="finding chart">
       <header><h3>碰撞前后状态</h3><div class="row">
-        <select class="fit" data-change="edr-log" aria-label="车辆日志">${logs.map(([uri,name])=>option(uri,name,this.matrixUri))}</select>
+        ${selector}
         <select class="fit" data-change="edr-signal" aria-label="物理信号">${names.map(n=>option(n,n,key))}</select>
       </div></header>
       <div class="edr-info">
@@ -226,6 +236,7 @@ export class Analysis {
       ${rows(["相对秒",...names.map(n=>n+(units[n]?" ("+units[n]+")":"")),"复核"],points.map(e=>[e.data.relative_seconds,
         ...names.map(k=>signalMap(e)[k]??"—"),reasons(e).map(label=>badge(label,"amber"))]),"edr")}
       <small>按首次显式碰撞标记对齐。橙色表示待核对的帧，点选图上数据点定位日志，右键可引用。${points.some(e=>e.data.compressed)?"压缩帧定位到原始容器起点，容器内偏移见派生时间线。":""}</small>
+      ${more}
     </article>`
   }
   render() {
