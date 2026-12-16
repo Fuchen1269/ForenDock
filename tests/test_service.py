@@ -103,9 +103,16 @@ class Workspace(Base):
     def test_board_preserves_text_without_controls(self):
         text = "  compass: 17° · file_hash=12AB  "
         self.assertEqual(self.service.board.add(text)["data"]["text"], text)
-        for invalid in [" ", "a\x00b", "a\nb", "a\x7fb", "a\x85b", "🧭"*161]:
+        # A pasted evidence excerpt can be multiline and exceed the old 640-byte preview.
+        for excerpt in ["a\nb", "🧭"*161, "🧭"*800]:
+            self.assertEqual(self.service.board.add(excerpt)["data"]["text"], excerpt)
+            self.assertEqual(self.service.board.list()["data"]["items"][0]["text"], excerpt)
+        for invalid in [" ", "a\x00b", "a\x7fb", "a\x85b", "🧭"*801]:
             with self.assertRaises(Fault):
                 self.service.board.add(invalid)
+        for invalid in ["a\nb", "🧭"*161]:
+            with self.assertRaises(Fault):
+                self.service.board.add(text, tag=invalid)
 
     def test_review_is_idempotent(self):
         uri = self.ws.register(self.source)["uri"]
@@ -130,7 +137,8 @@ class ToolInventory(Base):
             cursor = data["next"]
             seen.extend(item["id"] for item in data["items"])
         self.assertEqual(len(calls), 0)
-        self.assertEqual(len(seen), 29)
+        self.assertEqual(len(seen), 31)
+        self.assertTrue({"ffprobe", "tesseract"} <= set(seen))
         self.assertIn("tsk-fls", seen)
         self.assertEqual(set(seen), set(BY_ID))
         self.assertEqual(len({x.category for x in CATALOG if x.tier == 1}), 6)

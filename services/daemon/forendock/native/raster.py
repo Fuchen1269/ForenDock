@@ -20,6 +20,39 @@ def inflate(body, limit):
     return data
 
 
+class Luma:
+    """Compare horizontal brightness in 9 × 8 cells. Sixteen fixed samples per cell."""
+    def __init__(self,width,height,scale=1):
+        self.sums=[0]*72
+        self.counts=[0]*72
+        def points(extent,n):
+            out={}
+            for i in range(n*4):
+                pos=(2*i+1)*extent//(8*n)//scale
+                out.setdefault(pos,[]).append(i//4)
+            return out
+        self.columns=points(width,9)
+        self.lines=points(height,8)
+
+    def add(self,x,y,luma):
+        for row in self.lines.get(y,()):
+            for col in self.columns.get(x,()):
+                cell=row*9+col
+                self.sums[cell]+=luma
+                self.counts[cell]+=1
+
+    def result(self):
+        if min(self.counts)!=16:
+            return {}
+        values=[(n+8)//16 for n in self.sums]
+        word=0
+        for i,value in enumerate(values):
+            if i%9!=8:
+                word=(word<<1) | int(value>values[i+1])
+        return dict(dhash=f"{word:016x}",brightness=(sum(values)+36)//72,
+                    contrast=max(values)-min(values),method="dhash-9x8-v1")
+
+
 class Grid:
     def __init__(self, width, height):
         self.width, self.height = width, height
@@ -46,10 +79,25 @@ def paeth(a, b, c):
     return (a, b, c)[diffs.index(min(diffs))]
 
 
-def pixels(rows, width, height, step):
+def pixels(rows, width, height, step, *, bgr=False):
     grid = Grid(width, height)
+    signature=Luma(width,height)
     even, samples, previous = 0, 0, None
     for y, row in enumerate(rows):
+        if y in signature.lines:
+            for x in signature.columns:
+                i=x*step
+                if step<=2:
+                    luma=row[i]
+                else:
+                    a,g,b=row[i:i+3]
+                    if bgr:
+                        a,b=b,a
+                    luma=(299*a+587*g+114*b+500)//1000
+                if step in (2,4) and not bgr:
+                    alpha=row[i+step-1]
+                    luma=(alpha*luma+(255-alpha)*255+127)//255
+                signature.add(x,y,luma)
         for x in range(width):
             i = x*step
             v = row[i]
@@ -59,7 +107,7 @@ def pixels(rows, width, height, step):
                 score = abs(v-row[i-step]) + abs(v-previous[i])
                 grid.observe(x, y, score)
         previous = row
-    return dict(grid.result("channel_gradient"), even_lsb_ratio=round(even/max(samples, 1), 5))
+    return dict(grid.result("channel_gradient"), signature=signature.result(), even_lsb_ratio=round(even/max(samples, 1), 5))
 
 
 def png_grid(ihdr, data):
@@ -111,7 +159,7 @@ def bmp_grid(data):
     if offset+stride*abs(h) > len(data):
         return None
     order = range(h-1, -1, -1) if h > 0 else range(-h)
-    return pixels((data[offset+i*stride:offset+(i+1)*stride] for i in order), w, abs(h), step)
+    return pixels((data[offset+i*stride:offset+(i+1)*stride] for i in order), w, abs(h), step, bgr=True)
 
 
 def decode_table(raw):
@@ -148,7 +196,13 @@ class Bits:
         width = self.symbol(dc)
         if width > 11:
             raise Fault("JPEG DC 分量无效")
-        self.pos += width
+        if self.pos+width>8*len(self.data):
+            raise Fault("JPEG DC 分量截断")
+        value=0
+        for _ in range(width):
+            value=(value<<1) | ((self.data[self.pos//8]>>(7-self.pos%8))&1)
+            self.pos+=1
+        self.delta=value if not width or value>=1<<(width-1) else value+1-(1<<width)
         pos, frequency = 1, 0
         while pos < 64:
             value = self.symbol(ac)
@@ -171,16 +225,28 @@ class Bits:
 def jpeg_grid(segments, compressed):
     """Use baseline JPEG AC magnitude classes, without decompressing image pixels."""
     tables, sampling, selectors = {}, {}, {}
+    quantizer,dc_scale={},{}
+    baseline=False
     w = h = 0
     for tag, body in segments:
         if tag == 0xc0 and len(body) >= 9:
             h, w = struct.unpack_from(">HH", body, 1)
             count = body[5]
+            baseline = body[0]==8
             if count not in (1, 3, 4) or len(body) < 6+3*count:
                 return None
             for i in range(count):
                 ident, mode = body[6+3*i:8+3*i]
                 sampling[ident] = (mode >> 4, mode & 15)
+                quantizer[ident] = body[8+3*i]
+        elif tag==0xdb:
+            pos=0
+            while pos<len(body):
+                width=1+(body[pos]>>4)
+                if width>2 or pos+1+64*width>len(body):
+                    raise Fault("JPEG 量化表越界")
+                dc_scale[body[pos]&15]=int.from_bytes(body[pos+1:pos+1+width],"big")
+                pos+=1+64*width
         elif tag in (0xc2, 0xdd):
             return None
         elif tag == 0xc4:
@@ -202,6 +268,12 @@ def jpeg_grid(segments, compressed):
     mw, mh = [max(values) for values in zip(*sampling.values())]
     grid = Grid(w, h)
     bits = Bits(compressed)
+    signature = Luma(w,h,8)
+    first=next(iter(selectors))
+    scale=dc_scale.get(quantizer[first])
+    use_dc=(baseline and bool(scale) and first==next(iter(sampling)) and len(sampling) in (1,3)
+            and sampling[first]==(mw,mh))
+    level=0
     for y in range(math.ceil(h/(mh*8))):
         for x in range(math.ceil(w/(mw*8))):
             for idx, (ident, (dc, ac)) in enumerate(selectors.items()):
@@ -212,4 +284,10 @@ def jpeg_grid(segments, compressed):
                         px, py = (x*hor+i)*8, (y*ver+j)*8
                         if idx == 0 and px < w and py < h:
                             grid.observe(px, py, score)
-    return grid.result("jpeg_ac_magnitude")
+                        if idx==0 and use_dc:
+                            level+=bits.delta
+                            signature.add(px//8,py//8,min(255,max(0,128+(level*scale+4)//8)))
+    result=grid.result("jpeg_ac_magnitude")
+    if use_dc:
+        result["signature"]=signature.result()
+    return result

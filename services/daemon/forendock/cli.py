@@ -24,8 +24,10 @@ def usage(group=None):
         if group not in GROUPS:
             raise Fault("未知命令")
         options = {name: fields(method) for name, method in ACTIONS[group].items()}
-        return result(GROUPS[group][0], options,
-                      hints=["参数用 --名称 值，? 表示可选，对象和数组用 JSON。必填字段也可按顺序给出。"])
+        hints = ["参数用 --名称 值，? 表示可选，对象和数组用 JSON。必填字段也可按顺序给出。"]
+        if any("literal" in fields.values() for fields in options.values()):
+            hints.append("literal 用原文，含控制字符时用 --名称-json 传入带双引号的 JSON 字符串。")
+        return result(GROUPS[group][0], options, hints=hints)
     return result("fdock [--workspace 目录] [--project 案件编号] <命令> [操作] [参数]",
                   {**{key: list(actions) for key, actions in ACTIONS.items()}, "mcp": "stdio JSON-RPC"},
                   hints=["fdock help <命令>", "fdock project demo", "fdock analyze search --track iov_can",
@@ -34,6 +36,13 @@ def usage(group=None):
 
 def scalar(value):
     return decode(value.encode())
+
+
+def literal(value):
+    text = scalar(value)
+    if not isinstance(text,str):
+        raise Fault("检索原文须为 JSON 字符串")
+    return text
 
 
 def offset(value):
@@ -75,11 +84,15 @@ def parse(argv):
     method = actions[action]
     opts = fields(method)
     parser = Parser()
-    types = {"string": str, "integer": int, "array": scalar, "strings": scalar, "object": scalar}
+    types = {"literal": str, "string": str, "integer": int, "array": scalar, "strings": scalar, "object": scalar}
     for field, kind in opts.items():
         name = field.rstrip("?")
         if kind == "boolean":
             parser.add_argument("--"+name, action=argparse.BooleanOptionalAction)
+        elif kind=="literal":
+            query = parser.add_mutually_exclusive_group()
+            query.add_argument("--"+name)
+            query.add_argument("--"+name+"-json", dest=name, type=literal)
         else:
             parser.add_argument("--"+name, type=offset if name == "offset" else types[kind])
     if method == "human.ask":
@@ -93,6 +106,9 @@ def parse(argv):
                 raise Fault("请选择 --uri 或 --uris 一种方式")
             params["uris"] = params.pop("uri")
         for field, kind in opts.items():
+            # Preserve "sql locate URI TABLE LINE" while also accepting --table_index.
+            if method == "sql.locate" and field=="table?" and "table_index" not in params:
+                field = "table"
             if not positional or field in params or field.endswith("?"):
                 continue
             if kind == "strings":

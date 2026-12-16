@@ -39,6 +39,8 @@ def _cents(amount, unit):
 
 
 def _display(cents, unit):
+    if unit == "cents":
+        return str(cents)
     with localcontext() as ctx:
         ctx.prec = len(str(abs(cents))) + 8
         value = Decimal(cents) / _UNITS[unit]

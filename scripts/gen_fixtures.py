@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import plistlib
 import sqlite3
 import struct
 import tarfile
@@ -18,14 +19,14 @@ if __package__:
     from .fixture_audio import files as audio_files
     from .fixture_blf import files as blf_files
     from .fixture_disks import fat_image
-    from .fixture_tracks import media_samples, tracks
-    from .fixture_windows import files as windows_files
+    from .fixture_tracks import dex_sample, media_samples, tracks
+    from .fixture_windows import files as windows_files, hive
 else:
     from fixture_audio import files as audio_files
     from fixture_blf import files as blf_files
     from fixture_disks import fat_image
-    from fixture_tracks import media_samples, tracks
-    from fixture_windows import files as windows_files
+    from fixture_tracks import dex_sample, media_samples, tracks
+    from fixture_windows import files as windows_files, hive
 
 OUTPUT = Path(__file__).resolve().parents[1] / "tests/fixtures"
 EPOCH = 1_704_067_200
@@ -136,6 +137,194 @@ def ledger() -> bytes:
         db.close()
 
 
+def enterprise_sqlite() -> bytes:
+    """Two tenants intentionally reuse every local identifier."""
+    db = sqlite3.connect(":memory:")
+    try:
+        db.executescript("""
+            CREATE TABLE employee(org_id, user_id, name);
+            INSERT INTO employee VALUES('A','u','甲'),('B','u','乙');
+            CREATE TABLE messages(org_id, msg_id, chat_id, sender_id, content, timestamp);
+            INSERT INTO messages VALUES('A',1,'c','u','甲消息',1704067200001),
+                                       ('B',1,'c','u','乙消息',1704067200002);
+        """)
+        return db.serialize()
+    finally:
+        db.close()
+
+
+def adb_backup(members, compressed=True) -> bytes:
+    """Independent ADB writer for in-memory cases. Keep the demo catalog unchanged."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+        for path, body in members:
+            info = tarfile.TarInfo(path)
+            info.size = len(body)
+            info.mtime = 0
+            archive.addfile(info, io.BytesIO(body))
+    payload = buf.getvalue()
+    header = b"ANDROID BACKUP\n5\n" + (b"1" if compressed else b"0") + b"\nnone\n"
+    return header + (zlib.compress(payload) if compressed else payload)
+
+
+def dispatch06_samples():
+    """Separate in-memory case, never added to the shared demo or its manifest."""
+    if __package__:
+        from .fixture_windows_artifacts import samples
+    else:
+        from fixture_windows_artifacts import samples
+    path = "apps/com.alibaba.android.rimet/db/lesson.db"
+    return {**samples(), "mobile/lesson.ab": adb_backup([(path, enterprise_sqlite())])}
+
+
+def dispatch07_samples():
+    """Opt-in bytes for a separate case. Leave the distribution demo untouched."""
+    if __package__:
+        from .fixture_activity import APP_ID, jump, registry_samples
+        from .fixture_ese import srum
+    else:
+        from fixture_activity import APP_ID, jump, registry_samples
+        from fixture_ese import srum
+    image = b'{"created":"2024-01-01T00:00:00Z","rootfs":{"diff_ids":["sha256:01"]},"config":{"Cmd":["demo"]}}'
+    digest = hashlib.sha256(image).hexdigest()
+    refs = {"Repositories": {"local/demo": {"local/demo:1": "sha256:"+digest}}}
+    return {"Windows/System32/sru/SRUDB.dat": srum(), **registry_samples(),
+            APP_ID+".automaticDestinations-ms": jump(), **server_access_samples(),
+            "k8s/manifest.yaml": cluster_manifest(),
+            "docker/image/overlay2/imagedb/content/sha256/"+digest: image,
+            "docker/image/overlay2/repositories.json": json.dumps(refs, sort_keys=True).encode(),
+            "docker/overlay2/01/diff/home/.wh.example": b"",
+            "android/data/misc/wifi/WifiConfigStore.xml": wifi_xml(),
+            "android/data/user/0/com.whatsapp/databases/msgstore.db": whatsapp_extra()}
+
+
+def vss_catalog(volume, signature):
+    """Populate the reserved sectors of the synthetic 256-sector NTFS unit test image."""
+    from uuid import UUID
+    buf = bytearray(volume)
+    assert len(buf) == 256*512 and len(signature) == 16
+    store = UUID("00112233-4455-6677-8899-aabbccddeeff").bytes_le
+    copy = UUID("a1112233-4455-6677-8899-aabbccddeeff").bytes_le
+    group = UUID("b2112233-4455-6677-8899-aabbccddeeff").bytes_le
+    catalog, header = 0x4000, 208*512
+    struct.pack_into("<16sIIQQQQ", buf, 0x1e00, signature, 2, 1, 0x1e00, 0x1e00, 0, catalog)
+    struct.pack_into("<16sIIQQQ", buf, catalog, signature, 1, 2, 0, catalog, 0)
+    struct.pack_into("<QQ16sQQQ", buf, catalog+128, 2, len(buf), store, 7, 0x440, 133485408001234567)
+    struct.pack_into("<QQ16sQ", buf, catalog+512, 3, 0, store, header)
+    struct.pack_into("<16sIIQQQQ", buf, header, signature, 1, 4, 0, header, 0, 72)
+    struct.pack_into("<16s16sIII", buf, header+144, copy, group, 9, 0, 0x20001)
+    return bytes(buf)
+
+
+def server_access_samples():
+    return {
+        "inetpub/logs/u_ex.log": b"\xef\xbb\xbf#Software: Microsoft Internet Information Services 10.0\r\n"
+            b"#Date: 2024-01-01 00:00:00\r\n"
+            b"#Fields: date time c-ip cs-username s-ip s-port cs-method cs-uri-stem cs-uri-query sc-status "
+            b"sc-substatus sc-win32-status sc-bytes cs-bytes time-taken cs(User-Agent) cs(Referer)\r\n"
+            b"2024-01-01 00:00:01.123 192.0.2.1 visitor 192.0.2.2 443 GET /hello a=b 200 0 0 456 78 9 agent+1 -\r\n"
+            b"\r\n#Date: 2024-01-02 00:00:00\r\n#Fields: sc-status c-ip time cs-method cs-uri-stem\r\n"
+            b"404 192.0.2.3 13:10:20 POST /new",
+        "var/log/nginx/access.log": b'192.0.2.1 - visitor [01/Jan/2024:08:00:01 +0800] '
+            b'"GET /path?a=b HTTP/1.1" 200 42 "https://example.test/" "Sample Agent"\n',
+        "var/log/apache2/access_log": b'\n::1 - - [31/Dec/2023:16:00:00 -0800] "HEAD / HTTP/2" 304 -\n',
+    }
+
+
+def cluster_manifest():
+    return b"""apiVersion: v1
+kind: Service
+metadata: {name: public}
+spec:
+  type: NodePort
+  selector:
+    app: demo
+    tier: web
+  ports:
+  - port: 80
+    targetPort: http
+    nodePort: 32001
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: example, labels: {tier: unrelated}}
+spec:
+  template:
+    metadata:
+      labels: {app: demo, tier: web, version: '1'}
+    spec:
+      nodeName: node-a
+      containers:
+      - name: web
+        image: repo.example.test/demo:1
+        securityContext: {privileged: true}
+        volumeMounts:
+        - name: content
+          mountPath: /srv
+          readOnly: true
+      volumes:
+      - name: content
+        hostPath:
+          path: /srv/site
+---
+kind: Ingress
+metadata: {name: web}
+spec:
+  rules:
+    - host: web.example.test
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: public, port: {number: 80}}
+"""
+
+
+def wifi_xml():
+    """Only public network metadata should appear in the projected record."""
+    return b"""<WifiConfigStore><int name="Version" value="3"/><NetworkList>
+      <Network><WifiConfiguration>
+        <string name="SSID">"class"</string>
+        <string name="ConfigKey">"class"WPA_PSK</string>
+        <string name="PreSharedKey">non-exported-synthetic-value</string>
+        <int name="MacRandomizationSetting" value="1"/>
+        <long name="LastConnected" value="1704067200123"/>
+      </WifiConfiguration><IpConfiguration>
+        <string name="IpAssignment">STATIC</string><string name="LinkAddress">192.0.2.3</string>
+        <int name="LinkPrefixLength" value="24"/><string name="GatewayAddress">192.0.2.1</string>
+        <string-array name="DNSServers" num="1"><item value="192.0.2.2"/></string-array>
+      </IpConfiguration></Network>
+      <Network><WifiConfiguration><string name="SSID">"local"</string>
+        <string name="CreationTime">2024-01-01 00:00:00</string>
+      </WifiConfiguration></Network>
+    </NetworkList></WifiConfigStore>"""
+
+
+def whatsapp_extra():
+    db = sqlite3.connect(":memory:")
+    try:
+        db.executescript("""
+            CREATE TABLE jid(_id,raw_string);
+            INSERT INTO jid VALUES(1,'a@lid'),(2,'b@lid'),(2,'ambiguous@lid');
+            CREATE TABLE message(_id INTEGER PRIMARY KEY,key_id,key_remote_jid,message_type,text_data,timestamp);
+            INSERT INTO message VALUES(17,'m01','a@lid',0,'before',1704067200000);
+            CREATE TABLE message_location(message_row_id,latitude,longitude,place_name,address,url);
+            INSERT INTO message_location VALUES(17,32.125,118.5,'校区','东门','https://example.test/map'),
+                                               ('17',95,9,'异常',NULL,NULL);
+            CREATE TABLE message_vcard(message_row_id,vcard);
+            INSERT INTO message_vcard VALUES(17,'BEGIN:VCARD'||char(10)||'FN:甲'||char(10)||
+                                               'TEL;TYPE=CELL:10000'||char(10)||'END:VCARD');
+            CREATE TABLE message_edit_info(message_row_id,edit_version,edit_timestamp,text_data);
+            INSERT INTO message_edit_info VALUES(17,1,1704067200123,'after'),(17,2,1704067200234,'again');
+            CREATE TABLE call_log(_id,jid_row_id,timestamp,duration,from_me,video_call,call_result);
+            INSERT INTO call_log VALUES(1,1,1704067200345,42,1,1,5),(2,2,1704067210000,0,0,0,0);
+        """)
+        return db.serialize()
+    finally:
+        db.close()
+
+
 def metrics() -> bytes:
     db = sqlite3.connect(":memory:")
     try:
@@ -178,11 +367,14 @@ def server_tar() -> bytes:
 
 def apk() -> bytes:
     data = io.BytesIO()
+    # Inert AArch64 header without entry point or executable sections.
+    elf = (b"\x7fELF\x02\x01\x01" + bytes(9)
+           + pack("<HHIQQQIHHHHHH", 1, 183, 1, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0) + b"192.0.2.12\0")
     with zipfile.ZipFile(data, "w") as out:
         for name, body in [
             ("AndroidManifest.xml", b'<manifest package="test.example.ledger"/>'),
-            ("classes.dex", b"dex\n035\x00" + bytes(104) + b"https://billing.example.test/v1\0"),
-            ("lib/arm64-v8a/libdemo.so", b"\x7fELF\x02\x01" + bytes(32) + b"192.0.2.12\0"),
+            ("classes.dex", dex_sample()),
+            ("lib/arm64-v8a/libdemo.so", elf),
         ]:
             out.writestr(zipfile.ZipInfo(name), body)
     return data.getvalue()
@@ -299,6 +491,83 @@ def disk():
     mbr[510:512] = b"\x55\xaa"
     mbr[2048 * 512:2048 * 512 + 8] = b"FD-SYNTH"
     return bytes(mbr)
+
+
+def android_sparse(raw: bytes) -> bytes:
+    """One RAW chunk followed by a checksum over the padded logical volume."""
+    logical = raw + bytes(-len(raw) % 4096)
+    count, crc = len(logical) // 4096, zlib.crc32(logical)
+    return (pack("<I4H4I", 0xed26ff3a, 1, 0, 28, 12, 4096, count, 2, crc)
+            + pack("<HHII", 0xcac1, 0, count, 12+len(logical)) + logical
+            + pack("<HHIII", 0xcac4, 0, 0, 16, crc))
+
+
+def boot_hive(drivers):
+    """Two conflicting control sets. Only the selected second set is applicable."""
+    return hive("SYSTEM", {"Select": {"Current": 2},
+                           "ControlSet001": {"Services": {"viostor": {"Start": 0}}},
+                           "ControlSet002": {"Services": {k: {"Start": v} for k, v in drivers.items()}}})
+
+
+def boot_pe(machine):
+    """Inert PE metadata with one empty section and no executable code."""
+    opt = 224 if machine == 0x14c else 240
+    stub = b"MZ"+bytes(58)+pack("<I", 128)+bytes(64)
+    coff = pack("<4sHHIIIHH", b"PE\0\0", machine, 1, EPOCH, 0, 0, opt, 0)
+    optional = bytearray(opt)
+    struct.pack_into("<H", optional, 0, 0x10b if opt == 224 else 0x20b)
+    struct.pack_into("<II", optional, 32, 4096, 512)
+    struct.pack_into("<II", optional, 56, 8192, 512)
+    return (stub+coff+optional+pack("<8sII24x", b".bss", 128, 4096)).ljust(512, b"\0")
+
+
+def usn_record(name, reason, usn=0, *, major=2, ticks=133485408001234567):
+    """Independent USN writer. Nonzero upper words expose lossy V3 reference decoding."""
+    assert major in (2, 3)
+    refs = pack("<Q", (3 << 48) | 17)
+    parent = pack("<Q", (6 << 48) | 5)
+    if major == 3:
+        refs += pack("<Q", 0x0102030405060708)
+        parent += pack("<Q", 0x8877665544332211)
+    filename = name.encode("utf-16le")
+    start = 60 if major == 2 else 76
+    size = (start+len(filename)+7) & ~7
+    return (pack("<IHH", size, major, 0) + refs + parent
+            + pack("<qQIIIIHH", usn, ticks, reason, 0, 0, 32, len(filename), start)
+            + filename).ljust(size, b"\0")
+
+
+def g21_payload():
+    """Wire fields with a readable JSON subdocument and an independently malformed sibling."""
+    valid = '{"proof":{"original":"0007","args":[1,"复核"]}}'.encode()
+    broken = b"{bad}"
+    return b"\x08\x01\x12" + bytes([len(valid)]) + valid + b"\x1a" + bytes([len(broken)]) + broken
+
+
+def g22_storage():
+    """Independent synthetic writers for the G22 tests, separate from the demo catalog."""
+    def field(raw):
+        size = len(raw)
+        prefix = bytearray()
+        while size >= 128:
+            prefix.append(128 | (size & 127))
+            size >>= 7
+        return bytes(prefix) + bytes([size]) + raw
+
+    note = b'{"event":"open","page":"0007"}'
+    xml = plistlib.dumps({"entry": note}, fmt=plistlib.FMT_XML)
+    wire = b"\x08\x01\x12" + field(xml)
+    keyed = plistlib.dumps({
+        "$archiver": "NSKeyedArchiver", "$version": 100000, "$top": {"root": plistlib.UID(1)},
+        "$objects": ["$null", {"$class": plistlib.UID(2), "NS.bytes": wire},
+                     {"$classname": "NSData", "$classes": ["NSData", "NSObject"]}],
+    }, fmt=plistlib.FMT_BINARY, sort_keys=False)
+    writes = [(b"course", note), (b"course", "复核".encode()), (b"course", b""),
+              (b"wire", wire), (b"archive", keyed), (b"\xff", b"\xfe\xff")]
+    body = b"\x80\x80\x80\x01" + b"".join(field(k)+field(v) for k,v in writes)
+    return {"writes": writes, "body": body, "main": pack("<I",len(body))+body+bytes(32),
+            "crc": pack("<III16sI",zlib.crc32(body),3,23,bytes(16),len(body))+bytes(32),
+            "plist": keyed, "wire": wire, "xml": xml, "json": note}
 
 
 def fixture_hash(path):

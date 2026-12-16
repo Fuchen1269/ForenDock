@@ -9,7 +9,7 @@ from decimal import Decimal, localcontext
 
 from ..protocol import Fault, encode
 from ..timeline import instant
-from . import chats
+from .context import ENTERPRISE_PACKAGES
 from .exports import mapping
 from .observations import Batch
 
@@ -70,7 +70,14 @@ def _chains(sources):
         return node
 
     for uri, src in sources.items():
-        for edge in (src.get("parent_uri"), src.get("sha256")):
+        edges = [src.get("parent_uri"), src.get("sha256")]
+        if src.get("upstream_reviewed"):
+            upstream = src["upstream"]
+            if upstream.get("source_group_sha256"):
+                edges.append(upstream["source_group_sha256"].lower())
+            if upstream.get("root_id"):
+                edges.append("root:" + upstream["root_id"])
+        for edge in edges:
             if edge and root(uri) != root(edge):
                 parents[root(uri)] = root(edge)
     return {uri: root(uri) for uri in sources}
@@ -93,26 +100,40 @@ class _HistoryTables:
                 values.update({k: v["before"] for k, v in event["diff"].items()})
             elif event["event"] != "deleted_in_later_commit":
                 continue
-            loc = dict(event["locator"], history_obs_id=event["obs_id"])
+            loc = dict(event["locator"], history_obs_id=event["obs_id"], row_commit=event["commit_index"]-1)
+            if event["event"] == "updated" and event.get("prior_line"):
+                loc.update(line=event["prior_line"], rowid=event.get("prior_rowid"))
             self.tables[event["table"].lower()].append((loc, values))
             self.catalog[event["table"].lower()] = {"primary_key": list(event["key"])}
         self.names = {name: name for name in self.tables}
+
+    def columns(self, name):
+        return list(self.tables[name][0][1])
 
     def rows(self, name):
         return self.tables.get(name, ())
 
 
 def _historical(events, source):
+    # Only changed rows are available here. Never join a prior identity or index to a different commit.
+    snapshots = defaultdict(list)
+    for event in events:
+        if event.get("verified_commit") and event.get("row"):
+            snapshots[event["commit_index"]].append(event)
+    for rows in snapshots.values():
+        yield from _historical_snapshot(rows, source)
+
+
+def _historical_snapshot(events, source):
     tables = _HistoryTables(events)
-    family = source["app_family"]
-    parser = {"telegram": chats.telegram, "wechat": chats.wechat, "qq": chats.qq,
-              "whatsapp": chats.whatsapp}.get(family)
-    if "messages_v2" in tables.names:
-        parser = chats.telegram
-    if not tables.names or not parser:
+    if not tables.names:
         return
-    batch = Batch(source, context=source)
-    parser(batch, tables)
+    from .routing import plan, TableSelection
+    from .apps import IM_HANDLERS
+    batch = Batch(dict(source, name=source["relative"].rsplit("/", 1)[-1]), context=source)
+    for family, keys in plan(tables, batch, False).items():
+        if family in IM_HANDLERS:
+            IM_HANDLERS[family](batch, TableSelection(tables, keys))
     by_id = {event["obs_id"]: event for event in events}
     for item in batch.observations:
         event = by_id[item["locator"]["history_obs_id"]]
@@ -121,7 +142,7 @@ def _historical(events, source):
         if "child_index" in item["locator"]:
             obs_id += f'-child-{item["locator"]["child_index"]}'
         yield {**event, **item, "obs_id": obs_id, "version_tag": f"commit:{last}",
-               "source_kind": "wal_history", "record_status": "historical"}
+               "source_kind": "wal_history", "record_status": "historical", "evidence_state": "HISTORICAL"}
 
 
 def _fields(row, attachments):
@@ -149,13 +170,19 @@ def _fields(row, attachments):
     return {k: v for k, v in values.items() if v is not None}
 
 
-def _namespace(row, aliases):
+def _alias(row, aliases):
     """Aliases are explicit confirmations, keyed by namespace, URI or (namespace, chat)."""
     ns = row.get("namespace") or row["source_group"]
     chat = _id(row.get("chat_id"))
     uri = row["source_uri"]
-    alias = aliases.get((uri, row["obs_id"]), aliases.get((ns, chat),
+    return aliases.get((uri, row["obs_id"]), aliases.get((ns, chat),
                         aliases.get((uri, ns), aliases.get(uri, aliases.get(ns)))))
+
+
+def _namespace(row, aliases):
+    ns = row.get("namespace") or row["source_group"]
+    chat = _id(row.get("chat_id"))
+    alias = _alias(row, aliases)
     if alias is not None:
         if isinstance(alias, dict):
             chat = _id(alias.get("chat_id", chat))
@@ -168,8 +195,18 @@ def _namespace(row, aliases):
         # A generic family label cannot prove that two files belong to the same account.
         if ns == "unknown" or ns == row.get("app_family") and (not scope[-1] or "unknown" in scope):
             ns = row["source_group"]
+    # The common lookup normalizes identifiers to strings. Keep physical key types
+    # and the tenant boundary even if a reviewer confirms a shared account alias.
+    if row.get("im_scope") and row.get("app_family") in ENTERPRISE_PACKAGES.values():
+        ns = (ns, row["im_scope"], type(row.get("chat_id")).__name__, type(row.get("msg_id")).__name__)
     if row.get("source_kind") == "embedded_forward":
         ns = (ns, "child", _id(row.get("parent_msg_id")))
+    if row.get("source_kind") in {"fts_index", "index_candidate", "draft", "group_member",
+                                  "cache_only", "notification_only", "social_feed", "social_comment", "favorite_item"}:
+        # An index or a draft can describe the same local key without being a primary message.
+        ns = (ns, row["source_kind"], row["obs_id"])
+    elif row.get("app_family") == "wechat" and row.get("source_kind") == "primary_table" and alias is None:
+        ns = (ns, "local" if row.get("local_msg_id") is not None else "server", type(row.get("msg_id")).__name__)
     return (*scope, ns), chat
 
 
@@ -296,8 +333,9 @@ class _Evidence:
         with store.ws.lock:
             sources = store.sources()
             self.sources = {s["source_uri"]: s for s in sources if (uris is None or s["source_uri"] in uris)
-                            and (view == "fused" or (s["source_role"] in REPORTS) == (view == "report_only"))
-                            and (source_role is None or source_role == s["source_role"])}
+                            and (s.get("mixed_roles") or ((view == "fused"
+                                 or (s["source_role"] in REPORTS) == (view == "report_only"))
+                                 and (source_role is None or source_role == s["source_role"])))}
             self.decisions = _active(store.decisions())
             # Avoid querying each field separately. Filter at the source when comparing a subset.
             def read(query):
@@ -336,9 +374,17 @@ class _Evidence:
         if include_history:
             for uri, events in self.history.items():
                 rows.extend(_historical(events, self.sources[uri]))
-        _confirm_endpoints(aliases, rows)
+        if focus is not None and any(isinstance(a, str) for a in aliases.values()):
+            from .lookup import scopes
+            _confirm_endpoints(aliases, scopes(store.db, self.sources))
+        else:
+            _confirm_endpoints(aliases, rows)
         for row in rows:
             kind = row.get("source_kind")
+            if view != "fused" and (row["source_role"] in REPORTS) != (view == "report_only"):
+                continue
+            if source_role is not None and row["source_role"] != source_role:
+                continue
             if kind == "wal_history" and row.get("msg_id") is None:
                 continue
             if not include_history and (row.get("version_tag", "current") != "current"
@@ -357,6 +403,15 @@ class _Evidence:
             if chat_id is not None and chat != _id(chat_id):
                 continue
             mid = _id(row.get("msg_id"))
+            binding = _alias(row, aliases)
+            if isinstance(binding, dict) and binding.get("identity_field") in ("server_msg_id", "local_msg_id"):
+                # Preserve the local key separately. Absence of the chosen key cannot
+                # authorize substitution of an unrelated local number in this group.
+                key = binding["identity_field"]
+                mid = _id(row.get(key))
+                if mid in {"0", "-1"}:
+                    mid = None
+                row = dict(row, mapped_identity_field=key)
             confirmed = aliases.get((uri, obs))
             if mid is None and isinstance(confirmed, dict):
                 mid = _id(confirmed.get("msg_id"))
@@ -365,7 +420,7 @@ class _Evidence:
             fields = _fields(row, attachments.get(ref))
             locators = {}
             raw = row.get("raw_fields", {})
-            columns = mapping(raw) if isinstance(raw, dict) else {}
+            columns = mapping(raw, row.get("field_dictionary")) if isinstance(raw, dict) else {}
             if "reply_to_message_id" in raw:
                 columns["reply_to_msg_id"] = "reply_to_message_id"
             mapped = set(columns.values())
@@ -383,6 +438,11 @@ class _Evidence:
                 locators[name] = item
                 if item.get("value") is not None:
                     fields.setdefault(name, item["value"])
+            for name, pos in row.get("source_fields", {}).items():
+                column = pos.get("column_label",pos.get("column"))
+                locators[name] = dict(locator={**row["locator"], **pos},
+                                      path=pos.get("path", ["raw_fields", column]),
+                                      raw_value=raw.get(column) if pos.get("origin") != "TL" else fields.get(name))
             errors = problems.get(ref, []) + problems.get((ref[0], None), [])
             rec = _Record(row, base, version, fields, locators, errors, chains[uri], _outside(self.sources[uri], row))
             if not chat or not base[2] or kind == "page_residual":
@@ -468,11 +528,28 @@ def _check_cards(group):
             rec.blocked.update(rec.values)
 
 
+def _lineage(records):
+    groups = defaultdict(set)
+    for record in records:
+        source = record.row
+        claim = source["upstream"].get("independence") if source.get("upstream_reviewed") else "unknown"
+        groups[record.chain].add(claim or "unknown")
+    # Identical bytes and parent edges never become extra votes. An unreviewed
+    # origin or contradictory declaration supplies no affirmative independence.
+    independent = sum(values == {"independent"} for values in groups.values())
+    unknown = sum("unknown" in values or len(values) > 1 for values in groups.values())
+    return dict(source_group_count=len(groups), confirmed_independent_count=independent,
+                unknown_source_count=unknown, independent_source_count=len(groups))
+
+
 def _summary(group):
     first = group[0]
-    return dict(target_id=_token(first.key), canonical_namespace=first.base[0], chat_id=first.row.get("chat_id"),
-                msg_id=first.row.get("msg_id"), version_tag=first.version,
-                independent_source_count=len({r.chain for r in group if not r.blocked}), sources=[r.ref() for r in group])
+    chat = first.row.get("chat_id")
+    mid = first.row.get("msg_id")
+    return dict(target_id=_token(first.key), canonical_namespace=first.base[0],
+                chat_id=chat if _id(chat)==first.base[1] else first.base[1],
+                msg_id=mid if _id(mid)==first.base[2] else first.base[2], version_tag=first.version,
+                **_lineage(r for r in group if not r.blocked), sources=[r.ref() for r in group])
 
 
 def _compatible(records, name):
@@ -494,6 +571,8 @@ def _accepted(evidence, target, name, records):
             return None
         choice = choice.get("value")
     if choice is not None:
+        if decision.get("explicit_source"):
+            records = [r for r in records if r.uri == decision.get("source_uri")]
         if any(encode(rec.values[name]) == encode(choice) for rec in records):
             return dict(decision, value=choice)
     else:
@@ -628,7 +707,11 @@ def _fuse(evidence, group):
     first = group[0]
     result = _summary(group)
     result.update(first.ref())
-    result.update({k: first.row.get(k) for k in ("device", "app_family", "user_space", "namespace", "record_status")})
+    result.update({k: first.row.get(k) for k in ("device", "app_family", "user_space", "namespace", "record_status",
+                                                       "attribution", "source_kind", "local_msg_id", "server_msg_id",
+                                                       "sender_candidates", "sender_conflict", "direction", "media_type",
+                                                       "source_fields", "input_form", "chat_name", "tl_status",
+                                                       "account_id", "app_package", "evidence_state")})
     fields, candidates, decisions, conflicts = {}, {}, {}, []
     for name in sorted({k for rec in group for k in rec.values}):
         records = [rec for rec in group if rec.has(name)]
@@ -652,9 +735,17 @@ def _fuse(evidence, group):
             origin = next((r for r in matches if r.uri == preferred), matches[0])
             location = origin.candidate(name)["locator"] or {}
             # A template can read the body from a joined table.
-            if origin is not first or location.get("table") != (first.row.get("locator") or {}).get("table"):
+            if (origin is not first or location.get("coordinates") in
+                    ("json_value","delimited_value","xlsx_cell","html_text","html_cell","html_attribute")
+                    or location.get("table") != (first.row.get("locator") or {}).get("table")):
                 result["body_source"] = dict(origin.ref(), locator=location)
     result.update({k: fields.get(k) for k in FIELDS})
+    differences = [dict(d, **rec.ref()) for rec in group for d in rec.row.get("row_conflicts", ())]
+    if differences:
+        result["row_conflicts"] = differences
+        conflicts = sorted(set(conflicts) | {d["field"] for d in differences})
+        if result["record_status"] == "present":
+            result["record_status"] = "conflict"
     result.update(fields=fields, candidates=candidates, conflicts=conflicts, adjudications=decisions,
                   weak_reason=first.weak)
     if first.weak:
@@ -671,7 +762,45 @@ def fused_view(store, *, view="fused", app_family=None, user_space=None, chat_id
     return [_fuse(evidence, group) for group in groups]
 
 
-def decision_sources(store, target_id, source_uri=None, *, revert=False):
+def fused_windows(store, windows, resume=None, **filters):
+    """The complete view emits regular keys, then split edit versions, then weak occurrences.
+
+    Re-read bounded windows for deferred phases rather than retaining an unbounded
+    queue. Each group belongs to the window containing its first eligible record.
+    """
+    phases = ("regular", "edits", "weak")
+    number, pending, mark = resume or (0, (), None)
+    deferred = set(pending)
+    for index in range(number, len(phases)):
+        phase = phases[index]
+        if phase != "regular" and phase not in deferred:
+            continue
+        for focus, owners, last in windows(mark if index==number else None):
+            data = _Evidence(store, focus=focus, **filters)
+            groups = []
+            first = {}
+            for rec in data.records:
+                ref = rec.row["run_id"], rec.row["obs_id"]
+                key = rec.base, str(rec.row.get("version_tag", "current"))
+                if rec.version != key[1]:
+                    first.setdefault(key, ref)
+                if rec.weak and ref in owners:
+                    deferred.add("weak")
+                    if phase == "weak":
+                        groups.append([rec])
+            if phase != "weak":
+                for group in data.groups.values():
+                    rec = group[0]
+                    key = rec.base, str(rec.row.get("version_tag", "current"))
+                    edited = rec.version != key[1]
+                    if edited:
+                        deferred.add("edits")
+                    if edited == (phase == "edits") and first.get(key, (rec.row["run_id"],rec.row["obs_id"])) in owners:
+                        groups.append(group)
+            yield focus, [_fuse(data, group) for group in groups], (index, tuple(sorted(deferred)), last)
+
+
+def decision_sources(store, target_id, source_uri=None, *, revert=False, accepted=False, value=None):
     """Resolve the durable target shown in a diff even when no particular side was selected."""
     if revert:
         # A rejected merge no longer has a live group. Its active decision
@@ -688,6 +817,20 @@ def decision_sources(store, target_id, source_uri=None, *, revert=False):
             token = _token(key)
             if target_id == token or (target_id.startswith(token + ":")
                                       and any(target_id[len(token)+1:] in r.values for r in group)):
+                if accepted and target_id != token:
+                    name = target_id[len(token)+1:]
+                    if isinstance(value, dict) and "field" in value:
+                        if value["field"] != name:
+                            raise Fault("采纳字段与目标不一致")
+                        value = value.get("value")
+                    available = [r for r in group if r.has(name)]
+                    chosen = [r for r in available if source_uri is None or r.uri == source_uri]
+                    if not _compatible(available, name) or not chosen:
+                        raise Fault("选定的来源不支持此字段或语义不兼容")
+                    if value is not None and all(encode(r.values[name]) != encode(value) for r in chosen):
+                        raise Fault("采纳值与所选来源的原始候选不符")
+                    if value is None and len({r.comparable(name) for r in chosen}) > 1:
+                        raise Fault("所选来源含有多个值，请先选择具体值")
                 return list(dict.fromkeys(r.uri for r in group))
         return []
     observations = store.observations(obs_id=target_id, source_uri=source_uri, limit=2)
@@ -725,7 +868,8 @@ def _related(evidence, selected):
         target = None
         if link.get("target_obs_id"):
             target = link["run_id"], link["target_obs_id"]
-        elif link.get("msg_id") is not None and not rec.weak and not rec.blocked:
+        elif (link.get("msg_id") is not None and link.get("key_type") != "server_msg_id"
+              and not rec.weak and not rec.blocked):
             chat = _id(link.get("chat_id", rec.base[1]))
             if chat == _id(rec.row.get("chat_id")):
                 chat = rec.base[1]
@@ -827,4 +971,4 @@ def trace_evidence(store, *, obs_id=None, field=None, attachment_sha256=None, ch
     return dict(occurrences=occurrences, missing=missing, history=history, relations=relations, related=related,
                 unknowns=unknowns, excluded=excluded,
                 attachments=attachments, unique_content_count=len(seen), occurrence_count=len(attachments),
-                independent_source_count=len({r.chain for r in selected}))
+                **_lineage(selected))

@@ -1,13 +1,15 @@
 """Machine submissions, escaped Markdown and byte-budgeted text previews."""
 import csv
 import io
+import os
 import re
 
-from .native.database import check_sidecars
-from .mobile.invalidation import stale_reason
+from . import field_proof
+from .native.database import check_receipt
+from .mobile.invalidation import full_snapshot, stale_reason
 from .protocol import Fault, encode, result
 from .evidence import companions, lineage
-from .workspace import atomic_write
+from .workspace import staged_file
 
 
 def preview(text, cursor=0, **extra):
@@ -56,9 +58,10 @@ class Reports:
                             "SELECT 1 FROM entities WHERE id=? AND uri=?",
                             (answer["entity"], answer["uri"])).fetchone():
                         raise Fault(f"{q['qid']} 关联的解析结果已更新，请复核并重新提交")
+                    receipt = field_proof.replay(self.ws, answer)
                     if "related" in answer:
                         try:
-                            current = companions(self.ws, nodes[0], answer["entity"])
+                            current = companions(self.ws, nodes[0], answer["entity"], receipt)
                         except (Fault, OSError) as exc:
                             raise Fault(f"{q['qid']} 关联文件已变化或不可用，请复核后重新提交") from exc
                         if current != answer["related"]:
@@ -67,11 +70,14 @@ class Reports:
                         proof = self.ws.require("calculation", answer["rule"]["proof"])
                         if proof["uri"] != answer["uri"] or proof["sha256"] != answer["sha256"]:
                             raise Fault("资金凭证与证据不符")
-                        check_sidecars(self.ws.resolve(proof["uri"]))
+                        check_receipt(self.ws, proof)
+                    if "signature" in answer:
+                        from .investigation import verify_signature
+                        verify_signature(self.ws,answer)
                     for human in self.references(q, answer):
-                        for uri, digest in zip(human["uris"], human.get("image_sha256", [])):
+                        for uri, digest in zip(human["uris"], human.get("source_sha256",human.get("image_sha256", []))):
                             if lineage(self.ws, uri)[0]["sha256"] != digest:
-                                raise Fault(f"{q['qid']} 协查图片已变化")
+                                raise Fault(f"{q['qid']} 协查来源已变化")
                 pairs.append((q, answer))
         return pairs
 
@@ -117,8 +123,17 @@ class Reports:
                         "解析方法或操作记录", "", literal(a["command"]), "",
                         "位置与门禁规则", "", literal(encode({"location": a["location"], "rule": a["rule"],
                                                      "entity": a["entity"]}).decode()), ""])
+            if "verification" in a:
+                receipt = self.ws.require("answer_evidence", a["id"])
+                out.extend(["复核范围 · " + a["verification"]["label"], "",
+                            literal(encode(receipt).decode()), ""])
+            else:
+                out.extend(["历史提交未记录逐字段回执", ""])
+            if "signature" in a:
+                signature = self.ws.require("human_signature",a["id"])
+                out.extend(["人工复核与签署", "", literal(encode(signature).decode()), ""])
             if "mobile_snapshot" in a:
-                out.extend(["移动来源与裁决快照", "", literal(encode(a["mobile_snapshot"]).decode()), ""])
+                out.extend(["移动来源与裁决快照", "", literal(encode(full_snapshot(self.ws,a)).decode()), ""])
             if position := self.blf_position(a):
                 out.extend(["BLF 帧位置", "", literal(position), ""])
             if a["rule"].get("proof"):
@@ -178,6 +193,9 @@ class Reports:
             name, content, hints = self.render(pairs, format)
             path = self.ws.root / name
             pending = sum(not a for _, a in pairs)
-            atomic_write(path, content)
+            with staged_file(path, lambda out: out.write(content)) as tmp:
+                if pairs != self.snapshot(strict=True):
+                    raise Fault("报告定稿前证据已变化，请复核重试")
+                os.replace(tmp, path)
             self.ws.emit("REPORT_EXPORTED", {"name": name, "pending": pending})
         return result("导出完成", {"file": name, "total": len(pairs), "pending": pending}, path, hints)

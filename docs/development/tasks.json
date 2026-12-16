@@ -1,0 +1,2602 @@
+{
+  "baseline": "31bf08b1fc65db3f03431bfa8bac6f723259d880",
+  "analyzer_baseline": "3.23",
+  "protocol_baseline": 2,
+  "kit_sha256": "72feba9fe2ed2561011e82b961758bd91c087e75beabdcd9e56b9f4b6363d068",
+  "tasks": [
+    {
+      "id": "G01",
+      "phase": "A",
+      "title": "新依赖造成重算失败时，统一旧观察、旧答案和报告状态",
+      "audit_ids": [
+        "DAT18",
+        "PER09",
+        "ANS08"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "案件后端",
+        "桌面移动工作区",
+        "协议与导出"
+      ],
+      "source": [
+        "services/daemon/forendock/workspace.py",
+        "services/daemon/forendock/engine.py",
+        "services/daemon/forendock/dependencies.py",
+        "services/daemon/forendock/mobile/store.py",
+        "services/daemon/forendock/mobile/invalidation.py",
+        "services/daemon/forendock/questions.py",
+        "services/daemon/forendock/reports.py",
+        "services/daemon/forendock/case_package.py",
+        "services/daemon/forendock/mobile/validity.py",
+        "services/daemon/forendock/mobile/service.py",
+        "apps/desktop/src/mobile.ts",
+        "packages/protocol/contract.json"
+      ],
+      "dependencies": [],
+      "audit_tests": [
+        "S15",
+        "S8"
+      ],
+      "tests": [
+        "tests.s15_cases",
+        "tests.test_s15",
+        "tests.test_mobile_wal",
+        "scripts/ui_actions.mjs · exerciseMobileConflict"
+      ],
+      "results": [
+        "S15 五组 15 案 30/30，3.23 原有场景也为 30/30。登记后暂停、取消重开两类窗口各用完整 WAL 与 SQLite 实际写出的非空 journal，修复前四次旧答仍能交卷，修复后四次均拦截。",
+        "独立源码副本 check-g01，351 Python 用例、Rust、Chromium、WebKit、macOS 离线包验证通过。--clean 末项非空工作树退出 1。"
+      ],
+      "issues": [
+        "合成库。无法仅从静态非空 journal 确认可用新快照，保留上次运行供历史复核。"
+      ],
+      "next": "保持 S15 及时间窗口回归，接续 G03、G02、G04。",
+      "acceptance": "复做 S15 的五组对照。一次与分次导入给出一致有效性结论，旧版可查但明确标过期，严格报告拒收未复核版本"
+    },
+    {
+      "id": "G02",
+      "phase": "A",
+      "title": "建立文件、表、记录、字段四层覆盖说明",
+      "audit_ids": [
+        "AG11",
+        "PER03",
+        "SQL31",
+        "DAT12"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "解析调度"
+      ],
+      "source": [
+        "services/daemon/forendock/engine.py",
+        "services/daemon/forendock/entities.py",
+        "services/daemon/forendock/mobile/observations.py",
+        "services/daemon/forendock/mobile/service.py",
+        "services/daemon/forendock/mobile/coverage.py",
+        "services/daemon/forendock/mobile/app_tables.py",
+        "services/daemon/forendock/native/archives.py",
+        "scripts/verify_single_db.py",
+        "apps/desktop/src/mobile.ts",
+        "services/daemon/forendock/sqlite_values.py",
+        "services/daemon/forendock/sqlite_view.py",
+        "services/daemon/forendock/sqlite_cells.py",
+        "services/daemon/forendock/mobile/history.py",
+        "services/daemon/forendock/mobile/sqlite_wal.py",
+        "services/daemon/forendock/native/database.py",
+        "services/daemon/forendock/case_search.py",
+        "services/daemon/forendock/sqlite_match.py",
+        "apps/desktop/src-tauri/src/lib.rs",
+        "apps/desktop/src-tauri/src/sqlite.rs",
+        "apps/desktop/src-tauri/src/sqlite/incremental.rs",
+        "apps/desktop/src/api.ts",
+        "apps/desktop/src/database.ts",
+        "apps/desktop/src/search.ts",
+        "apps/desktop/src/protocol.ts",
+        "tests/test_sql_shape.py",
+        "tests/test_sql_values.py",
+        "tests/test_desktop_native.py",
+        "packages/protocol/contract.json",
+        "scripts/ui_test.py",
+        "scripts/ui_actions.mjs",
+        "services/daemon/forendock/mobile/custom_stream.py",
+        "services/daemon/forendock/mobile/template_jobs.py",
+        "services/daemon/forendock/mobile/store.py",
+        "services/daemon/forendock/service.py",
+        "tests/test_template_stream.py",
+        "scripts/verify_mapping.py",
+        "services/daemon/forendock/mobile/json_recovery.py",
+        "services/daemon/forendock/mobile/json_ranges.py",
+        "services/daemon/forendock/mobile/stream_json.py",
+        "services/daemon/forendock/mobile/exports.py",
+        "tests/test_json_continuation.py",
+        "services/daemon/forendock/field_proof.py",
+        "services/daemon/forendock/mobile/delimited.py",
+        "services/daemon/forendock/mobile/formats.py",
+        "services/daemon/forendock/mobile/handoff.py",
+        "services/daemon/forendock/mobile/matches.py",
+        "apps/desktop/src/activity.ts",
+        "tests/test_delimited_coordinates.py",
+        "tests/test_case_search.py"
+      ],
+      "dependencies": [
+        "G01"
+      ],
+      "audit_tests": [
+        "S2",
+        "S3",
+        "S9",
+        "S12",
+        "S16"
+      ],
+      "tests": [
+        "tests.test_coverage",
+        "tests.test_mobile_acceptance",
+        "scripts/verify_single_db.py --measure-partial",
+        "tests.test_sql_shape",
+        "tests.test_sql_values",
+        "tests.test_desktop_native",
+        "tests.test_template_stream",
+        "tests.test_json_continuation",
+        "tests.test_json_coordinates",
+        "tests.test_delimited_coordinates",
+        "tests.test_handoff",
+        "tests.test_case_search",
+        "scripts/ui_actions.mjs"
+      ],
+      "results": [
+        "5 项覆盖回归及 18 项移动验收通过。S2 三个原件的已读/总行数为 19999/19999、20000/20000、20000/20001，末项 PARTIAL row_limit。均命中二次缓存，源文件未改动。",
+        "305 张干扰表与 1,101 列消息表并存，清单和逐表覆盖均为 306 张。",
+        "联表投影按真实行与列计数，重复关联只占一行，超长字段引用标为待复核。",
+        "JSON 异常字段在覆盖表分开标为 PARTIAL。复验 29 项及带覆盖校验 14 项通过，字段超过 4 MiB、不可解码字符、重复键、非消息项、外层截断与错误分隔均有合成对照。",
+        "check-delim1 143 项通过。分隔表逐字段坐标、非唯一列、超限和损坏字段测试通过，Chromium 确认无表头 BCP 第三列偏移及撤回交接后清空失效命中。"
+      ],
+      "issues": [
+        "已登记文件为统计边界。非表数据的原始业务记录分母缺乏依据时保持未知。超限字段分开计为延迟取得，不能算业务语义已解释。"
+      ],
+      "next": "结合 G06、G07、G13 复核派生成员、映射源和越界后数据。",
+      "acceptance": "S2、S3、S9、S12 每一件均有读取、跳过、截断、失败或成功状态及原因。分别给出应有、实际、未知分母"
+    },
+    {
+      "id": "G03",
+      "phase": "A",
+      "title": "对齐各入口的原始字段保真与展示",
+      "audit_ids": [
+        "SQL32",
+        "AND04",
+        "DAT14",
+        "DAT15",
+        "DAT16",
+        "DAT17",
+        "AG20"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "客户端"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/formats.py",
+        "services/daemon/forendock/native/database.py",
+        "services/daemon/forendock/native/media.py",
+        "services/daemon/forendock/board.py",
+        "services/daemon/forendock/text_evidence.py",
+        "apps/desktop/src-tauri/src/sqlite.rs",
+        "apps/desktop/src/database.ts",
+        "tests/test_fidelity.py",
+        "services/daemon/forendock/sqlite_values.py",
+        "services/daemon/forendock/sqlite_view.py",
+        "services/daemon/forendock/sqlite_cells.py",
+        "services/daemon/forendock/mobile/history.py",
+        "services/daemon/forendock/mobile/sqlite_wal.py",
+        "services/daemon/forendock/mobile/app_tables.py",
+        "services/daemon/forendock/mobile/observations.py",
+        "services/daemon/forendock/case_search.py",
+        "services/daemon/forendock/sqlite_match.py",
+        "apps/desktop/src-tauri/src/lib.rs",
+        "apps/desktop/src-tauri/src/sqlite/incremental.rs",
+        "apps/desktop/src/api.ts",
+        "apps/desktop/src/search.ts",
+        "apps/desktop/src/protocol.ts",
+        "tests/test_sql_shape.py",
+        "tests/test_sql_values.py",
+        "tests/test_desktop_native.py",
+        "packages/protocol/contract.json",
+        "scripts/ui_test.py",
+        "scripts/ui_actions.mjs",
+        "services/daemon/forendock/sqlite_index_cell.py",
+        "services/daemon/forendock/engine.py",
+        "services/daemon/forendock/case_package.py",
+        "tests/test_sql_index_cells.py",
+        "services/daemon/forendock/mobile/stream_json.py",
+        "services/daemon/forendock/mobile/json_ranges.py",
+        "services/daemon/forendock/mobile/exports.py",
+        "services/daemon/forendock/mobile/ledger_proof.py",
+        "services/daemon/forendock/mobile/handoff.py",
+        "services/daemon/forendock/mobile/threads.py",
+        "services/daemon/forendock/mobile/reconcile.py",
+        "services/daemon/forendock/mobile/matches.py",
+        "services/daemon/forendock/mobile/service.py",
+        "services/daemon/forendock/analyzers/mobile.py",
+        "services/daemon/forendock/field_proof.py",
+        "apps/desktop/src/activity.ts",
+        "apps/desktop/src/mobile.ts",
+        "apps/desktop/src/threads.ts",
+        "apps/desktop/src/workbench.ts",
+        "apps/desktop/static/desktop.css",
+        "apps/desktop/macos/window.m",
+        "tests/test_json_coordinates.py",
+        "services/daemon/forendock/mobile/json_recovery.py",
+        "services/daemon/forendock/mobile/coverage.py",
+        "tests/test_json_continuation.py",
+        "services/daemon/forendock/text_search.py",
+        "tests/test_search_coordinates.py",
+        "scripts/verify_scale.py",
+        "scripts/verify_single_sources.py",
+        "scripts/verify_search.py",
+        "services/daemon/forendock/mobile/delimited.py",
+        "tests/test_delimited_coordinates.py",
+        "tests/test_case_search.py",
+        "services/daemon/forendock/mobile/sheet_xml.py",
+        "services/daemon/forendock/mobile/sheets.py",
+        "tests/test_sheet_stream.py",
+        "scripts/verify_sheets.py",
+        "services/daemon/forendock/mobile/html_events.py",
+        "services/daemon/forendock/mobile/report_html.py",
+        "services/daemon/forendock/mobile/report_probe.py",
+        "scripts/blind_collect.py",
+        "tests/test_html_stream.py"
+      ],
+      "dependencies": [
+        "G01"
+      ],
+      "audit_tests": [
+        "S13",
+        "S8",
+        "V03"
+      ],
+      "tests": [
+        "tests.test_fidelity",
+        "tests.test_desktop_native.DesktopNative.test_type_and_byte_windows_survive_malformed_text",
+        "tests.test_server_analysis",
+        "scripts/ui_actions.mjs · db-field",
+        "tests.test_sql_shape",
+        "tests.test_sql_values",
+        "tests.test_desktop_native",
+        "tests.test_sql_index_cells",
+        "tests.test_json_coordinates",
+        "tests.test_stream_json",
+        "tests.test_field_proof",
+        "tests.test_handoff",
+        "scripts/ui_actions.mjs",
+        "tests.test_json_continuation",
+        "tests.test_coverage",
+        "tests.test_search_coordinates",
+        "scripts/verify_scale.py --rows 20000/100000/200000/1000000",
+        "scripts/verify_single_sources.py --rows 20001 --width 570",
+        "tests.test_delimited_coordinates",
+        "tests.test_case_search",
+        "tests.test_sheet_stream",
+        "scripts/verify_sheets.py --rows 33001",
+        "tests.test_html_stream",
+        "scripts/verify_sheets.py --format html --rows 33001"
+      ],
+      "results": [
+        "S13 11 个输入，4 项保真回归、15 项服务和数据库回归、25 项本地进程与协议回归通过。Rust 5 项及 Clippy 通过。",
+        "桌面读取 65 MiB 加 17 字节 BLOB 的最后 7 字节和 UTF-16le 跨窗字符。SQL 派生原存储字节、来源和 WAL 复核通过。",
+        "主键索引表按实际存储顺序复读。已核对 1,303 行、超过 8,000 个溢出页、内部节点、生成列、列值合计超预算、隐藏三种 rowid 别名、损坏链拒收与缓存隔离。",
+        "json-refine2 通过 53 项。换读库版本只影响相应运行和答案。字节、行号、JSON 指针及直接字段和数组下钻复读已比对。Chromium 会话切换和 JSON 字段跳到原字节核对通过。",
+        "JSON 异常字段在覆盖表分开标为 PARTIAL。复验 29 项及带覆盖校验 14 项通过，字段超过 4 MiB、不可解码字符、重复键、非消息项、外层截断与错误分隔均有合成对照。",
+        "全案检索核对跨块文字、当前提交、GB18030 嵌套字段、同文两处和键名，13 项通过。Chromium 搜索打开准确 JSON 原始区间和观察，切换后保留同一版本的所选记录。",
+        "G25 字节坐标版在 4 档规模逐记录核对 JSON 原字节和三个字段，逻辑摘要与 S5 基线相同，原件变化 0。百万条首命中 1745.463 ms，完成 603128.45 ms，缓存 201/201。",
+        "check-delim1 143 项通过。分隔表逐字段坐标、非唯一列、超限和损坏字段测试通过，Chromium 确认无表头 BCP 第三列偏移及撤回交接后清空失效命中。",
+        "check-xls4 94 项通过。sheet-33001 实测 264,008 格逐值一致，工作表行、正文单元格、共享串、公式及缓存复算，复导 1/1。sheet-ui-2 在 Chromium 核对两份 XML 的派生文件及十六进制位置。",
+        "check-html5 187 项通过。HTML/XLSX 分别核对 33,001 行、264,008 格。html-ui-2 通过 Chromium，核对实体文本命中与原始 HTML 位置。"
+      ],
+      "issues": [
+        "S13 只说明本次课堂语料。自动文本识别以 BOM 和 UTF-8 为主。XML 不能表示的字符需回读 ABX。普通字段窗默认 SQLite UTF-8 接口，增量窗及 sql.extract 取原存储位。"
+      ],
+      "next": "持续跟踪各适配器遗漏和数据量边界，联审 G02、G13、G17、G25。",
+      "acceptance": "保留 3.22 在合成表上的改善，S13 课堂词例在清单、只读页、授权、转译、明细和原件各层可对照，排除或不可读有可核验状态。对外报告只交付必要信息"
+    },
+    {
+      "id": "G04",
+      "phase": "A",
+      "title": "可重放的单项证据绑定与答案校验",
+      "audit_ids": [
+        "ANS04",
+        "ANS05",
+        "ANS07",
+        "DAT10",
+        "UI23"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "答案服务"
+      ],
+      "source": [
+        "services/daemon/forendock/questions.py",
+        "services/daemon/forendock/evidence.py",
+        "services/daemon/forendock/reports.py",
+        "services/daemon/forendock/mobile/service.py",
+        "services/daemon/forendock/field_proof.py",
+        "services/daemon/forendock/sqlite_view.py",
+        "services/daemon/forendock/case_package.py",
+        "apps/desktop/src/answers.ts",
+        "services/daemon/forendock/mobile/stream_json.py",
+        "services/daemon/forendock/mobile/json_ranges.py",
+        "services/daemon/forendock/mobile/exports.py",
+        "services/daemon/forendock/mobile/ledger_proof.py",
+        "services/daemon/forendock/mobile/handoff.py",
+        "services/daemon/forendock/mobile/threads.py",
+        "services/daemon/forendock/mobile/reconcile.py",
+        "services/daemon/forendock/mobile/matches.py",
+        "services/daemon/forendock/analyzers/mobile.py",
+        "services/daemon/forendock/engine.py",
+        "apps/desktop/src/api.ts",
+        "apps/desktop/src/activity.ts",
+        "apps/desktop/src/mobile.ts",
+        "apps/desktop/src/threads.ts",
+        "apps/desktop/src/workbench.ts",
+        "apps/desktop/static/desktop.css",
+        "apps/desktop/macos/window.m",
+        "scripts/ui_actions.mjs",
+        "tests/test_json_coordinates.py",
+        "services/daemon/forendock/mobile/json_recovery.py",
+        "services/daemon/forendock/mobile/observations.py",
+        "services/daemon/forendock/mobile/coverage.py",
+        "tests/test_json_continuation.py",
+        "services/daemon/forendock/case_search.py",
+        "services/daemon/forendock/text_search.py",
+        "apps/desktop/src/search.ts",
+        "tests/test_search_coordinates.py",
+        "scripts/verify_scale.py",
+        "scripts/verify_single_sources.py",
+        "scripts/verify_search.py",
+        "services/daemon/forendock/mobile/delimited.py",
+        "services/daemon/forendock/mobile/formats.py",
+        "apps/desktop/src/protocol.ts",
+        "packages/protocol/contract.json",
+        "tests/test_delimited_coordinates.py",
+        "tests/test_case_search.py",
+        "services/daemon/forendock/mobile/sheet_xml.py",
+        "services/daemon/forendock/mobile/sheets.py",
+        "tests/test_sheet_stream.py",
+        "scripts/verify_sheets.py",
+        "scripts/ui_test.py",
+        "services/daemon/forendock/mobile/html_events.py",
+        "services/daemon/forendock/mobile/report_html.py",
+        "services/daemon/forendock/mobile/report_probe.py",
+        "scripts/blind_collect.py",
+        "tests/test_html_stream.py"
+      ],
+      "dependencies": [
+        "G01",
+        "G03"
+      ],
+      "audit_tests": [
+        "S7",
+        "S15",
+        "V01",
+        "V02",
+        "V05"
+      ],
+      "tests": [
+        "tests.test_field_proof",
+        "tests.test_mobile_wal",
+        "scripts/ui_actions.mjs",
+        "tests.test_json_coordinates",
+        "tests.test_stream_json",
+        "tests.test_handoff",
+        "tests.test_json_continuation",
+        "tests.test_coverage",
+        "tests.test_search_coordinates",
+        "scripts/verify_scale.py --rows 20000/100000/200000/1000000",
+        "scripts/verify_single_sources.py --rows 20001 --width 570",
+        "tests.test_delimited_coordinates",
+        "tests.test_case_search",
+        "tests.test_sheet_stream",
+        "scripts/verify_sheets.py --rows 33001",
+        "tests.test_html_stream",
+        "scripts/verify_sheets.py --format html --rows 33001"
+      ],
+      "results": [
+        "S7 单行文件原先接受第 99 行且能导出，现拒绝。X5 三道同源题失效，第四题仍有效。6 项字段测试及 367 项全量 Python 测试通过。",
+        "json-refine2 通过 53 项。换读库版本只影响相应运行和答案。字节、行号、JSON 指针及直接字段和数组下钻复读已比对。Chromium 会话切换和 JSON 字段跳到原字节核对通过。",
+        "JSON 异常字段在覆盖表分开标为 PARTIAL。复验 29 项及带覆盖校验 14 项通过，字段超过 4 MiB、不可解码字符、重复键、非消息项、外层截断与错误分隔均有合成对照。",
+        "全案检索核对跨块文字、当前提交、GB18030 嵌套字段、同文两处和键名，13 项通过。Chromium 搜索打开准确 JSON 原始区间和观察，切换后保留同一版本的所选记录。",
+        "G25 字节坐标版在 4 档规模逐记录核对 JSON 原字节和三个字段，逻辑摘要与 S5 基线相同，原件变化 0。百万条首命中 1745.463 ms，完成 603128.45 ms，缓存 201/201。",
+        "check-delim1 143 项通过。分隔表逐字段坐标、非唯一列、超限和损坏字段测试通过，Chromium 确认无表头 BCP 第三列偏移及撤回交接后清空失效命中。",
+        "check-xls4 94 项通过。sheet-33001 实测 264,008 格逐值一致，工作表行、正文单元格、共享串、公式及缓存复算，复导 1/1。sheet-ui-2 在 Chromium 核对两份 XML 的派生文件及十六进制位置。",
+        "check-html5 187 项通过。HTML/XLSX 分别核对 33,001 行、264,008 格。html-ui-2 通过 Chromium，核对实体文本命中与原始 HTML 位置。"
+      ],
+      "issues": [
+        "只核对位置的人工判断仍可提交，但报告明确标出核验范围。缺乏可复算字段时不签署来源匹配。"
+      ],
+      "next": "与 G09、G26 联动复核历史版本及题型。",
+      "acceptance": "同一答案可定位具体来源版本、表键列或导出坐标，不存在的行不能显示为已核实。S7 的两个互斥答案不得同时标作事实已证"
+    },
+    {
+      "id": "G05",
+      "phase": "A",
+      "title": "独立盲测集与发布验收口径",
+      "audit_ids": [
+        "QA01",
+        "QA03",
+        "QA04",
+        "QA05",
+        "APP24",
+        "IN38"
+      ],
+      "status": "BLOCKED",
+      "modules": [
+        "独立验收"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/benchmark.py",
+        "scripts/blind_collect.py",
+        "scripts/blind_score.py",
+        "scripts/blind_format.py",
+        "tests/test_blind.py",
+        "services/daemon/forendock/mobile/service.py"
+      ],
+      "dependencies": [],
+      "audit_tests": [
+        "S1",
+        "S3",
+        "S7"
+      ],
+      "tests": [
+        "tests.test_blind",
+        "tests.test_mobile_acceptance",
+        "tests.test_mobile_reconcile"
+      ],
+      "results": [
+        "采集和评分分进程运行，实跑两项逐值相符、1 项确认为不存在，全部是合成对照。52 项相关测试通过。"
+      ],
+      "issues": [
+        "工具链已通过合成核验。独立保留集、跨版本实样、真实整套历史题的输入与真值均未提供，未进入实测排名。"
+      ],
+      "next": "取得独立样本、上游版本与封存真值后分角色运行并复核。",
+      "acceptance": "分离生成端、解析端与参考答案。记录平台、版本、导入根、异常、真值、漏报与误报，留出跨版本及历史题整套验收"
+    },
+    {
+      "id": "G06",
+      "phase": "B",
+      "title": "常规归档的成员目录、按需提取与递归入案",
+      "audit_ids": [
+        "IN13",
+        "IN14",
+        "IN18",
+        "IN19",
+        "IN20",
+        "IN21",
+        "IN22",
+        "IN23",
+        "IN37"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "容器"
+      ],
+      "source": [
+        "services/daemon/forendock/native/archives.py",
+        "services/daemon/forendock/native/members.py",
+        "services/daemon/forendock/engine.py",
+        "services/daemon/forendock/native/expansion.py",
+        "services/daemon/forendock/workspace.py",
+        "tests/test_expansion.py",
+        "scripts/gen_fixtures.py"
+      ],
+      "dependencies": [
+        "G02"
+      ],
+      "audit_tests": [
+        "S9"
+      ],
+      "tests": [
+        "tests.test_expansion",
+        "tests.test_archives",
+        "tests.test_archive_ingest",
+        "tests.test_tracks",
+        "tests.test_coverage"
+      ],
+      "results": [
+        "S9 两份散件加五种容器由 2 命中增至 7，原件未改，重复导入 7 项缓存。截断和缺卷各有警告。7 项新增回归、379 项全量 Python 通过。"
+      ],
+      "issues": [
+        "ZIP 限存储和 Deflate，目录受预检预算限制。TAR 不解析稀疏文件。分卷需另行取得完整卷组，未实现分卷拼接或 7z、RAR 解包。"
+      ],
+      "next": "G07 核验容器内逻辑路径与后到日志。",
+      "acceptance": "S9 中相同库在散文件和允许展开的归档内得到同样字段。逐层有来源、预算、错误和旁证，缺卷明确标出"
+    },
+    {
+      "id": "G07",
+      "phase": "B",
+      "title": "手机备份根识别与逻辑路径重分派",
+      "audit_ids": [
+        "IN22",
+        "IN23",
+        "IN24",
+        "IN25",
+        "IN26",
+        "IN27",
+        "IOS05",
+        "IOS06",
+        "DAT13"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "备份"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/ios_harmony.py",
+        "services/daemon/forendock/dependencies.py",
+        "services/daemon/forendock/mobile/ios_backup.py",
+        "services/daemon/forendock/mobile/invalidation.py",
+        "services/daemon/forendock/workspace.py",
+        "tests/test_backup_dispatch.py"
+      ],
+      "dependencies": [
+        "G01",
+        "G06"
+      ],
+      "audit_tests": [
+        "S12",
+        "S15",
+        "V03",
+        "V07"
+      ],
+      "tests": [
+        "tests.test_backup_dispatch",
+        "tests.test_dependencies",
+        "tests.test_s15"
+      ],
+      "results": [
+        "S12 三对散件与哈希载荷均核验摘要，微信、偏好均产生等价解析。X1 归档换件后更新消息并阻断旧签署。7 项新回归和 23 项关联回归通过。"
+      ],
+      "issues": [
+        "仅适用于可读 Files 清单及同根载荷。暂未核验真实设备备份及所有 NSKeyedArchiver 元数据变体。系统短信专项在 G19 另验。"
+      ],
+      "next": "联动 G08 核对多路分派，后续随 G19 验证系统库。",
+      "acceptance": "S12 无后缀载荷和展开件对照，校验 fileID、域、路径与内容身份。缺件、重复、错误域单列，不以映射数代替可读数"
+    },
+    {
+      "id": "G08",
+      "phase": "B",
+      "title": "按表和对象调度多种应用规则",
+      "audit_ids": [
+        "AND08",
+        "APP01",
+        "APP02",
+        "APP03",
+        "TG02",
+        "DAT12",
+        "UNK04"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "应用调度"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/apps.py",
+        "services/daemon/forendock/mobile/app_tables.py",
+        "services/daemon/forendock/mobile/routing.py",
+        "services/daemon/forendock/mobile/reconcile.py",
+        "tests/test_routing.py",
+        "services/daemon/forendock/mobile/report_probe.py",
+        "services/daemon/forendock/mobile/context.py",
+        "services/daemon/forendock/engine.py",
+        "services/daemon/forendock/dependencies.py",
+        "tests/test_report_detection.py",
+        "services/daemon/forendock/mobile/html_events.py",
+        "services/daemon/forendock/mobile/report_html.py",
+        "services/daemon/forendock/mobile/formats.py",
+        "services/daemon/forendock/mobile/exports.py",
+        "services/daemon/forendock/mobile/handoff.py",
+        "services/daemon/forendock/mobile/matches.py",
+        "services/daemon/forendock/mobile/observations.py",
+        "services/daemon/forendock/case_search.py",
+        "services/daemon/forendock/field_proof.py",
+        "scripts/blind_collect.py",
+        "scripts/verify_sheets.py",
+        "scripts/ui_actions.mjs",
+        "scripts/ui_test.py",
+        "tests/test_html_stream.py",
+        "apps/desktop/src/activity.ts",
+        "apps/desktop/src/api.ts",
+        "apps/desktop/src/mobile.ts",
+        "apps/desktop/src/search.ts"
+      ],
+      "dependencies": [
+        "G02"
+      ],
+      "audit_tests": [
+        "S1",
+        "S12",
+        "V04"
+      ],
+      "tests": [
+        "tests.test_routing",
+        "tests.test_mobile_apps",
+        "tests.test_mobile_acceptance",
+        "tests.test_mobile_reconcile",
+        "tests.test_report_detection",
+        "tests.test_html_stream",
+        "scripts/verify_sheets.py --format html --rows 33001",
+        "scripts/ui_actions.mjs"
+      ],
+      "results": [
+        "S12 四组均保留微信正文。混合 7 表 6 个不同解析器各投影一行，干扰表保留未解析。S1 未知、兼容、包路径与冲突分列。150 项关联测试通过。",
+        "renamed-before 复现 3 项失败。renamed-2 通过 4 项，含错后缀、无扩展名、归档内目录、重开后补传附件与干扰样本。",
+        "check-html5 187 项通过。HTML/XLSX 分别核对 33,001 行、264,008 格。html-ui-2 通过 Chromium，核对实体文本命中与原始 HTML 位置。"
+      ],
+      "issues": [
+        "身份归属为结构和路径依据，未对客户端构建或账号所有权作鉴定。组合业务表的跨记录规则仍须逐布局核验。"
+      ],
+      "next": "继续 G16 微信索引与行级引用。",
+      "acceptance": "S12 的空表不能取消另一张合格表，混合库各有覆盖清单。S1 的无归属同名表需标候选和归属依据"
+    },
+    {
+      "id": "G09",
+      "phase": "C",
+      "title": "贯通 WAL 一致快照、明细浏览和历史提交选择",
+      "audit_ids": [
+        "SQL05",
+        "SQL06",
+        "SQL07",
+        "SQL08",
+        "SQL09",
+        "SQL33",
+        "UI21",
+        "UI22",
+        "UI23"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "快照"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/sqlite_wal.py",
+        "services/daemon/forendock/native/database.py",
+        "services/daemon/forendock/sqlite_view.py",
+        "services/daemon/forendock/sqlite_cells.py",
+        "apps/desktop/src-tauri/src/lib.rs",
+        "tests/test_sql_snapshots.py",
+        "services/daemon/forendock/mobile/wal_index.py",
+        "tests/test_long_wal.py",
+        "scripts/verify_wal.py",
+        "services/daemon/forendock/sqlite_values.py",
+        "services/daemon/forendock/mobile/history.py",
+        "services/daemon/forendock/mobile/app_tables.py",
+        "services/daemon/forendock/mobile/observations.py",
+        "services/daemon/forendock/case_search.py",
+        "services/daemon/forendock/sqlite_match.py",
+        "apps/desktop/src-tauri/src/sqlite.rs",
+        "apps/desktop/src-tauri/src/sqlite/incremental.rs",
+        "apps/desktop/src/api.ts",
+        "apps/desktop/src/database.ts",
+        "apps/desktop/src/search.ts",
+        "apps/desktop/src/protocol.ts",
+        "tests/test_sql_shape.py",
+        "tests/test_sql_values.py",
+        "tests/test_desktop_native.py",
+        "packages/protocol/contract.json",
+        "scripts/ui_test.py",
+        "scripts/ui_actions.mjs",
+        "services/daemon/forendock/sqlite_index_cell.py",
+        "services/daemon/forendock/engine.py",
+        "services/daemon/forendock/case_package.py",
+        "tests/test_sql_index_cells.py",
+        "services/daemon/forendock/mobile/stream_json.py",
+        "services/daemon/forendock/mobile/json_ranges.py",
+        "services/daemon/forendock/mobile/exports.py",
+        "services/daemon/forendock/mobile/ledger_proof.py",
+        "services/daemon/forendock/mobile/handoff.py",
+        "services/daemon/forendock/mobile/threads.py",
+        "services/daemon/forendock/mobile/reconcile.py",
+        "services/daemon/forendock/mobile/matches.py",
+        "services/daemon/forendock/mobile/service.py",
+        "services/daemon/forendock/analyzers/mobile.py",
+        "services/daemon/forendock/field_proof.py",
+        "apps/desktop/src/activity.ts",
+        "apps/desktop/src/mobile.ts",
+        "apps/desktop/src/threads.ts",
+        "apps/desktop/src/workbench.ts",
+        "apps/desktop/static/desktop.css",
+        "apps/desktop/macos/window.m",
+        "tests/test_json_coordinates.py"
+      ],
+      "dependencies": [
+        "G01",
+        "G04"
+      ],
+      "audit_tests": [
+        "S4",
+        "S14",
+        "V13"
+      ],
+      "tests": [
+        "tests.test_sql_snapshots",
+        "tests.test_desktop_native",
+        "scripts/ui_actions.mjs",
+        "tests.test_s15",
+        "tests.test_long_wal",
+        "scripts/verify_wal.py",
+        "tests.test_sql_shape",
+        "tests.test_sql_values",
+        "tests.test_sql_index_cells",
+        "tests.test_json_coordinates",
+        "tests.test_stream_json",
+        "tests.test_field_proof",
+        "tests.test_handoff"
+      ],
+      "results": [
+        "S4 同一原库四个真实 WAL 提交及主库快照逐个核对。最新只有键 17，金额 125 分。目标单元在页 2，关闭帧在页 3。桌面切换版本、SQL、表格与复算通过。",
+        "真实 SQLite 写入器 33,410 帧由 0/2 到 2/2 提交，末帧损坏保留 1/2。135,366,752 字节 WAL 的 32,856 帧、两次提交、101 次物理定位通过。",
+        "本机 SQLite 2,000 列表及超过一帧的原表名回查。提交 0 与 1 的 UTF-16be 派生逐字节一致，修改日志后旧派生不可用。",
+        "主键索引表按实际存储顺序复读。已核对 1,303 行、超过 8,000 个溢出页、内部节点、生成列、列值合计超预算、隐藏三种 rowid 别名、损坏链拒收与缓存隔离。",
+        "json-refine2 通过 53 项。换读库版本只影响相应运行和答案。字节、行号、JSON 指针及直接字段和数组下钻复读已比对。Chromium 会话切换和 JSON 字段跳到原字节核对通过。"
+      ],
+      "issues": [
+        "回写覆盖的历史版本拒绝选择。无法确认的尾部不默认选作当前。"
+      ],
+      "next": "单次大事务的应用历史与主动对照见 G11/G13。",
+      "acceptance": "S4 同一提交在应用、只读表格、复算与证据跳转中相符，精确区分提交帧和目标记录所在页"
+    },
+    {
+      "id": "G10",
+      "phase": "C",
+      "title": "记录恢复的误报基线及多档证据标识",
+      "audit_ids": [
+        "SQL13",
+        "SQL14",
+        "SQL15",
+        "SQL16",
+        "SQL17",
+        "SQL18",
+        "SQL19",
+        "SQL20",
+        "SQL25",
+        "SQL26",
+        "SQL27",
+        "UI29"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "恢复"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/pages.py",
+        "services/daemon/forendock/mobile/history.py",
+        "services/daemon/forendock/mobile/recovery.py",
+        "scripts/verify_recovery.py",
+        "tests/test_recovery_quality.py"
+      ],
+      "dependencies": [
+        "G09"
+      ],
+      "audit_tests": [
+        "S3",
+        "V09",
+        "V13"
+      ],
+      "tests": [
+        "tests.test_recovery_quality",
+        "scripts/verify_recovery.py"
+      ],
+      "results": [
+        "S3 三档页宽 350 个结构化候选，66 个现存行副本全部识别，错误表归属与已删误标现存均 0。"
+      ],
+      "issues": [
+        "S3 的正文生成前缀未指定，8 KiB 文本片段数与审计不同。真值只适用于本次合成样本。"
+      ],
+      "next": "用主动扫描核对相同范围。",
+      "acceptance": "逐页宽重复 S3，区分仍在行、重复物理单元、已删真值、片段与未知。报告主键级与物理级两套计数和抽查区间"
+    },
+    {
+      "id": "G11",
+      "phase": "C",
+      "title": "主动覆盖未命名库并可选恢复范围",
+      "audit_ids": [
+        "SQL29",
+        "SQL30",
+        "SQL31",
+        "UI29",
+        "PER14"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "恢复与桌面"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/pages.py",
+        "services/daemon/forendock/engine.py",
+        "services/daemon/forendock/mobile/scans.py",
+        "services/daemon/forendock/mobile/page_scan.py",
+        "services/daemon/forendock/mobile/paging.py",
+        "apps/desktop/src/recovery.ts",
+        "tests/test_active_scan.py",
+        "services/daemon/forendock/mobile/history.py",
+        "services/daemon/forendock/mobile/wal_resume.py",
+        "services/daemon/forendock/mobile/wal_index.py",
+        "services/daemon/forendock/mobile/history_catalog.py",
+        "services/daemon/forendock/mobile/sqlite_wal.py",
+        "services/daemon/forendock/mobile/streaming.py",
+        "services/daemon/forendock/mobile/store.py"
+      ],
+      "dependencies": [
+        "G10"
+      ],
+      "audit_tests": [
+        "S3",
+        "S11",
+        "V09"
+      ],
+      "tests": [
+        "tests.test_active_scan",
+        "scripts/ui_actions.mjs",
+        "tests.test_history_stream"
+      ],
+      "results": [
+        "6 项主动扫描专项测试。4 KiB 改名库重扫 111 条，缩小至页 6 逐位置相符。暂停、取消、注入中断后重启与重新扫描逐条相同。",
+        "1,045 条变化的首次提交中途暂停，重开续扫后顺序、物理来源与两条边界均符合。首笔 10,029 条变化的主动扫描全部落盘。"
+      ],
+      "issues": [
+        "主动扫描单页解码超出 16 MiB、缺损和检查点覆盖都明确标 partial。历史按相邻版本比较，visible_commit_range 限本次比较窗口。"
+      ],
+      "next": "并入阶段 C 场景复核。",
+      "acceptance": "相同字节改名后可按需运行同一有界扫描，完整列出 skipped、partial 与未验证帧。摘要明确标注总数和样例数"
+    },
+    {
+      "id": "G12",
+      "phase": "C",
+      "title": "数据库完整性和伴随件一致性评估",
+      "audit_ids": [
+        "SQL03",
+        "SQL04",
+        "SQL07",
+        "SQL10",
+        "SQL11",
+        "SQL12",
+        "DAT18"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "快照"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/sqlite_wal.py",
+        "services/daemon/forendock/sqlite_integrity.py",
+        "tests/test_sql_integrity.py"
+      ],
+      "dependencies": [
+        "G01",
+        "G09"
+      ],
+      "audit_tests": [
+        "S4",
+        "S14",
+        "S15"
+      ],
+      "tests": [
+        "tests.test_sql_integrity",
+        "tests.test_mobile_wal",
+        "tests.test_s15"
+      ],
+      "results": [
+        "5 项专项，核对正常、迟到、失配、截短 SHM，外键错误，缺页、末页、B 树、回滚、孤立和截短 WAL。check-g12 全套 424 项 Python 及 Rust、Chromium、WebKit 通过。"
+      ],
+      "issues": [
+        "没有采集清单不能排除缺失伴随件。SHM 只作交叉核验。完整性或外键细节超过预算时给出 incomplete。"
+      ],
+      "next": "与 S14 长历史共同复测。",
+      "acceptance": "覆盖主库损坏、缺日志、孤立尾帧、SHM、非空 Journal、结构变化和缺页。保留能解释的层级，不对未知状态声称一致"
+    },
+    {
+      "id": "G13",
+      "phase": "C",
+      "title": "长历史及大库分批处理和恢复进度",
+      "audit_ids": [
+        "SQL08",
+        "SQL09",
+        "PER02",
+        "PER03",
+        "PER04",
+        "PER06",
+        "PER07",
+        "PER08",
+        "PER14"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "调度"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/observations.py",
+        "services/daemon/forendock/mobile/app_tables.py",
+        "services/daemon/forendock/mobile/history.py",
+        "services/daemon/forendock/mobile/streaming.py",
+        "services/daemon/forendock/mobile/stream_json.py",
+        "tests/test_large_sources.py",
+        "tests/test_stream_json.py",
+        "tests/test_combined_sources.py",
+        "scripts/verify_single_sources.py",
+        "services/daemon/forendock/mobile/wal_resume.py",
+        "services/daemon/forendock/mobile/wal_index.py",
+        "services/daemon/forendock/mobile/history_catalog.py",
+        "services/daemon/forendock/mobile/sqlite_wal.py",
+        "services/daemon/forendock/mobile/scans.py",
+        "services/daemon/forendock/mobile/page_scan.py",
+        "services/daemon/forendock/mobile/store.py",
+        "services/daemon/forendock/mobile/service.py",
+        "apps/desktop/src/mobile.ts",
+        "apps/desktop/src/api.ts",
+        "scripts/ui_actions.mjs",
+        "services/daemon/forendock/analyzers/mobile.py",
+        "services/daemon/forendock/case_package.py",
+        "services/daemon/forendock/sqlite_view.py",
+        "packages/protocol/contract.json",
+        "tests/test_history_stream.py",
+        "scripts/verify_wal_history.py",
+        "services/daemon/forendock/sqlite_values.py",
+        "services/daemon/forendock/sqlite_cells.py",
+        "services/daemon/forendock/native/database.py",
+        "services/daemon/forendock/case_search.py",
+        "services/daemon/forendock/sqlite_match.py",
+        "apps/desktop/src-tauri/src/lib.rs",
+        "apps/desktop/src-tauri/src/sqlite.rs",
+        "apps/desktop/src-tauri/src/sqlite/incremental.rs",
+        "apps/desktop/src/database.ts",
+        "apps/desktop/src/search.ts",
+        "apps/desktop/src/protocol.ts",
+        "tests/test_sql_shape.py",
+        "tests/test_sql_values.py",
+        "tests/test_desktop_native.py",
+        "scripts/ui_test.py",
+        "services/daemon/forendock/sqlite_index_cell.py",
+        "services/daemon/forendock/engine.py",
+        "tests/test_sql_index_cells.py",
+        "services/daemon/forendock/mobile/custom_stream.py",
+        "services/daemon/forendock/mobile/template_jobs.py",
+        "services/daemon/forendock/mobile/coverage.py",
+        "services/daemon/forendock/service.py",
+        "tests/test_template_stream.py",
+        "scripts/verify_mapping.py",
+        "services/daemon/forendock/mobile/json_ranges.py",
+        "services/daemon/forendock/mobile/exports.py",
+        "services/daemon/forendock/mobile/ledger_proof.py",
+        "services/daemon/forendock/mobile/handoff.py",
+        "services/daemon/forendock/mobile/threads.py",
+        "services/daemon/forendock/mobile/reconcile.py",
+        "services/daemon/forendock/mobile/matches.py",
+        "services/daemon/forendock/field_proof.py",
+        "apps/desktop/src/activity.ts",
+        "apps/desktop/src/threads.ts",
+        "apps/desktop/src/workbench.ts",
+        "apps/desktop/static/desktop.css",
+        "apps/desktop/macos/window.m",
+        "tests/test_json_coordinates.py",
+        "services/daemon/forendock/mobile/json_recovery.py",
+        "tests/test_json_continuation.py",
+        "scripts/verify_scale.py",
+        "scripts/verify_search.py",
+        "services/daemon/forendock/mobile/delimited.py",
+        "services/daemon/forendock/mobile/formats.py",
+        "tests/test_delimited_coordinates.py",
+        "tests/test_case_search.py",
+        "services/daemon/forendock/mobile/sheet_xml.py",
+        "services/daemon/forendock/mobile/sheets.py",
+        "tests/test_sheet_stream.py",
+        "scripts/verify_sheets.py",
+        "services/daemon/forendock/mobile/html_events.py",
+        "services/daemon/forendock/mobile/report_html.py",
+        "services/daemon/forendock/mobile/report_probe.py",
+        "scripts/blind_collect.py",
+        "tests/test_html_stream.py"
+      ],
+      "dependencies": [
+        "G02",
+        "G09"
+      ],
+      "audit_tests": [
+        "S2",
+        "S14"
+      ],
+      "tests": [
+        "tests.test_large_sources",
+        "tests.test_stream_json",
+        "tests.test_combined_sources",
+        "scripts/verify_single_db.py",
+        "scripts/verify_single_sources.py",
+        "tests.test_history_stream",
+        "scripts/verify_wal_history.py",
+        "tests.test_long_wal",
+        "tests.test_sql_shape",
+        "tests.test_sql_values",
+        "tests.test_desktop_native",
+        "tests.test_sql_index_cells",
+        "tests.test_template_stream",
+        "scripts/verify_mapping.py",
+        "tests.test_json_coordinates",
+        "tests.test_field_proof",
+        "tests.test_handoff",
+        "scripts/ui_actions.mjs",
+        "tests.test_json_continuation",
+        "tests.test_coverage",
+        "scripts/verify_scale.py --rows 20000/100000/200000/1000000",
+        "scripts/verify_single_sources.py --rows 20001 --width 570",
+        "tests.test_delimited_coordinates",
+        "tests.test_case_search",
+        "tests.test_sheet_stream",
+        "scripts/verify_sheets.py --rows 33001",
+        "tests.test_html_stream",
+        "scripts/verify_sheets.py --format html --rows 33001"
+      ],
+      "results": [
+        "单库 19999、20000、20001、100000 行逐条核对通过。S2 两来源 40002/40002。宽正文主库 34422784 字节，JSON 35828642 字节，输入未改。取消及晚段失败后重开续跑不重复。",
+        "S14 63、64、65、70 次提交全部比较。尾截 3 字节保留 69 次，当前不可用。第 65 次撤销映射使答卷过期。",
+        "新增长历史基准 32,773 次修改均核对。自动导入第 31 次提交后取消，重开从 #32 起比较，损坏暂存段隔离。超过 50,000 行和单次 10,029 条变化的样本均无历史遗漏。",
+        "超过 4 MiB 的 TEXT、BLOB 改为增量读。合成消息由 0/4 恢复到 4/4，逐一核对同行其他列、负键和前后行。",
+        "主键索引表按实际存储顺序复读。已核对 1,303 行、超过 8,000 个溢出页、内部节点、生成列、列值合计超预算、隐藏三种 rowid 别名、损坏链拒收与缓存隔离。",
+        "模板全量核对 50,009 行，关联 50,007 行，保留两个无对应项。重跑复用 98/98 段，末行出现重复父键时拒绝发布。",
+        "json-refine2 通过 53 项。换读库版本只影响相应运行和答案。字节、行号、JSON 指针及直接字段和数组下钻复读已比对。Chromium 会话切换和 JSON 字段跳到原字节核对通过。",
+        "JSON 异常字段在覆盖表分开标为 PARTIAL。复验 29 项及带覆盖校验 14 项通过，字段超过 4 MiB、不可解码字符、重复键、非消息项、外层截断与错误分隔均有合成对照。",
+        "G25 字节坐标版在 4 档规模逐记录核对 JSON 原字节和三个字段，逻辑摘要与 S5 基线相同，原件变化 0。百万条首命中 1745.463 ms，完成 603128.45 ms，缓存 201/201。",
+        "check-delim1 143 项通过。分隔表逐字段坐标、非唯一列、超限和损坏字段测试通过，Chromium 确认无表头 BCP 第三列偏移及撤回交接后清空失效命中。",
+        "check-xls4 94 项通过。sheet-33001 实测 264,008 格逐值一致，工作表行、正文单元格、共享串、公式及缓存复算，复导 1/1。sheet-ui-2 在 Chromium 核对两份 XML 的派生文件及十六进制位置。",
+        "check-html5 187 项通过。HTML/XLSX 分别核对 33,001 行、264,008 格。html-ui-2 通过 Chromium，核对实体文本命中与原始 HTML 位置。"
+      ],
+      "issues": [
+        "大型 WAL 的帧索引重建和锚点库仍需从登记来源重新核验。完整快照间逐行比较，耗时随版本数和表总行数增长。",
+        "仅单表 Telegram 有应用行号直接续读。其他规则按摘要复用解析段。单值、目录及复杂 JSON 边界见 08。"
+      ],
+      "next": "继续核对表结构、超大单值、跨版本实样。",
+      "acceptance": "S14 70 次提交能说明每一段可比边界。单源超过 20,000 行时可核查分批进度、取消点、续读及去重，热重试不重复发布"
+    },
+    {
+      "id": "G14",
+      "phase": "D",
+      "title": "商业报告与 BCP 原始导出范围",
+      "audit_ids": [
+        "IN28",
+        "IN29",
+        "VND01",
+        "VND02",
+        "VND03",
+        "VND04",
+        "VND05",
+        "VND06",
+        "VND07",
+        "VND08",
+        "VND09",
+        "VND10",
+        "VND11",
+        "VND12",
+        "FUS04",
+        "FUS05",
+        "FUS06",
+        "FUS07",
+        "FUS08",
+        "FUS09",
+        "FUS10",
+        "FUS25"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "导入适配"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/exports.py",
+        "services/daemon/forendock/mobile/formats.py",
+        "services/daemon/forendock/mobile/handoff.py",
+        "services/daemon/forendock/mobile/report_manifest.py",
+        "services/daemon/forendock/mobile/delimited.py",
+        "services/daemon/forendock/mobile/links.py",
+        "apps/desktop/src/mobile.ts",
+        "tests/test_handoff.py",
+        "services/daemon/forendock/mobile/stream_json.py",
+        "services/daemon/forendock/mobile/json_ranges.py",
+        "services/daemon/forendock/mobile/ledger_proof.py",
+        "services/daemon/forendock/mobile/threads.py",
+        "services/daemon/forendock/mobile/reconcile.py",
+        "services/daemon/forendock/mobile/matches.py",
+        "services/daemon/forendock/mobile/service.py",
+        "services/daemon/forendock/analyzers/mobile.py",
+        "services/daemon/forendock/field_proof.py",
+        "services/daemon/forendock/engine.py",
+        "apps/desktop/src/api.ts",
+        "apps/desktop/src/activity.ts",
+        "apps/desktop/src/threads.ts",
+        "apps/desktop/src/workbench.ts",
+        "apps/desktop/static/desktop.css",
+        "apps/desktop/macos/window.m",
+        "scripts/ui_actions.mjs",
+        "tests/test_json_coordinates.py",
+        "services/daemon/forendock/mobile/json_recovery.py",
+        "services/daemon/forendock/mobile/observations.py",
+        "services/daemon/forendock/mobile/coverage.py",
+        "tests/test_json_continuation.py",
+        "services/daemon/forendock/case_search.py",
+        "apps/desktop/src/protocol.ts",
+        "apps/desktop/src/search.ts",
+        "packages/protocol/contract.json",
+        "tests/test_delimited_coordinates.py",
+        "tests/test_case_search.py",
+        "services/daemon/forendock/mobile/sheet_xml.py",
+        "services/daemon/forendock/mobile/sheets.py",
+        "tests/test_sheet_stream.py",
+        "scripts/verify_sheets.py",
+        "scripts/ui_test.py",
+        "services/daemon/forendock/mobile/report_probe.py",
+        "services/daemon/forendock/mobile/context.py",
+        "services/daemon/forendock/mobile/apps.py",
+        "services/daemon/forendock/dependencies.py",
+        "tests/test_report_detection.py",
+        "services/daemon/forendock/mobile/html_events.py",
+        "services/daemon/forendock/mobile/report_html.py",
+        "scripts/blind_collect.py",
+        "tests/test_html_stream.py"
+      ],
+      "dependencies": [
+        "G02"
+      ],
+      "audit_tests": [
+        "S10",
+        "S6"
+      ],
+      "tests": [
+        "tests.test_handoff",
+        "tests.test_mobile_apps",
+        "scripts/ui_actions.mjs",
+        "tests.test_json_coordinates",
+        "tests.test_stream_json",
+        "tests.test_field_proof",
+        "tests.test_json_continuation",
+        "tests.test_coverage",
+        "tests.test_delimited_coordinates",
+        "tests.test_case_search",
+        "tests.test_sheet_stream",
+        "scripts/verify_sheets.py --rows 33001",
+        "tests.test_report_detection",
+        "tests.test_html_stream",
+        "scripts/verify_sheets.py --format html --rows 33001"
+      ],
+      "results": [
+        "7 个交接与共同上游用例通过，S10 七格式七坐标，BCP 有序列、UTF-16、路径改名、缺列/行数差异、附件替换及回滚",
+        "112 项原有移动专项回归通过",
+        "json-refine2 通过 53 项。换读库版本只影响相应运行和答案。字节、行号、JSON 指针及直接字段和数组下钻复读已比对。Chromium 会话切换和 JSON 字段跳到原字节核对通过。",
+        "JSON 异常字段在覆盖表分开标为 PARTIAL。复验 29 项及带覆盖校验 14 项通过，字段超过 4 MiB、不可解码字符、重复键、非消息项、外层截断与错误分隔均有合成对照。",
+        "check-delim1 143 项通过。分隔表逐字段坐标、非唯一列、超限和损坏字段测试通过，Chromium 确认无表头 BCP 第三列偏移及撤回交接后清空失效命中。",
+        "check-xls4 94 项通过。sheet-33001 实测 264,008 格逐值一致，工作表行、正文单元格、共享串、公式及缓存复算，复导 1/1。sheet-ui-2 在 Chromium 核对两份 XML 的派生文件及十六进制位置。",
+        "renamed-before 复现 3 项失败。renamed-2 通过 4 项，含错后缀、无扩展名、归档内目录、重开后补传附件与干扰样本。",
+        "check-html5 187 项通过。HTML/XLSX 分别核对 33,001 行、264,008 格。html-ui-2 通过 Chromium，核对实体文本命中与原始 HTML 位置。"
+      ],
+      "issues": [
+        "缺 VND01–12 实际构建、原包和独立真值，不能声明厂商适配。BCP 仅为明确声明的分隔表布局。"
+      ],
+      "next": "按实际构建取得同源原包、全量导出和复核记录，做厂商绑定与独立验收。",
+      "acceptance": "每类支持声明对应版本化导出样本、字段词典、原行坐标、附件清单及缺列反例。同一事实跨格式逐值比对"
+    },
+    {
+      "id": "G15",
+      "phase": "D",
+      "title": "上游来源血缘和冲突证明",
+      "audit_ids": [
+        "DAT09",
+        "FUS11",
+        "FUS12",
+        "FUS13",
+        "FUS14",
+        "FUS21",
+        "FUS22",
+        "FUS23",
+        "FUS24",
+        "TOOL07"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "融合"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/reconcile.py",
+        "services/daemon/forendock/mobile/context.py",
+        "services/daemon/forendock/mobile/service.py",
+        "services/daemon/forendock/mobile/handoff.py",
+        "apps/desktop/src/mobile.ts",
+        "tests/test_handoff.py",
+        "services/daemon/forendock/mobile/stream_json.py",
+        "services/daemon/forendock/mobile/json_ranges.py",
+        "services/daemon/forendock/mobile/exports.py",
+        "services/daemon/forendock/mobile/ledger_proof.py",
+        "services/daemon/forendock/mobile/threads.py",
+        "services/daemon/forendock/mobile/matches.py",
+        "services/daemon/forendock/analyzers/mobile.py",
+        "services/daemon/forendock/field_proof.py",
+        "services/daemon/forendock/engine.py",
+        "apps/desktop/src/api.ts",
+        "apps/desktop/src/activity.ts",
+        "apps/desktop/src/threads.ts",
+        "apps/desktop/src/workbench.ts",
+        "apps/desktop/static/desktop.css",
+        "apps/desktop/macos/window.m",
+        "scripts/ui_actions.mjs",
+        "tests/test_json_coordinates.py",
+        "services/daemon/forendock/case_search.py",
+        "services/daemon/forendock/mobile/delimited.py",
+        "services/daemon/forendock/mobile/formats.py",
+        "services/daemon/forendock/mobile/observations.py",
+        "apps/desktop/src/protocol.ts",
+        "apps/desktop/src/search.ts",
+        "packages/protocol/contract.json",
+        "tests/test_delimited_coordinates.py",
+        "tests/test_case_search.py"
+      ],
+      "dependencies": [
+        "G14"
+      ],
+      "audit_tests": [
+        "S10",
+        "S5",
+        "V05",
+        "V06"
+      ],
+      "tests": [
+        "tests.test_handoff",
+        "tests.test_mobile_reconcile",
+        "tests.test_mobile_rpc",
+        "scripts/ui_actions.mjs",
+        "tests.test_json_coordinates",
+        "tests.test_stream_json",
+        "tests.test_field_proof",
+        "tests.test_delimited_coordinates",
+        "tests.test_case_search"
+      ],
+      "results": [
+        "七格式、X4 和逐字段分源裁决已在合成样本通过",
+        "原库与报告错配值被拒，按服务器号映射和撤回可核对本地号原始列。8 项交接/归属、29 项融合单测通过。443 个 Python 测试与 Chromium 实操通过。",
+        "json-refine2 通过 53 项。换读库版本只影响相应运行和答案。字节、行号、JSON 指针及直接字段和数组下钻复读已比对。Chromium 会话切换和 JSON 字段跳到原字节核对通过。",
+        "check-delim1 143 项通过。分隔表逐字段坐标、非唯一列、超限和损坏字段测试通过，Chromium 确认无表头 BCP 第三列偏移及撤回交接后清空失效命中。"
+      ],
+      "issues": [
+        "上游及独立性声明依赖显式复核记录，不自动推断。兼容字段 independent_source_count 仅表示可区分的来源组。"
+      ],
+      "next": "G25 按生效的映射与替代编号扩充索引候选。",
+      "acceptance": "S10 七种转述可表达一个共同上游。未知来源保持未知，独立案件内来源不被同名或相似正文误合并，保留裁决撤回历史"
+    },
+    {
+      "id": "G16",
+      "phase": "B",
+      "title": "微信多布局、收发方向、引用与附件闭环",
+      "audit_ids": [
+        "APP01",
+        "APP21",
+        "APP22",
+        "APP23",
+        "APP24",
+        "FUS15",
+        "FUS16",
+        "FUS17"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "微信"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/chats.py",
+        "services/daemon/forendock/mobile/app_tables.py",
+        "services/daemon/forendock/mobile/wechat.py",
+        "services/daemon/forendock/mobile/routing.py",
+        "services/daemon/forendock/mobile/reconcile.py",
+        "tests/test_wechat_layers.py",
+        "apps/desktop/src/mobile.ts"
+      ],
+      "dependencies": [
+        "G08"
+      ],
+      "audit_tests": [
+        "S17",
+        "S1",
+        "V01"
+      ],
+      "tests": [
+        "tests.test_wechat_layers",
+        "tests.test_mobile_apps",
+        "tests.test_backup_dispatch"
+      ],
+      "results": [
+        "S17 五组各 7 条主记录。整数或文本键索引各 2 条，分别补 1 和 2 条。5 组服务端 9001 命中 5 次，错误引用 1 命中 0 次。85 项关联测试及桌面类型检查通过。"
+      ],
+      "issues": [
+        "仅已展开的可读布局与合成用例。外部内容表缺专用存储时不估算有效 FTS 命中。附件与跨库关联另见 G24。"
+      ],
+      "next": "G17 复测 S16。",
+      "acceptance": "多个可读版本，覆盖同名联系人、分身、群作者、主库与 FTS、卡片和明示删除。逐项给原行、附件摘要与可追溯关系，复测 S17 的草稿误入、键类型和引用目标"
+    },
+    {
+      "id": "G17",
+      "phase": "B",
+      "title": "Telegram 分平台适配与未知对象回归",
+      "audit_ids": [
+        "TG01",
+        "TG02",
+        "TG03",
+        "TG04",
+        "TG05",
+        "TG06",
+        "TG07",
+        "TG08",
+        "TG09",
+        "TG10",
+        "TG11",
+        "APP24",
+        "FMT26"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "Telegram"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/chats.py",
+        "services/daemon/forendock/mobile/telegram_tl.py",
+        "services/daemon/forendock/mobile/exports.py",
+        "services/daemon/forendock/mobile/telegram_fields.py",
+        "services/daemon/forendock/mobile/matches.py",
+        "tests/test_telegram_fields.py",
+        "apps/desktop/src/mobile.ts",
+        "services/daemon/forendock/mobile/stream_json.py",
+        "services/daemon/forendock/mobile/json_ranges.py",
+        "services/daemon/forendock/mobile/ledger_proof.py",
+        "services/daemon/forendock/mobile/handoff.py",
+        "services/daemon/forendock/mobile/threads.py",
+        "services/daemon/forendock/mobile/reconcile.py",
+        "services/daemon/forendock/mobile/service.py",
+        "services/daemon/forendock/analyzers/mobile.py",
+        "services/daemon/forendock/field_proof.py",
+        "services/daemon/forendock/engine.py",
+        "apps/desktop/src/api.ts",
+        "apps/desktop/src/activity.ts",
+        "apps/desktop/src/threads.ts",
+        "apps/desktop/src/workbench.ts",
+        "apps/desktop/static/desktop.css",
+        "apps/desktop/macos/window.m",
+        "scripts/ui_actions.mjs",
+        "tests/test_json_coordinates.py",
+        "services/daemon/forendock/mobile/json_recovery.py",
+        "services/daemon/forendock/mobile/observations.py",
+        "services/daemon/forendock/mobile/coverage.py",
+        "tests/test_json_continuation.py",
+        "services/daemon/forendock/mobile/report_probe.py",
+        "services/daemon/forendock/mobile/context.py",
+        "services/daemon/forendock/mobile/apps.py",
+        "services/daemon/forendock/dependencies.py",
+        "tests/test_report_detection.py"
+      ],
+      "dependencies": [
+        "G08"
+      ],
+      "audit_tests": [
+        "S16",
+        "S1",
+        "V05",
+        "V13"
+      ],
+      "tests": [
+        "tests.test_telegram_fields",
+        "tests.mobile_tl_cases",
+        "tests.test_mobile_acceptance",
+        "tests.test_mobile_apps",
+        "tests.test_json_coordinates",
+        "tests.test_stream_json",
+        "tests.test_field_proof",
+        "tests.test_handoff",
+        "scripts/ui_actions.mjs",
+        "tests.test_json_continuation",
+        "tests.test_coverage",
+        "tests.test_report_detection"
+      ],
+      "results": [
+        "S16 合成 16 行中 14 个 BLOB 逐字节一致，顶层 7 个完整、5 个部分、2 个未知，另 2 行无对象。3 行矛盾，原列短词、整句和 TL 原文命中字段均正确。120 项通过。",
+        "json-refine2 通过 53 项。换读库版本只影响相应运行和答案。字节、行号、JSON 指针及直接字段和数组下钻复读已比对。Chromium 会话切换和 JSON 字段跳到原字节核对通过。",
+        "JSON 异常字段在覆盖表分开标为 PARTIAL。复验 29 项及带覆盖校验 14 项通过，字段超过 4 MiB、不可解码字符、重复键、非消息项、外层截断与错误分隔均有合成对照。",
+        "renamed-before 复现 3 项失败。renamed-2 通过 4 项，含错后缀、无扩展名、归档内目录、重开后补传附件与干扰样本。"
+      ],
+      "issues": [
+        "TL 层号仅描述字节布局。Desktop 原生存储和 iOS Postbox 没有通过原生解析验证。跨账号人与账号归属仍须复核。"
+      ],
+      "next": "G24 附件与多库关联。",
+      "acceptance": "将桌面导出、原始桌面存储、Android、iOS Postbox、兼容第三方及题方报告独立计量。分构造器检验部分解码、未读区间及误归属，复测 S16 的行内矛盾和命中字段"
+    },
+    {
+      "id": "G18",
+      "phase": "E",
+      "title": "Android 系统基础库和设备空间",
+      "audit_ids": [
+        "AND01",
+        "AND02",
+        "AND03",
+        "AND04",
+        "AND05",
+        "AND06",
+        "AND07",
+        "AND08",
+        "AND09",
+        "AND10",
+        "AND12",
+        "AND13",
+        "AND14",
+        "AND15",
+        "AND16",
+        "AND17",
+        "AND18",
+        "AND19",
+        "AND20",
+        "AND21",
+        "AND22",
+        "AND23"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "Android"
+      ],
+      "source": [
+        "services/daemon/forendock/analyzers/mobile.py",
+        "services/daemon/forendock/mobile/apps.py",
+        "services/daemon/forendock/mobile/android.py",
+        "services/daemon/forendock/mobile/android_files.py",
+        "services/daemon/forendock/mobile/activity.py",
+        "services/daemon/forendock/mobile/lookup.py",
+        "services/daemon/forendock/mobile/routing.py",
+        "apps/desktop/src/activity.ts",
+        "tests/device_cases.py",
+        "tests/test_android_system.py"
+      ],
+      "dependencies": [
+        "G08"
+      ],
+      "audit_tests": [
+        "S1",
+        "V01"
+      ],
+      "tests": [
+        "tests.test_android_system",
+        "tests.test_action_matrix",
+        "scripts/ui_actions.mjs"
+      ],
+      "results": [
+        "check-g18 484 项 Python、Chromium 与原生 WebKit 通过。补充改名、纳秒闭区间、WAL 入场后旧详情失效，Android 6 项通过。"
+      ],
+      "issues": [
+        "实机及不同厂商版本未验。UsageStats 只支持已展开 XML 版本，没有将二进制事件库、包状态快照或文件名时间当成已证实用户操作。"
+      ],
+      "next": "G19 对齐 iOS 系统库和相册时标。",
+      "acceptance": "已展开目录覆盖系统联系人、短信、通话、安装与卸载、用户归属、偏好、通知和使用记录。设备、分身与应用消息时间可互证"
+    },
+    {
+      "id": "G19",
+      "phase": "E",
+      "title": "iOS 系统应用与相册来源",
+      "audit_ids": [
+        "IOS01",
+        "IOS02",
+        "IOS03",
+        "IOS04",
+        "IOS05",
+        "IOS06",
+        "IOS07",
+        "IOS08",
+        "IOS09",
+        "IOS10",
+        "IOS11",
+        "IOS12",
+        "IOS13",
+        "IOS14",
+        "IOS15",
+        "IOS16",
+        "IOS17",
+        "FMT14",
+        "FUS17"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "iOS"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/ios_harmony.py",
+        "services/daemon/forendock/mobile/ios_system.py",
+        "services/daemon/forendock/mobile/ios_backup.py",
+        "services/daemon/forendock/mobile/routing.py",
+        "services/daemon/forendock/mobile/activity.py",
+        "services/daemon/forendock/mobile/validity.py",
+        "services/daemon/forendock/dependencies.py",
+        "services/daemon/forendock/engine.py",
+        "tests/test_ios_system.py",
+        "apps/desktop/src/activity.ts"
+      ],
+      "dependencies": [
+        "G07"
+      ],
+      "audit_tests": [
+        "S12",
+        "V03",
+        "V07"
+      ],
+      "tests": [
+        "tests.test_ios_system",
+        "tests.test_mobile_acceptance",
+        "tests.test_backup_dispatch",
+        "tests.test_routing",
+        "scripts/ui_actions.mjs"
+      ],
+      "results": [
+        "九项 iOS 专项与三项混合分派通过。首次扩大 plist 识别使清单校验和缓存失配，已修复。check-g19 的混合库暴露资产名称误作正文，已改为活动预览。",
+        "check-g19b 494 项 Python、6 项 Rust、Chromium、原生 WebKit 与离线构建通过。"
+      ],
+      "issues": [
+        "未取得实机、版本矩阵或密封备份。Notes 压缩载荷保留原字段，照片文件依据登记路径、大小及摘要，未核实图像像素或相机来源。"
+      ],
+      "next": "G20 鸿蒙证据分级与应用数据目录。",
+      "acceptance": "短信、联系人、通话、Safari、备忘录、使用痕迹各有版本与路径真值。区分历史照片、缩略图和原图，保留 Cocoa 原值"
+    },
+    {
+      "id": "G20",
+      "phase": "E",
+      "title": "鸿蒙实际用户数据和分布式存储",
+      "audit_ids": [
+        "HOS01",
+        "HOS02",
+        "HOS03",
+        "HOS04",
+        "HOS05",
+        "HOS06",
+        "HOS07",
+        "HOS08",
+        "HOS09",
+        "HOS10",
+        "IN27"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "鸿蒙"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/ios_harmony.py",
+        "services/daemon/forendock/mobile/harmony.py",
+        "services/daemon/forendock/analyzers/mobile.py",
+        "tests/test_harmony.py",
+        "services/daemon/forendock/native/kvstore.py",
+        "services/daemon/forendock/mobile/kv.py",
+        "tests/test_kv_storage.py",
+        "services/daemon/forendock/mobile/context.py",
+        "services/daemon/forendock/mobile/apps.py",
+        "services/daemon/forendock/mobile/routing.py",
+        "services/daemon/forendock/analyzers/__init__.py"
+      ],
+      "dependencies": [
+        "G07"
+      ],
+      "audit_tests": [
+        "S1",
+        "V11"
+      ],
+      "tests": [
+        "tests.test_harmony",
+        "tests.test_mobile",
+        "tests.test_mobile_acceptance",
+        "tests.test_mobile_apps",
+        "tests.test_kv_storage",
+        "scripts/ui_actions.mjs",
+        "tests.test_routing",
+        "tests.test_im",
+        "tests.test_ntqq",
+        "tests.test_wechat_layers"
+      ],
+      "results": [
+        "首轮 89 项移动回归通过，6 项专项检查安装包、无后缀用户数据、展开备份、SQLite RDB、同步表、损坏输入和冲突声明。",
+        "七项鸿蒙专项，五项 KV 物理结构。check-g20 Python 506，Rust 6，Chromium 和 WebKit 验收通过。20,003 条同一映射后段与重开可复读。",
+        "Dispatch #02 · 3.35 · [已实测证实] tests.test_harmony 12/12，新增 5 项。HARMONY_PACKAGES 与本地报告 §4.3 的 24 个包名集合差为空。共享媒体库独立，9 个 QQ、27 个 Telegram 变体标为 COMPATIBLE。",
+        "同用户、同账号、同名同字节数据库按 3 个显式实例隔离。backup_info*.json、backupinfo.json 和 backup.json 用完整 JSON 核对字段，复测同名普通文件、嵌套伪装、重复键、尾接、超限和安装包默认数据。G20、G21、G22 关联回归共 241/241。"
+      ],
+      "issues": [
+        "仅限已展开的合成应用目录、真实 SQLite 引擎构造的 RDB 形态、明文分布式表布局和所列 KV 文件。未取得真实鸿蒙设备、商业加密库或发行版本。",
+        "包名只给路径归属。通用文件名加设备型号和 API 级别不足以识别鸿蒙备份。声明实例不自动绑定同名库。"
+      ],
+      "next": "G28 多分段镜像、文件系统与仿真预检。接续并行工作树，复核逻辑范围、成员哈希和迟到分段撤销。",
+      "acceptance": "并列验证安装包、已展开备份与真实用户应用目录，区分 JSON、SQLite RDB、原生 KV。读取声明与实际行为证据分级"
+    },
+    {
+      "id": "G21",
+      "phase": "E",
+      "title": "QQ、WhatsApp 和其他高频应用的结构覆盖",
+      "audit_ids": [
+        "APP02",
+        "APP03",
+        "APP04",
+        "APP05",
+        "APP06",
+        "APP07",
+        "APP08",
+        "APP09",
+        "APP10",
+        "APP11",
+        "APP12",
+        "APP13",
+        "APP14",
+        "APP15",
+        "APP16",
+        "APP17",
+        "APP18",
+        "APP19",
+        "APP20",
+        "APP24",
+        "FUS13",
+        "FUS14",
+        "FUS15",
+        "FUS16"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "其他 IM"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/chats.py",
+        "services/daemon/forendock/mobile/qq.py",
+        "services/daemon/forendock/mobile/mattermost.py",
+        "services/daemon/forendock/mobile/whatsapp.py",
+        "services/daemon/forendock/mobile/im.py",
+        "services/daemon/forendock/mobile/roster.py",
+        "services/daemon/forendock/mobile/lookup.py",
+        "services/daemon/forendock/mobile/activity.py",
+        "services/daemon/forendock/mobile/service.py",
+        "services/daemon/forendock/mobile/links.py",
+        "services/daemon/forendock/mobile/routing.py",
+        "apps/desktop/src/activity.ts",
+        "tests/test_im.py",
+        "packages/protocol/contract.json",
+        "services/daemon/forendock/mobile/app_tables.py",
+        "services/daemon/forendock/mobile/context.py",
+        "services/daemon/forendock/mobile/matches.py",
+        "services/daemon/forendock/mobile/observations.py",
+        "services/daemon/forendock/mobile/qq_nt.py",
+        "services/daemon/forendock/mobile/qq_nt_elements.py",
+        "services/daemon/forendock/mobile/reconcile.py",
+        "services/daemon/forendock/mobile/structures.py",
+        "services/daemon/forendock/mobile/wechat.py",
+        "services/daemon/forendock/analyzers/__init__.py",
+        "apps/desktop/src/mobile.ts",
+        "scripts/gen_fixtures.py",
+        "tests/test_ntqq.py",
+        "tests/test_wechat_layers.py",
+        "tests/test_harmony.py"
+      ],
+      "dependencies": [
+        "G08"
+      ],
+      "audit_tests": [
+        "S1",
+        "V06",
+        "V08"
+      ],
+      "tests": [
+        "tests.test_im",
+        "tests.test_mobile_apps",
+        "tests.test_mobile_acceptance",
+        "tests.test_mobile_links",
+        "tests.test_action_matrix",
+        "scripts/ui_actions.mjs",
+        "tests.test_ntqq",
+        "tests.test_wechat_layers",
+        "tests.test_harmony",
+        "tests.test_routing",
+        "tests.test_mobile",
+        "tests.test_mobile_rpc",
+        "tests.test_mobile_wal",
+        "tests.test_objects",
+        "tests.test_keyed_archive",
+        "tests.test_kv_storage",
+        "tests.test_mmkv",
+        "tests.test_sql_snapshots",
+        "tests.test_s15",
+        "tests.test_coverage",
+        "tests.test_fidelity",
+        "tests.test_ledger_proof",
+        "tests.test_search_index"
+      ],
+      "results": [
+        "g21-qq 84 项通过。V06 两侧 109 和 111 个键，共同 108，单侧分别 1 和 3。V08 当前与历史外键、同名缺失与孤立视频验证。",
+        "check-g21 541 项 Python、6 项 Rust、Chromium 及 WebKit 通过。补强未知空间判断和方向后即时通讯、身份与存储 22 项通过。",
+        "Dispatch #02 · 3.35 · [已实测证实] tests.test_im 12、tests.test_ntqq 10、tests.test_wechat_layers 13、tests.test_harmony 12，共 47/47，新增 28 项。关联回归 241/241，含核心 47 项。",
+        "NTQQ / 1 与传统 QQ 同号隔离，UID/UIN 只按同快照唯一明示配对建边，行内声明和迟到映射不补证。FTS3/4/5 只读内容行，不重计影子表。合并转发父 1 子 3。微信重复节点、拍一拍、嵌套引用、转账与红包分态、朋友圈和收藏分层均已核对。独立流水加入前确认付款 0 分，加入后同交易只计 1201 分。",
+        "G21 × G22 同一 BLOB 经 QQ、NTQQ、WhatsApp、微信、Mattermost 五种布局回放，各 10 节点、1 未知，原列摘要、区间、键路径、告警一致。V06 单侧差 1/3，V08 名单外发言 2、未发言成员 3。迟到 WAL 撤销原运行引用，仍可按历史提交复核。",
+        "Dispatch #02 隔离副本 ./scripts/verify.sh 退出 0。Python 603/603、Rust 6/6、TypeScript、29 项资源、Chromium 及原生 WebKit 通过。静态检查、协议同步和 --check 均通过。验收快照与修改清单见 01_PROGRESS.md。"
+      ],
+      "issues": [
+        "QQ、WhatsApp、Mattermost 只覆盖明文 SQLite 布局。没有真机、发行版或独立商业对照。其余未列出的应用不因支持模板而获得专项评级。",
+        "只验收合成可读明文布局。未知 wire 语义、缺少内部内容表的 FTS、非唯一身份、嵌套引文和聊天支付卡均不可据此升级为已证实事实。"
+      ],
+      "next": "G28 多分段镜像、文件系统与仿真预检。接续并行工作树，复核逻辑范围、成员哈希和迟到分段撤销。",
+      "acceptance": "各应用以版本、表、收发人、附件和未识别对象核验。跨库联系人要有显式关联。手工模板的覆盖与预置专项分开计"
+    },
+    {
+      "id": "G22",
+      "phase": "E",
+      "title": "私有对象与非 SQLite 存储检查",
+      "audit_ids": [
+        "FMT03",
+        "FMT05",
+        "FMT06",
+        "FMT07",
+        "FMT08",
+        "FMT09",
+        "FMT10",
+        "FMT11",
+        "FMT12",
+        "FMT13",
+        "FMT14",
+        "FMT15",
+        "FMT16",
+        "FMT20",
+        "FMT21",
+        "FMT22",
+        "FMT23",
+        "FMT24",
+        "SQL22"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "私有对象"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/formats.py",
+        "services/daemon/forendock/structure.py",
+        "services/daemon/forendock/native/objects.py",
+        "services/daemon/forendock/native/object_axml.py",
+        "services/daemon/forendock/native/object_java.py",
+        "services/daemon/forendock/native/kvstore.py",
+        "services/daemon/forendock/mobile/kv.py",
+        "services/daemon/forendock/mobile/structures.py",
+        "packages/protocol/contract.json",
+        "apps/desktop/src/structure.ts",
+        "tests/test_objects.py",
+        "tests/test_kv_storage.py",
+        "scripts/gen_fixtures.py",
+        "services/daemon/forendock/analyzers/__init__.py",
+        "services/daemon/forendock/analyzers/computer.py",
+        "services/daemon/forendock/dependencies.py",
+        "services/daemon/forendock/engine.py",
+        "services/daemon/forendock/mobile/validity.py",
+        "services/daemon/forendock/mobile/ios_harmony.py",
+        "services/daemon/forendock/mobile/keyed_archive.py",
+        "services/daemon/forendock/native/mmkv.py",
+        "services/daemon/forendock/native/nested.py",
+        "tests/test_fidelity.py",
+        "tests/test_keyed_archive.py",
+        "tests/test_mmkv.py",
+        "services/daemon/forendock/mobile/matches.py",
+        "services/daemon/forendock/mobile/observations.py",
+        "tests/test_im.py",
+        "tests/test_ntqq.py"
+      ],
+      "dependencies": [
+        "G03"
+      ],
+      "audit_tests": [
+        "S16",
+        "V11"
+      ],
+      "tests": [
+        "tests.test_kv_storage",
+        "tests.test_objects",
+        "tests.test_action_matrix",
+        "scripts/ui_actions.mjs",
+        "tests.test_mmkv",
+        "tests.test_keyed_archive",
+        "tests.test_fidelity",
+        "tests.test_computer",
+        "tests.test_ios_system",
+        "tests.mobile_formats_cases",
+        "tests.test_harmony",
+        "tests.test_im",
+        "tests.test_ntqq",
+        "tests.test_wechat_layers",
+        "tests.test_mobile_wal",
+        "tests.test_sql_snapshots"
+      ],
+      "results": [
+        "五项 KV 回归，九项结构检查。check-g22 完整通过 515 项 Python、6 项 Rust、两套桌面回归。补充签名分派后 tests.test_objects 10/10 与 TypeScript 检查通过。",
+        "Dispatch #01 · 分析器 3.34。明文 MMKV、归档图与私有载体、连接配置五个模块 48/48，增加 29 个测试。关联回归 88/88，包含前述 48 项。嵌套载体的 2,162 次前缀与单字节扰动按一个 unittest 计。",
+        "验证主件与 .crc 分次导入、大小与 CRC 冲突、覆写置空、异常邻项、容器隔离、UID 回边与越界、SQLite BLOB 和活动原值的归档节点一致性，以及 XSH 和 JSON 同名键顺序与分页保真。",
+        "独立源码副本 ./scripts/verify.sh 通过，Python 553 项、Rust 6 项、TypeScript、Chromium 和原生 WebKit。静态门禁与协议同步通过，未运行 --clean。",
+        "Dispatch #02 · 3.35 · [已实测证实] tests.test_im.IMStructureTests 四项通过。G21 联合复测完成，核对五种布局的原始 BLOB、活动、移动观察和 analysis.structure。保留截断兄弟项、超预算原值、1800 节点分页、提交 0 与迟到 WAL 提交 1 的独立证据。"
+      ],
+      "issues": [
+        "验证边界是列出的物理文件格式子集，不覆盖专有对象的业务语义、Realm、Postbox 或 IndexedDB 的事务重建。未取得实物或第三方对照。",
+        "仅按主头解释明文有效区。无版本自描述的直接键流与 map 占位存在歧义，未据 CRC、空字节或物理末项判定当前状态。未取得真机 MMKV、独立参考输出或加密样本。",
+        "UID 只解析本归档槽位，未知类保留描述。解码后的逻辑区间不能冒充原文件偏移。当前验收副本未纳入其后并行开发的 G28 工作。",
+        "自动结构检视限每列 1 MiB，每行内联节点 256 KiB。大树按观察与原列复查，解码层的键路径只能回指载体区间。"
+      ],
+      "next": "G28 多分段镜像、文件系统与仿真预检。接续并行工作树，复核逻辑范围、成员哈希和迟到分段撤销。",
+      "acceptance": "针对所选目标各提供最小可读、未知版本、截断和超限样本。支持的嵌套层逐层保留类型、原始区间、未知项与错误原因"
+    },
+    {
+      "id": "G23",
+      "phase": "D",
+      "title": "未知应用候选推荐与受控模板生命周期",
+      "audit_ids": [
+        "UNK01",
+        "UNK02",
+        "UNK03",
+        "UNK04",
+        "UNK05",
+        "UNK06",
+        "UNK07",
+        "UNK08",
+        "UNK09",
+        "UNK10",
+        "UNK11",
+        "FMT25",
+        "FMT26",
+        "FMT27",
+        "SYS12"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "自定义模板"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/custom_rules.py",
+        "services/daemon/forendock/mobile/inference.py",
+        "tests/test_mapping_inference.py",
+        "apps/desktop/src/mobile.ts",
+        "services/daemon/forendock/mobile/custom_stream.py",
+        "services/daemon/forendock/mobile/template_jobs.py",
+        "services/daemon/forendock/mobile/service.py",
+        "services/daemon/forendock/mobile/history.py",
+        "services/daemon/forendock/mobile/coverage.py",
+        "services/daemon/forendock/mobile/observations.py",
+        "services/daemon/forendock/mobile/store.py",
+        "services/daemon/forendock/service.py",
+        "packages/protocol/contract.json",
+        "scripts/ui_actions.mjs",
+        "tests/test_template_stream.py",
+        "scripts/verify_mapping.py",
+        "services/daemon/forendock/mobile/sample_index.py",
+        "apps/desktop/src/mapping.ts",
+        "apps/desktop/static/desktop.css",
+        "apps/desktop/macos/window.m",
+        "apps/desktop/src/projects.ts"
+      ],
+      "dependencies": [
+        "G08"
+      ],
+      "audit_tests": [
+        "S1",
+        "V04",
+        "V08",
+        "V10"
+      ],
+      "tests": [
+        "tests.test_mapping_inference",
+        "tests.mobile_rules_cases",
+        "tests.test_mobile_rpc",
+        "tests.test_template_stream",
+        "scripts/verify_mapping.py",
+        "scripts/ui_actions.mjs",
+        "scripts/ui_test.py --webkit"
+      ],
+      "results": [
+        "21 项通过。同样内容换文件名、表名和秒、毫秒、微秒、纳秒。两行基表遇重复父键仍只显示两行，报告潜在膨胀，拒绝发布。可选结构摘要能识别加列。",
+        "模板全量核对 50,009 行，关联 50,007 行，保留两个无对应项。重跑复用 98/98 段，末行出现重复父键时拒绝发布。",
+        "干扰表耗尽采样造成后两表 0/0 已修复为 1/2 行，精确匹配包含点、引号与分号的名称。重开后分页无二次扫描。check-mapping2 的 743 项、Chromium 与 WebKit 通过。",
+        "映射任务阶段计时 8 项通过。WebKit 真实预览与发布 1 行，返回演示导入四阶段。Chromium 校验发布 2 行、查看处理阶段、回到该映射。"
+      ],
+      "issues": [
+        "采样每表至多 128 行。类型和关联重合只提供候选，字段编号不能推导 Protobuf 业务语义。动态表仍须核对每个实际布局。"
+      ],
+      "next": "复测自定义映射的异常名称、干扰表和来源更新，新增独立小众应用留出样本。",
+      "acceptance": "换库名、表名、键布局和时间单位，给候选列及支持理由。预览对照人工真值，错误联表不扩行，模板能版本化回滚和重算"
+    },
+    {
+      "id": "G24",
+      "phase": "B",
+      "title": "原库附件、媒体与跨设备身份统一核对",
+      "audit_ids": [
+        "FUS01",
+        "FUS02",
+        "FUS03",
+        "FUS13",
+        "FUS14",
+        "FUS15",
+        "FUS16",
+        "FUS17",
+        "FUS18",
+        "FUS19",
+        "UI11",
+        "UI12",
+        "UI13",
+        "UI14",
+        "UI20",
+        "UI35"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "证据关联"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/observations.py",
+        "services/daemon/forendock/dependencies.py",
+        "services/daemon/forendock/mobile/links.py",
+        "services/daemon/forendock/mobile/store.py",
+        "tests/test_mobile_links.py",
+        "apps/desktop/src/mobile.ts",
+        "packages/protocol/contract.json",
+        "services/daemon/forendock/service.py",
+        "tests/test_conversations.py",
+        "tests/test_mobile_rpc.py",
+        "tests/test_action_matrix.py",
+        "scripts/verify_threads.py",
+        "services/daemon/forendock/mobile/threads.py",
+        "services/daemon/forendock/mobile/thread_index.py",
+        "services/daemon/forendock/mobile/matches.py",
+        "services/daemon/forendock/mobile/service.py",
+        "services/daemon/forendock/mobile/activity.py",
+        "services/daemon/forendock/mobile/stream_json.py",
+        "services/daemon/forendock/mobile/json_ranges.py",
+        "services/daemon/forendock/mobile/exports.py",
+        "services/daemon/forendock/mobile/ledger_proof.py",
+        "services/daemon/forendock/mobile/handoff.py",
+        "services/daemon/forendock/mobile/reconcile.py",
+        "services/daemon/forendock/analyzers/mobile.py",
+        "services/daemon/forendock/field_proof.py",
+        "services/daemon/forendock/engine.py",
+        "apps/desktop/src/api.ts",
+        "apps/desktop/src/activity.ts",
+        "apps/desktop/src/threads.ts",
+        "apps/desktop/src/workbench.ts",
+        "apps/desktop/static/desktop.css",
+        "apps/desktop/macos/window.m",
+        "scripts/ui_actions.mjs",
+        "tests/test_json_coordinates.py",
+        "apps/desktop/src/projects.ts",
+        "services/daemon/forendock/mobile/custom_rules.py",
+        "services/daemon/forendock/mobile/template_jobs.py",
+        "tests/test_template_stream.py",
+        "services/daemon/forendock/case_search.py",
+        "services/daemon/forendock/text_search.py",
+        "apps/desktop/src/search.ts",
+        "tests/test_search_coordinates.py",
+        "services/daemon/forendock/mobile/report_probe.py",
+        "services/daemon/forendock/mobile/context.py",
+        "services/daemon/forendock/mobile/apps.py",
+        "tests/test_report_detection.py"
+      ],
+      "dependencies": [
+        "G07",
+        "G08"
+      ],
+      "audit_tests": [
+        "S1",
+        "S17",
+        "V04",
+        "V07",
+        "V09",
+        "V12"
+      ],
+      "tests": [
+        "tests.test_mobile_links",
+        "tests.test_mobile_rpc",
+        "tests.test_conversations",
+        "scripts/verify_threads.py",
+        "tests.test_json_coordinates",
+        "tests.test_stream_json",
+        "tests.test_field_proof",
+        "tests.test_handoff",
+        "scripts/ui_actions.mjs",
+        "tests.test_template_stream",
+        "scripts/ui_test.py --webkit",
+        "tests.test_search_coordinates",
+        "tests.test_report_detection"
+      ],
+      "results": [
+        "12 项通过。验证同根原图与缩略图、歧义路径、摘要矛盾、缺失与迟到件、孤立件、ZIP 容器、同名不同人、跨设备候选、撤回与查询结果。",
+        "会话接口和移动协议 13 项通过。跨重开和旧案回填、预览复读、版本拒收、提交定位与同名异键已核对。100,003 行全序核对 14,287 页，101 个上下文和原始字段均正确。",
+        "json-refine2 通过 53 项。换读库版本只影响相应运行和答案。字节、行号、JSON 指针及直接字段和数组下钻复读已比对。Chromium 会话切换和 JSON 字段跳到原字节核对通过。",
+        "映射任务阶段计时 8 项通过。WebKit 真实预览与发布 1 行，返回演示导入四阶段。Chromium 校验发布 2 行、查看处理阶段、回到该映射。",
+        "全案检索核对跨块文字、当前提交、GB18030 嵌套字段、同文两处和键名，13 项通过。Chromium 搜索打开准确 JSON 原始区间和观察，切换后保留同一版本的所选记录。",
+        "renamed-before 复现 3 项失败。renamed-2 通过 4 项，含错后缀、无扩展名、归档内目录、重开后补传附件与干扰样本。"
+      ],
+      "issues": [
+        "媒体按登记来源和引用路径核对，缩略图路径不证明拍摄原图。身份确认不会擅自跨设备合并消息。"
+      ],
+      "next": "G23 完成 B4 模板能力后复验阶段 B。",
+      "acceptance": "同名不同人、不同设备同一人、重复路径、原图与缩略图、孤立附件均有反例。每条关系保留依据、反证与可撤销裁决"
+    },
+    {
+      "id": "G25",
+      "phase": "D",
+      "title": "全案搜索与低延迟融合",
+      "audit_ids": [
+        "UI01",
+        "UI02",
+        "UI03",
+        "UI04",
+        "UI05",
+        "UI06",
+        "UI07",
+        "UI08",
+        "UI09",
+        "UI10",
+        "UI28",
+        "UI36",
+        "PER15",
+        "PER16"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "检索"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/lookup.py",
+        "services/daemon/forendock/mobile/service.py",
+        "services/daemon/forendock/mobile/reconcile.py",
+        "services/daemon/forendock/mobile/store.py",
+        "services/daemon/forendock/case_search.py",
+        "services/daemon/forendock/search_match.py",
+        "services/daemon/forendock/resumable.py",
+        "services/daemon/forendock/engine.py",
+        "apps/desktop/src/search.ts",
+        "apps/desktop/src/workbench.ts",
+        "scripts/verify_scale.py",
+        "scripts/verify_search.py",
+        "tests/test_case_search.py",
+        "tests/test_search_index.py",
+        "services/daemon/forendock/sqlite_values.py",
+        "services/daemon/forendock/sqlite_view.py",
+        "services/daemon/forendock/sqlite_cells.py",
+        "services/daemon/forendock/mobile/history.py",
+        "services/daemon/forendock/mobile/sqlite_wal.py",
+        "services/daemon/forendock/mobile/app_tables.py",
+        "services/daemon/forendock/mobile/observations.py",
+        "services/daemon/forendock/native/database.py",
+        "services/daemon/forendock/sqlite_match.py",
+        "apps/desktop/src-tauri/src/lib.rs",
+        "apps/desktop/src-tauri/src/sqlite.rs",
+        "apps/desktop/src-tauri/src/sqlite/incremental.rs",
+        "apps/desktop/src/api.ts",
+        "apps/desktop/src/database.ts",
+        "apps/desktop/src/protocol.ts",
+        "tests/test_sql_shape.py",
+        "tests/test_sql_values.py",
+        "tests/test_desktop_native.py",
+        "packages/protocol/contract.json",
+        "scripts/ui_test.py",
+        "scripts/ui_actions.mjs",
+        "services/daemon/forendock/sqlite_index_cell.py",
+        "services/daemon/forendock/case_package.py",
+        "tests/test_sql_index_cells.py",
+        "services/daemon/forendock/service.py",
+        "tests/test_conversations.py",
+        "tests/test_mobile_rpc.py",
+        "tests/test_action_matrix.py",
+        "scripts/verify_threads.py",
+        "services/daemon/forendock/mobile/threads.py",
+        "services/daemon/forendock/mobile/thread_index.py",
+        "services/daemon/forendock/mobile/matches.py",
+        "services/daemon/forendock/mobile/activity.py",
+        "services/daemon/forendock/mobile/stream_json.py",
+        "services/daemon/forendock/mobile/json_ranges.py",
+        "services/daemon/forendock/mobile/exports.py",
+        "services/daemon/forendock/mobile/ledger_proof.py",
+        "services/daemon/forendock/mobile/handoff.py",
+        "services/daemon/forendock/analyzers/mobile.py",
+        "services/daemon/forendock/field_proof.py",
+        "apps/desktop/src/activity.ts",
+        "apps/desktop/src/mobile.ts",
+        "apps/desktop/src/threads.ts",
+        "apps/desktop/static/desktop.css",
+        "apps/desktop/macos/window.m",
+        "tests/test_json_coordinates.py",
+        "services/daemon/forendock/text_search.py",
+        "tests/test_search_coordinates.py",
+        "scripts/verify_single_sources.py",
+        "services/daemon/forendock/mobile/delimited.py",
+        "services/daemon/forendock/mobile/formats.py",
+        "tests/test_delimited_coordinates.py",
+        "services/daemon/forendock/mobile/sheet_xml.py",
+        "services/daemon/forendock/mobile/sheets.py",
+        "tests/test_sheet_stream.py",
+        "scripts/verify_sheets.py",
+        "services/daemon/forendock/mobile/message_pages.py",
+        "services/daemon/forendock/protocol.py",
+        "apps/desktop/src/ui.ts",
+        "services/daemon/forendock/mobile/html_events.py",
+        "services/daemon/forendock/mobile/report_html.py",
+        "services/daemon/forendock/mobile/report_probe.py",
+        "scripts/blind_collect.py",
+        "tests/test_html_stream.py"
+      ],
+      "dependencies": [
+        "G15"
+      ],
+      "audit_tests": [
+        "S5",
+        "S10",
+        "V06"
+      ],
+      "tests": [
+        "tests.test_search_index",
+        "tests.test_case_search",
+        "scripts/verify_search.py",
+        "scripts/verify_scale.py",
+        "scripts/ui_actions.mjs",
+        "tests.test_sql_shape",
+        "tests.test_sql_values",
+        "tests.test_desktop_native",
+        "tests.test_sql_index_cells",
+        "tests.test_conversations",
+        "scripts/verify_threads.py",
+        "tests.test_json_coordinates",
+        "tests.test_stream_json",
+        "tests.test_field_proof",
+        "tests.test_handoff",
+        "tests.test_search_coordinates",
+        "scripts/verify_scale.py --rows 20000/100000/200000/1000000",
+        "scripts/verify_single_sources.py --rows 20001 --width 570",
+        "tests.test_delimited_coordinates",
+        "tests.test_sheet_stream",
+        "scripts/verify_sheets.py --rows 33001",
+        "tests.test_html_stream",
+        "scripts/verify_sheets.py --format html --rows 33001"
+      ],
+      "results": [
+        "450 项 Python 回归通过，另复跑 Chromium、原生 WebKit 通过。S5 三态与关闭两条加速路径的整页逐项对照。2 万至 100 万四组逐条核验原始字段、时间、正文和指针，重入缓存全中，原件变化零。",
+        "跨 256 KiB 块的折叠文本、分隔号码、尾部十六进制、字段摘要和原存储半开字节范围一致。内部引用的 reader 值不再冒充数据库原值。",
+        "主键索引表按实际存储顺序复读。已核对 1,303 行、超过 8,000 个溢出页、内部节点、生成列、列值合计超预算、隐藏三种 rowid 别名、损坏链拒收与缓存隔离。",
+        "会话接口和移动协议 13 项通过。跨重开和旧案回填、预览复读、版本拒收、提交定位与同名异键已核对。100,003 行全序核对 14,287 页，101 个上下文和原始字段均正确。",
+        "json-refine2 通过 53 项。换读库版本只影响相应运行和答案。字节、行号、JSON 指针及直接字段和数组下钻复读已比对。Chromium 会话切换和 JSON 字段跳到原字节核对通过。",
+        "全案检索核对跨块文字、当前提交、GB18030 嵌套字段、同文两处和键名，13 项通过。Chromium 搜索打开准确 JSON 原始区间和观察，切换后保留同一版本的所选记录。",
+        "G25 字节坐标版在 4 档规模逐记录核对 JSON 原字节和三个字段，逻辑摘要与 S5 基线相同，原件变化 0。百万条首命中 1745.463 ms，完成 603128.45 ms，缓存 201/201。",
+        "check-delim1 143 项通过。分隔表逐字段坐标、非唯一列、超限和损坏字段测试通过，Chromium 确认无表头 BCP 第三列偏移及撤回交接后清空失效命中。",
+        "check-xls4 94 项通过。sheet-33001 实测 264,008 格逐值一致，工作表行、正文单元格、共享串、公式及缓存复算，复导 1/1。sheet-ui-2 在 Chromium 核对两份 XML 的派生文件及十六进制位置。",
+        "S5 重跑 2 万行三状态共 177,027 个全量参考页，逐页一致。预热后 30 次，初始 / 映射 / 撤销 ID p95 为 0.817 / 0.640 / 0.762 ms。2,000 至 1,000,000 五档实际逐行验真。百万档复导 201/201，原件变化 0，逐行摘要跨索引版本一致。",
+        "check-html5 187 项通过。HTML/XLSX 分别核对 33,001 行、264,008 格。html-ui-2 通过 Chromium，核对实体文本命中与原始 HTML 位置。"
+      ],
+      "issues": [
+        "未遍历的随机深页仍需校准控制面分片数，2 万行首次约 5.7–6.2 s。历史与残留限已生成候选，含整次 WAL 联合解码的视图仍需完整重放。全案检索按来源保留进度，单文件中断后重读该文件。",
+        "单次百万档新案目录采样峰值约 7.40 GB；历史库维持原表结构，未自动迁移。"
+      ],
+      "next": "继续验证陌生深页、含历史记录的低内存查询和大型复杂来源。",
+      "acceptance": "用 S5 的初始、裁决后、撤回后三态，对罕见词、常用词、汉字、长词、ID、数字、哈希和时间核对全量结果及首屏耗时"
+    },
+    {
+      "id": "G26",
+      "phase": "D",
+      "title": "资金语义、来源与计算凭证一致",
+      "audit_ids": [
+        "ANS03",
+        "ANS06",
+        "FUS18",
+        "UI15"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "账本"
+      ],
+      "source": [
+        "services/daemon/forendock/mobile/ledger.py",
+        "services/daemon/forendock/gate.py",
+        "services/daemon/forendock/mobile/ledger_proof.py",
+        "services/daemon/forendock/native/database.py",
+        "services/daemon/forendock/questions.py",
+        "services/daemon/forendock/field_proof.py",
+        "services/daemon/forendock/mobile/invalidation.py",
+        "services/daemon/forendock/mobile/validity.py",
+        "apps/desktop/src/settlement.ts",
+        "tests/test_ledger_proof.py"
+      ],
+      "dependencies": [
+        "G04"
+      ],
+      "audit_tests": [
+        "S7",
+        "V02",
+        "V10"
+      ],
+      "tests": [
+        "tests.test_ledger_proof",
+        "tests.test_database",
+        "tests.test_questions",
+        "tests.test_mobile_acceptance",
+        "scripts/ui_actions.mjs"
+      ],
+      "results": [
+        "7 项账本专项含 S7 同额异题、V02 35/37 万、X5 三题过期与第四题隔离、破损尾部和逐笔回执篡改。check-g26 正常验收 457 项 Python、Rust、Chromium 和 WebKit 通过。"
+      ],
+      "issues": [
+        "收支库未指定币种列且不存在 currency 列时，按操作者声明单币种核算，默认 CNY。映射仅支持明确的原始列，未知状态、方向或流水身份需人工核验。"
+      ],
+      "next": "G27 按任务、作业和题目保留可重读的工具回执。",
+      "acceptance": "分别复核约定、实付、退款、余额、收支净额。用 S7 验证不同类型证明不能混用，门禁显示来源及不兼容原因"
+    },
+    {
+      "id": "G27",
+      "phase": "D",
+      "title": "Agent 工具可调用性、任务中断与人工协作",
+      "audit_ids": [
+        "AG01",
+        "AG02",
+        "AG03",
+        "AG04",
+        "AG05",
+        "AG06",
+        "AG11",
+        "AG12",
+        "AG13",
+        "AG14",
+        "AG15",
+        "AG16",
+        "AG17",
+        "AG18",
+        "AG21",
+        "AG22",
+        "AG23",
+        "HST01",
+        "HST02",
+        "HST03",
+        "HST04",
+        "DAT11"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "Agent"
+      ],
+      "source": [
+        "services/daemon/forendock/mcp.py",
+        "services/daemon/forendock/commands.py",
+        "services/daemon/forendock/agents.py",
+        "services/daemon/forendock/investigation.py",
+        "services/daemon/forendock/collaboration.py",
+        "services/daemon/forendock/questions.py",
+        "services/daemon/forendock/mobile/invalidation.py",
+        "services/daemon/forendock/reports.py",
+        "services/daemon/forendock/engine.py",
+        "services/daemon/forendock/project_hub.py",
+        "apps/desktop/src/inquiry.ts",
+        "tests/test_investigation.py",
+        "tests/test_action_matrix.py",
+        "apps/desktop/macos/window.m",
+        "apps/desktop/src/projects.ts",
+        "apps/desktop/src/mobile.ts",
+        "scripts/ui_actions.mjs",
+        "services/daemon/forendock/mobile/custom_rules.py",
+        "services/daemon/forendock/mobile/template_jobs.py",
+        "tests/test_template_stream.py"
+      ],
+      "dependencies": [
+        "G02",
+        "G04"
+      ],
+      "audit_tests": [
+        "S7",
+        "S11"
+      ],
+      "tests": [
+        "tests.test_investigation",
+        "tests.test_action_matrix",
+        "tests.test_agents",
+        "tests.test_terminal",
+        "scripts/ui_actions.mjs",
+        "tests.test_template_stream",
+        "scripts/ui_test.py --webkit"
+      ],
+      "results": [
+        "G27 快照 107 个 CLI 方法、91 个工作区和 86 个单案 MCP 动作。独立 check-g27b 通过 467 项 Python、6 项 Rust 及双桌面。随后补测取消等待与不得越权签署，g27-cancel 11 项通过。",
+        "映射任务阶段计时 8 项通过。WebKit 真实预览与发布 1 行，返回演示导入四阶段。Chromium 校验发布 2 行、查看处理阶段、回到该映射。"
+      ],
+      "issues": [
+        "按明确的字段名、消息编号、检索条件和题型规则生成计划。无法唯一确定的时间出处、关联与长答案留给人工。无真实盲题结论。"
+      ],
+      "next": "G29 把工具回执和候选引用纳入交付。",
+      "acceptance": "两种范围逐动作核对 Schema、传参、业务回执及取消。能明确识别未处理项，并在中断后接续同一任务与证据"
+    },
+    {
+      "id": "G28",
+      "phase": "E",
+      "title": "多分段镜像和文件系统逻辑读取",
+      "audit_ids": [
+        "IN01",
+        "IN02",
+        "IN03",
+        "IN04",
+        "IN05",
+        "IN06",
+        "IN07",
+        "IN08",
+        "IN09",
+        "IN10",
+        "IN11",
+        "IN12",
+        "IN32",
+        "IN33",
+        "IN34",
+        "IN38",
+        "SQL28",
+        "EXT01",
+        "EXT02",
+        "EXT03",
+        "EXT04"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "镜像"
+      ],
+      "source": [
+        "services/daemon/forendock/native/fat.py",
+        "services/daemon/forendock/native/headers.py",
+        "services/daemon/forendock/disk/source.py",
+        "services/daemon/forendock/disk/ewf.py",
+        "services/daemon/forendock/disk/catalog.py",
+        "services/daemon/forendock/disk/fat.py",
+        "services/daemon/forendock/disk/volumes.py",
+        "services/daemon/forendock/disk/jobs.py",
+        "services/daemon/forendock/disk/extract.py",
+        "tests/image_cases.py",
+        "tests/test_disk_stream.py",
+        "tests/test_disk_jobs.py",
+        "services/daemon/forendock/disk/exfat.py",
+        "tests/test_exfat.py",
+        "services/daemon/forendock/disk/ntfs.py",
+        "tests/test_ntfs.py",
+        "services/daemon/forendock/disk/ext.py",
+        "services/daemon/forendock/native/crc32c.py",
+        "tests/test_ext.py",
+        "services/daemon/forendock/disk/virtual.py",
+        "services/daemon/forendock/disk/qcow.py",
+        "services/daemon/forendock/disk/vmdk.py",
+        "services/daemon/forendock/disk/vhdx.py",
+        "tests/virtual_cases.py",
+        "tests/test_virtual.py",
+        "services/daemon/forendock/disk/dmg.py",
+        "services/daemon/forendock/disk/apfs.py",
+        "tests/test_apfs.py",
+        "apps/desktop/src/disks.ts",
+        "scripts/ui_actions.mjs",
+        "apps/desktop/macos/window.m",
+        "scripts/package_desktop.py",
+        "services/daemon/forendock/resumable.py",
+        "apps/desktop/src/projects.ts",
+        "apps/desktop/src/viewer.ts",
+        "packages/protocol/contract.json"
+      ],
+      "dependencies": [
+        "G06"
+      ],
+      "audit_tests": [
+        "S9",
+        "V12"
+      ],
+      "tests": [
+        "tests.test_disk_stream",
+        "tests.test_disk_jobs",
+        "tests.test_exfat",
+        "tests.test_ntfs",
+        "tests.test_ext",
+        "tests.test_virtual",
+        "tests.test_action_matrix",
+        "tests.test_apfs",
+        "scripts.ui_test",
+        "scripts.package_desktop"
+      ],
+      "results": [
+        "images-6 逻辑流、FAT、恢复和作业共 13 项通过。两代 EWF 完整逻辑摘要、两段 32 MiB + 4 B 成员、迟到分段撤销、3 个 EBR 分区断点和 WAL 派生已核对。",
+        "exfat-2 镜像相关 16 项通过，含跨簇记录组、映射表、位图、非连续文件、删除部分重用及有效长度。",
+        "ntfs-1 三组通过。24 条记录范围，2 个 MFT 运行、INDX 分支、硬链接、驻留恢复原值、命名流、反向运行、稀疏区和九种异常。",
+        "ext-2 镜像 22 项通过。覆盖 ext2/3/4、CRC32C、无效编码名、二级间接块与 extent 子树，损坏目录保留独立硬链接。",
+        "image-matrix 45 项、disk-actions 14 项通过。virtual-1 对比九个独立合成布局的逻辑 SHA-256、目录成员与区间，另验 23 个错误输入及 VMDK 顺序和 VHDX 损坏副本。",
+        "virtual-2 五组通过。UDIF v4 双表乱序、三种压缩与三层 CRC32、无效 XML 及未支持编码有单独断言。",
+        "logical-1 逻辑镜像 29 项通过。APFS 活动树与压缩 DMG 按相同文件内容复算，另有 7 个异常。check-g28 普通全套 610 项、两套 UI 和 Rust 通过，原生窗口新增目录跳转另验。",
+        "disk-timing 镜像任务 10 项，pack-g28d 269 个包资源、原生 WebKit、目录和成员跨区间校验通过。"
+      ],
+      "issues": [
+        "缺独立真实多段镜像。只覆盖已注明的容器、文件系统版本和编解码子集。仿真启动与内核挂载不在读盘范围内。"
+      ],
+      "next": "补交独立采集样本，保留 V12 事件与摘要分组，继续 G30。",
+      "acceptance": "以独立图像核对容器、分区、文件树、逻辑偏移和成员哈希。分别记录现有文件、历史目录项、残片及可验证恢复件"
+    },
+    {
+      "id": "G29",
+      "phase": "D",
+      "title": "工具副本、执行、结果回流和案件交付",
+      "audit_ids": [
+        "TOOL02",
+        "TOOL03",
+        "TOOL04",
+        "TOOL05",
+        "TOOL06",
+        "TOOL07",
+        "TOOL08",
+        "TOOL12",
+        "GUI01",
+        "GUI02",
+        "GUI03",
+        "GUI04",
+        "GUI05",
+        "GUI06",
+        "GUI07",
+        "GUI08",
+        "GUI09",
+        "GUI10",
+        "GUI11",
+        "GUI12",
+        "GUI13",
+        "DAT06",
+        "DAT07",
+        "DAT08",
+        "ANS10"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "工具与交付"
+      ],
+      "source": [
+        "services/daemon/forendock/tool_hub.py",
+        "services/daemon/forendock/case_package.py",
+        "services/daemon/forendock/tool_order.py",
+        "services/daemon/forendock/engine.py",
+        "services/daemon/forendock/tools.py",
+        "services/daemon/forendock/delivery.py",
+        "services/daemon/forendock/mobile/handoff.py",
+        "services/daemon/forendock/project_hub.py",
+        "services/daemon/forendock/service.py",
+        "apps/desktop/src/orders.ts",
+        "apps/desktop/src/delivery.ts",
+        "tests/test_tool_orders.py",
+        "tests/test_delivery.py"
+      ],
+      "dependencies": [
+        "G04",
+        "G14"
+      ],
+      "audit_tests": [
+        "S6",
+        "S8",
+        "S10"
+      ],
+      "tests": [
+        "tests.test_tool_orders",
+        "tests.test_tool_hub",
+        "tests.test_delivery",
+        "tests.test_handoff",
+        "tests.test_projects",
+        "tests.test_action_matrix",
+        "scripts/ui_actions.mjs"
+      ],
+      "results": [
+        "S6 模拟执行全部 8 个固定元数据模板与 3 种 GUI 仅准备，S8 合成 A/B/A 换件、10,240 审计行、索引与完整包、改写、缺失及跨案。check-D 478 项 Python、Rust 6、Chromium、WebKit、226 资源打包自检通过，末尾 Git 非空退出 1。后加 S6 八项矩阵并细化预览编码标志，g29-final 35 项通过。"
+      ],
+      "issues": [
+        "GUI 的结束由操作人申明。CLI 版本须先对相同程序探测，否则明确未知。缺少实装产品、商业许可证与独立实样，未执行第三方 GUI。交付材料不包含已退役字节和运行数据库，不能一键复原软件状态。"
+      ],
+      "next": "G18 已展开 Android 系统库、设备、用户空间与使用史。",
+      "acceptance": "绑定产品身份和版本、工作副本与输入、输出摘要、引用及缺失原因。区分仅准备、已启动、已结束、已纳管、可比对和交付可重建"
+    },
+    {
+      "id": "G30",
+      "phase": "E",
+      "title": "媒体内容辅助与统一时间定位",
+      "audit_ids": [
+        "UI13",
+        "UI14",
+        "UI15",
+        "UI16",
+        "UI17",
+        "UI18",
+        "UI19",
+        "UI20",
+        "UI30",
+        "TRK18",
+        "TRK21",
+        "TRK22",
+        "TRK23",
+        "TRK24",
+        "AUX07",
+        "AUX08",
+        "AUX09"
+      ],
+      "status": "SYNTHETIC_VERIFIED",
+      "modules": [
+        "媒体"
+      ],
+      "source": [
+        "services/daemon/forendock/native/media.py",
+        "services/daemon/forendock/timeline.py",
+        "services/daemon/forendock/audiovisual/captions.py",
+        "services/daemon/forendock/audiovisual/jobs.py",
+        "services/daemon/forendock/audiovisual/profile.py",
+        "services/daemon/forendock/audiovisual/provider.py",
+        "services/daemon/forendock/audiovisual/records.py",
+        "apps/desktop/macos/media.swift",
+        "scripts/media_card.swift",
+        "scripts/build_native.py",
+        "tests/test_media_native.py",
+        "tests/test_media_records.py",
+        "tests/test_media_providers.py",
+        "services/daemon/forendock/field_proof.py",
+        "packages/protocol/contract.json",
+        "services/daemon/forendock/audiovisual/chronology.py",
+        "services/daemon/forendock/audiovisual/comparison.py",
+        "services/daemon/forendock/case_search.py",
+        "services/daemon/forendock/search_match.py",
+        "services/daemon/forendock/investigation.py",
+        "services/daemon/forendock/reports.py",
+        "services/daemon/forendock/evidence.py",
+        "services/daemon/forendock/questions.py",
+        "services/daemon/forendock/mobile/invalidation.py",
+        "services/daemon/forendock/mobile/store.py",
+        "services/daemon/forendock/native/raster.py",
+        "services/daemon/forendock/native/headers.py",
+        "services/daemon/forendock/tools.py",
+        "services/daemon/forendock/tool_hub.py",
+        "apps/desktop/src/api.ts",
+        "apps/desktop/src/media.ts",
+        "apps/desktop/src/mediaAudio.ts",
+        "apps/desktop/src/timeline.ts",
+        "apps/desktop/src/places.ts",
+        "apps/desktop/src/search.ts",
+        "apps/desktop/src/viewer.ts",
+        "apps/desktop/src/desk.ts",
+        "apps/desktop/src/inquiry.ts",
+        "apps/desktop/src/answers.ts",
+        "apps/desktop/src/workbench.ts",
+        "apps/desktop/src/projects.ts",
+        "apps/desktop/src/activity.ts",
+        "apps/desktop/src/mobile.ts",
+        "apps/desktop/src/analysis.ts",
+        "apps/desktop/macos/window.m",
+        "apps/desktop/static/desktop.css",
+        "scripts/ui_media.mjs",
+        "scripts/verify_media.py",
+        "scripts/ui_actions.mjs",
+        "scripts/package_desktop.py",
+        "tests/test_media_correlations.py",
+        "tests/test_service.py",
+        "tests/device_cases.py",
+        "docs/TOOLCHAIN.md"
+      ],
+      "dependencies": [
+        "G24"
+      ],
+      "audit_tests": [
+        "S11",
+        "V12"
+      ],
+      "tests": [
+        "tests.test_media_records",
+        "tests.test_media_providers",
+        "tests.test_media_native",
+        "tests.test_field_proof",
+        "tests.test_tool_orders",
+        "tests.test_tool_hub",
+        "tests.test_media_correlations",
+        "tests.test_investigation",
+        "tests.test_case_search",
+        "tests.test_media",
+        "tests.test_timeline",
+        "scripts/ui_media.mjs",
+        "scripts/verify_media.py",
+        "tests.test_action_matrix"
+      ],
+      "results": [
+        "av-records2 34 通过；av-units 10 通过，均为合成输入。real-native-media2 在本机通过 2 项真实 Apple 引擎联调，检材为程序生成的字卡和朗读录音。",
+        "check-av-mid 47 项，av-actions 14 项，av-shots4 Chromium 完整交互通过。",
+        "check-av-2 Python 658/658，Rust 6 项，Chromium 与 WebKit、282 个资源的桌面包通过。--clean 末步 Git 非空。",
+        "av-search3 33 项通过。导入与回查 20,003 条带时标的字幕，逐条核对原文、原字节和采样位置。",
+        "check-e3 常规整体验收 Python 660/660、Rust 6/6、Chromium 与 WebKit 通过，含手选波形、全案命中返回复核和证据变化联动。"
+      ],
+      "issues": [
+        "真实检材、真实第三方 CLI、跨系统实调与独立识别准确率均未验证。语音取决于本机已有模型与支持语言。"
+      ],
+      "next": "继续独立实样和不同本机版本的复测。",
+      "acceptance": "区分原文、人工和机器转写，给图片区域、音频区间、时间来源和复核结果。缺少本地依赖时功能状态清晰"
+    }
+  ]
+}

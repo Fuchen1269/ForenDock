@@ -1,6 +1,8 @@
 import type {Desk,Jump,Ref,Values} from "./desk.js"
 import type {Entity} from "./api.js"
 import type {VfsNode} from "./protocol.js"
+import {MediaPane,mediaFile} from "./media.js"
+import {DiskPane,diskLike} from "./disks.js"
 import {Spectrogram} from "./spectrogram.js"
 import {h,icon,button,ib,empty,fileIcon,size,option,badge,submit,message} from "./ui.js"
 
@@ -71,7 +73,9 @@ export class Viewer {
   private pageEnd=0
   private stop?:number
   private spectrum?:Spectrogram
-  constructor(app:Desk){this.app=app}
+  readonly disk:DiskPane
+  readonly media:MediaPane
+  constructor(app:Desk){this.app=app;this.disk=new DiskPane(app);this.media=new MediaPane(app)}
   get item(){return this.app.node(this.uri)}
   private releaseData(){
     this.reading?.abort()
@@ -83,6 +87,8 @@ export class Viewer {
     this.positions=[]
   }
   suspend(){
+    this.disk.close()
+    this.media.close()
     this.releaseData()
     this.searching?.abort()
     this.searching=undefined
@@ -93,6 +99,7 @@ export class Viewer {
   sync(){
     const d=this.app,n=this.item
     if(!n){if(this.uri)this.suspend();return}
+    if(this.media.active)return this.media.sync()
     if(this.paused){
       this.paused=false
       void this.readSelection().then(()=>{if(!this.paused)d.paint()})
@@ -121,7 +128,10 @@ export class Viewer {
     this.zoom=100
     const cancel=()=>this.suspend()
     signal.addEventListener("abort",cancel,{once:true})
-    try{await this.readSelection()}
+    try{
+      await this.readSelection()
+      if(!signal.aborted&&ref.view==="media")await this.media.open(this.uri,ref.mediaId,ref.mediaJob,ref.mediaVersion)
+    }
     finally{signal.removeEventListener("abort",cancel)}
   }
   private async readSelection(){
@@ -183,6 +193,8 @@ export class Viewer {
     return {uri:this.uri,text:this.app.name(this.uri)+(peak?" · "+peak.text:"")+" · 0x"+hex(offset,8),offset}
   }
   render(){
+    if(this.media.active)return this.media.render()
+    if(this.disk.active)return this.disk.render()
     const n=this.item
     if(!n)return empty("尚未选择检材","从左侧文件树打开原始检材或派生件。","file")
     const repair=this.facts.find(f=>f.type==="repair")
@@ -206,7 +218,10 @@ export class Viewer {
         ${isImage&&button("viewer-mode","图片","image","image","small "+(this.mode==="image"?"tinted":""))}
         ${isWave&&button("viewer-mode","语谱图","","spectrum","small "+(this.mode==="spectrum"?"tinted":""))}
         ${textFile(n.name,n.kind)&&button("viewer-mode","文本","file","text","small "+(this.mode==="text"?"tinted":""))}
+        ${this.mode==="hex"&&button("viewer-structure","结构","layers","","small")}
         ${n.kind==="sqlite"&&button("db-open","数据表","db",n.uri,"small")}
+        ${mediaFile(n)&&!repair&&button("viewer-media","媒体核查","eye",n.uri,"small")}
+        ${diskLike(n)&&button("viewer-disk","逻辑镜像","layers",n.uri,"small")}
         ${n.kind==="raw"&&button("viewer-members","镜像目录","folder",n.uri,"small")}
         ${n.kind==="zip"&&this.facts.some(f=>f.type==="archive"&&Number(f.data.encrypted)>0)
           &&button("archive-prompt","解压 ZIP","archive",n.uri,"small")}
@@ -256,6 +271,7 @@ export class Viewer {
       return
     }
     switch(action){
+      case "viewer-structure":d.work.structure.open({uri:this.uri,offset:this.focusAt});return
       case "viewer-page":
         if(this.mode!=="text")await this.load(Math.max(0,this.offset+this.chunk*Number(id)))
         else if(id==="1")await this.load(this.pageEnd)
@@ -275,6 +291,13 @@ export class Viewer {
       case "viewer-zoom":this.zoom=Number(id);break
       case "viewer-seek":await this.load(Number(v.offset));break
       case "viewer-menu":{const r=el.getBoundingClientRect();d.menu(this.ref,r.left,r.bottom);return}
+      case "viewer-media":
+        d.work.structure.close()
+        this.spectrum?.clear()
+        return this.media.open(this.uri)
+      case "viewer-disk":
+        d.work.structure.close()
+        return this.disk.open(this.uri)
       case "viewer-members":
         d.work.setTrack("computer","disk_entry",this.uri)
         await d.work.refresh("nav")

@@ -5,36 +5,43 @@ import struct
 from dataclasses import dataclass
 from itertools import chain, islice
 
+from ..native import sqlite_accel
 from ..protocol import Fault, encode
 
 MAX_PAGES = 2048
 MAX_ROWS = 100
 MAX_PAYLOAD = 1024 * 1024
-MAX_COLUMNS = 256
+MAX_COLUMNS = 32767  # signed SQLite column ordinal, below the byte budget
 ENCODINGS = {1: "utf-8", 2: "utf-16le", 3: "utf-16be"}
 
 
-def page_schema(connection):
+def page_schema(connection, status=None):
     """Map ordinary rowid table roots to physical column order in a guarded snapshot."""
-    ordinary = {name for _, name, kind, _, wr, _ in islice(connection.execute("PRAGMA main.table_list"), 1024)
-                if kind == "table" and not wr and not name.startswith("sqlite_")}
+    from .history import MAX_SCHEMA_BYTES, _catalog
+    ordinary, complete = _catalog(connection)
     tables = {}
-    budget = 1024 * 1024
-    roots = connection.execute("SELECT name, rootpage FROM main.sqlite_schema "
-                               "WHERE type='table' AND rootpage>1 LIMIT 1024")
-    for name, root in roots:
-        if name not in ordinary or len(name) > 1024:
+    budget = MAX_SCHEMA_BYTES
+    for name,info in ordinary.items():
+        root = info.get("rootpage")
+        if info["without_rowid"]:
+            continue
+        if not root or root<=1:
+            complete = False
             continue
         quoted = '"' + name.replace('"', '""') + '"'
         # A virtual generated column (hidden=2) takes no space in the record.
         fields = list(islice(connection.execute(f"PRAGMA main.table_xinfo({quoted})"), MAX_COLUMNS + 1))
         if not 1 <= len(fields) <= MAX_COLUMNS:
+            complete = False
             continue
         columns = [(field[1], field[2] or "") for field in fields if field[6] in (0, 3)]
         budget -= len(encode([name, columns]))
         if budget < 0:
+            complete = False
             break
         tables[root] = name, columns
+    if status is not None and not complete:
+        status["schema_partial"] = True
     return tables
 
 
@@ -200,7 +207,7 @@ def _cell(page, num, file_offset, pos, limit, region, encoding, usable, schema, 
     return item
 
 
-def _runs(raw, codec, shift):
+def _runs_python(raw, codec, shift):
     """Split on undecodable bytes and controls, preserving byte positions through Unicode."""
     utf8 = codec == "utf-8"
     if utf8:
@@ -225,6 +232,25 @@ def _runs(raw, codec, shift):
         yield start, offset, value
 
 
+def _runs(raw, codec, shift, *, backend=None):
+    """Refine complete UTF ranges with this interpreter's Unicode tables."""
+    ranges = sqlite_accel.printable_runs(raw, codec, shift, backend=backend)
+    if ranges is None:
+        yield from _runs_python(raw, codec, shift)
+        return
+    for start, end in ranges:
+        chunk = raw[start:end]
+        value = chunk.decode(codec)
+        if value.isprintable():
+            if len(value.strip()) >= 4:
+                yield start, end, value
+        else:
+            # The native prefilter retains uncertain Unicode categories and
+            # whitespace. Split them using exactly the reference predicates.
+            for a, b, text in _runs_python(chunk, codec, 0):
+                yield start + a, start + b, text
+
+
 def _coherent_fallback(value):
     """Speculative UTF-16 runs on a non-matching DB encoding must look like real text, not binary headers."""
     scripts = set()
@@ -245,7 +271,7 @@ def _coherent_fallback(value):
     return usable == len(value) and len(scripts) <= 2 and (len(value.strip()) >= 6 or "cjk" in scripts)
 
 
-def _fragments(page, num, file_offset, a, b, region, encoding):
+def _fragments(page, num, file_offset, a, b, region, encoding, *, backend=None):
     raw = page[a:b]
     if len(raw) < 4:
         return
@@ -260,7 +286,7 @@ def _fragments(page, num, file_offset, a, b, region, encoding):
     covered = []
     for codec in dict.fromkeys((preferred, *ENCODINGS.values())):
         for shift in ((0,) if codec == "utf-8" else (0, 1)):
-            for start, end, value in _runs(raw, codec, shift):
+            for start, end, value in _runs(raw, codec, shift, backend=backend):
                 if codec != preferred:
                     if any(start < ce and cs < end for cs, ce in covered):
                         continue
@@ -313,7 +339,7 @@ def _live_ranges(page, usable, free, start, pointers):
 
 
 def leaf_candidates(page, num, file_offset, origin, encoding="utf8", *, schema=None,
-                    reserved=0, overflow=None, budget=None):
+                    reserved=0, overflow=None, budget=None, backend=None):
     """Interpret intact pointed cells in free/WAL pages and only unused bytes in live leaves."""
     schema = schema or {}
     budget = budget or _Budget()
@@ -351,12 +377,32 @@ def leaf_candidates(page, num, file_offset, origin, encoding="utf8", *, schema=N
         budget.partial = True
         return
     gaps = [(end, start, "unallocated")]
+    native_page = None
+    if blocks and usable >= 480 and budget.carve >= 8 and sqlite_accel.enabled(backend):
+        native_page = sqlite_accel.pin_page(page)
     for a, b in blocks:
         # SQLite overwrites four bytes with the freeblock header. Never invent those
         # bytes. A merged block may still contain one or more whole, prefixed cells.
-        pos = a
+        pos = first = a
+        offsets = None
+        if native_page is not None and b - a >= 4 and budget.carve >= 8:
+            probe = sqlite_accel.probe_freeblock(native_page, a, b, usable, encoding, backend=backend)
+            # Near exhaustion the original loop must stop at exactly the same
+            # byte, even if a failed _decode spent the last of the budget.
+            if probe is not None and probe[1][-1] <= budget.carve:
+                hits, costs = probe
+                offsets = iter(hits)
         while pos <= b - 4:
-            if page[pos] < 2:
+            if offsets is not None:
+                candidate = next(offsets, b)
+                if candidate < pos:
+                    continue  # inside a cell already accepted by _cell
+                # Charge rejected positions only. _cell spends its own budget.
+                budget.carve -= costs[candidate - first] - costs[pos - first]
+                pos = candidate
+                if pos == b:
+                    break
+            elif page[pos] < 2:
                 pos += 1
                 continue
             budget.carve -= 8
@@ -377,7 +423,7 @@ def leaf_candidates(page, num, file_offset, origin, encoding="utf8", *, schema=N
         if budget.fragments < 0:
             budget.partial = True
             break
-        yield from _fragments(page, num, file_offset, a, b, region, encoding)
+        yield from _fragments(page, num, file_offset, a, b, region, encoding, backend=backend)
 
 
 def _children(page, usable):
@@ -392,7 +438,8 @@ def _children(page, usable):
             yield int.from_bytes(page[pos:pos + 4], "big")
 
 
-def residuals(stream, size, *, max_pages=MAX_PAGES, max_rows=MAX_ROWS, schema=None, check=lambda: None):
+def residuals(stream, size, *, max_pages=MAX_PAGES, max_rows=MAX_ROWS, schema=None, check=lambda: None,
+              backend=None):
     """Scan an already opened main database. Only listed freelist leaves can supply overflow."""
     if (type(max_pages) is not int or not 1 <= max_pages <= MAX_PAGES or
             type(max_rows) is not int or not 1 <= max_rows <= 5000):
@@ -491,7 +538,7 @@ def residuals(stream, size, *, max_pages=MAX_PAGES, max_rows=MAX_ROWS, schema=No
         origin = "freelist" if num in free_leaves else "live"
         for item in leaf_candidates(page, num, (num - 1) * width, origin, encoding,
                                     schema={owner: schema[owner]} if owner else schema,
-                                    reserved=reserved, overflow=overflow, budget=budget):
+                                    reserved=reserved, overflow=overflow, budget=budget, backend=backend):
             remaining -= len(encode(item))
             if remaining < 0:
                 break

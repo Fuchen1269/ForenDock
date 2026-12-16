@@ -77,6 +77,20 @@ fn transport(desc: &Value, request: &[u8]) -> Result<Value> {
     }
 }
 
+fn js_integers(value: &mut Value) {
+    match value {
+        Value::Array(rows) => rows.iter_mut().for_each(js_integers),
+        Value::Object(doc) => doc.values_mut().for_each(js_integers),
+        Value::Number(n)
+            if n.as_u64().is_some_and(|i| i >= 1 << 53)
+                || n.as_i64().is_some_and(|i| i.unsigned_abs() >= 1 << 53) =>
+        {
+            *value = Value::String(n.to_string());
+        }
+        _ => {}
+    }
+}
+
 impl Bridge {
     pub fn new(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref().canonicalize().map_err(|_| "工作区不存在")?;
@@ -125,7 +139,9 @@ impl Bridge {
         {
             return Err("案件摘要超过预算".into());
         }
-        Ok(value.clone())
+        let mut output = value.clone();
+        js_integers(&mut output["data"]);
+        Ok(output)
     }
 
     fn evidence(&self, request: &Value) -> Result<Evidence> {
@@ -174,25 +190,80 @@ impl Bridge {
     }
 
     pub fn table(&self, request: &Value) -> Result<Value> {
-        let file = self.evidence(request)?;
-        let table = string(request, "table")?;
-        if file.kind != "sqlite" {
-            return Err("请选择本案数据库".into());
+        if request.get("table").is_some() == request.get("table_index").is_some() {
+            return Err("请指定表名或表序号之一".into());
         }
-        let schema = self.control(&json!({"project":request["project"], "method":"sql.schema",
-                                       "params":{"uri":request["uri"],"table":table}}))?;
-        if schema["data"]["stamp"] != file.stamp {
+        let mut params = json!({"uri": request["uri"]});
+        for key in ["commit", "table", "table_index"] {
+            if let Some(value) = request.get(key) {
+                params[key] = value.clone();
+            }
+        }
+        let describe = |query: &Value| {
+            self.control(&json!({"project":request["project"],
+                                           "method":"sql.schema", "params":query}))
+        };
+        let schema = describe(&params)?;
+        let data = &schema["data"];
+        let table = if let Some(name) = request.get("table") {
+            name.as_str().ok_or("表名无效")?.to_owned()
+        } else {
+            // The entire identifier may exceed a control frame. Only concatenate
+            // adjacent fragments from the same authorized image and ordinal.
+            let mut name = string(data, "table")?.to_owned();
+            let mut position = name.chars().count() as u64;
+            let mut next = data["next"].clone();
+            while !next.is_null() {
+                if next.as_u64() != Some(position) {
+                    return Err("表名片段不连续".into());
+                }
+                params["cursor"] = next;
+                let fragment = describe(&params)?;
+                let record = &fragment["data"];
+                if ["stamp", "data_uri", "columns", "table_index"]
+                    .iter()
+                    .any(|&field| record[field] != data[field])
+                    || record["start"].as_u64() != Some(position)
+                {
+                    return Err(MODIFIED.into());
+                }
+                let part = string(record, "table")?;
+                if part.is_empty() {
+                    return Err("表名片段为空".into());
+                }
+                name.push_str(part);
+                position += part.chars().count() as u64;
+                next = record["next"].clone();
+            }
+            name
+        };
+        // The daemon resolves the registered group and authorizes its chosen image.
+        // Only the immutable local image crosses the data plane.
+        let selected = json!({"project":request["project"],"uri":schema["data"]["data_uri"]});
+        let file = self.evidence(&selected)?;
+        if file.kind != "sqlite" || schema["data"]["stamp"] != file.stamp {
             return Err(MODIFIED.into());
         }
         file.verify()?;
         let data = sqlite::page(
             &file.path,
-            table,
+            &table,
             integer(request, "offset", 0)?,
             integer(request, "limit", 50)?,
             integer(&schema["data"], "columns", 0)?,
+            if request.get("column").is_some() {
+                Some((
+                    integer(request, "column", 0)?,
+                    integer(request, "start", 0)?,
+                ))
+            } else {
+                None
+            },
         )?;
         file.verify()?;
+        if self.evidence(&selected)?.stamp != file.stamp {
+            return Err(MODIFIED.into());
+        }
         Ok(data)
     }
 }
@@ -205,13 +276,18 @@ fn line_position(file: &mut impl Read, size: u64, line: u64) -> Result<(u64, &'s
     if size == 0 && line == 1 {
         return Ok((0, "utf-8"));
     }
-    let max = 64 * 1024 * 1024;
     let mut bytes = vec![0; 65536];
     let mut encoding = "utf-8";
     let mut newline: &[u8] = b"\n";
+    let mut carriage: &[u8] = b"\r";
     let mut start = 0;
     let mut current = 1;
-    while start < size && start < max {
+    let mut previous_cr = false;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while start < size {
+        if std::time::Instant::now() > deadline {
+            return Err("文本行定位超时，请使用已索引的字节区间".into());
+        }
         let length = (size - start).min(bytes.len() as u64) as usize;
         let block = &mut bytes[..length];
         file.read_exact(block).map_err(|_| "无法读取文本")?;
@@ -219,31 +295,29 @@ fn line_position(file: &mut impl Read, size: u64, line: u64) -> Result<(u64, &'s
             if block.starts_with(&[255, 254]) {
                 encoding = "utf-16le";
                 newline = b"\n\0";
+                carriage = b"\r\0";
             } else if block.starts_with(&[254, 255]) {
                 encoding = "utf-16be";
                 newline = b"\0\n";
-            }
-            if line == 1 {
-                return Ok((0, encoding));
+                carriage = b"\0\r";
             }
         }
         for (i, unit) in block.chunks_exact(newline.len()).enumerate() {
-            if unit == newline {
+            if previous_cr && unit == newline {
+                previous_cr = false;
+                continue;
+            }
+            if current == line {
+                return Ok((start + (i * newline.len()) as u64, encoding));
+            }
+            previous_cr = unit == carriage;
+            if previous_cr || unit == newline {
                 current += 1;
-                let pos = start + ((i + 1) * newline.len()) as u64;
-                if current == line && pos < size {
-                    return Ok((pos, encoding));
-                }
             }
         }
         start += length as u64;
     }
-    Err(if size > max {
-        "行定位扫描上限为 64 MiB，请改用字节偏移"
-    } else {
-        "行号超出文件"
-    }
-    .into())
+    Err("行号超出文件".into())
 }
 
 struct Evidence {
@@ -388,6 +462,14 @@ mod tests {
         assert_eq!(locate(3).unwrap(), (65544, "utf-8"));
         assert!(locate(4).is_err());
         assert!(locate(0).is_err());
+        let mut mac = &b"one\rtwo\r\nlast"[..];
+        assert_eq!(line_position(&mut mac, 13, 3).unwrap(), (9, "utf-8"));
+        let mut boundary = vec![b'a'; 65535];
+        boundary.extend_from_slice(b"\r\nB");
+        assert_eq!(
+            line_position(&mut &boundary[..], 65538, 2).unwrap(),
+            (65537, "utf-8")
+        );
         let mut utf16 = &[255, 254, 65, 0, 10, 0, 66, 0][..];
         assert_eq!(line_position(&mut utf16, 8, 2).unwrap(), (6, "utf-16le"));
         let mut big = &[254, 255, 0, 65, 0, 10, 0, 66][..];
@@ -398,15 +480,15 @@ mod tests {
     fn readonly_pagination_and_quoted_identifiers() {
         let db = fixture("ledger.sqlite");
         let original = fs::read(&db).unwrap();
-        let first = sqlite::page(&db, "transfers", 0, 2, 6).unwrap();
+        let first = sqlite::page(&db, "transfers", 0, 2, 6, None).unwrap();
         assert_eq!(first["next"], 2);
         assert_eq!(first["rows"][0][0], "1");
-        let last = sqlite::page(&db, "transfers", 2, 2, 6).unwrap();
+        let last = sqlite::page(&db, "transfers", 2, 2, 6, None).unwrap();
         assert!(last["next"].is_null());
         assert_eq!(last["rows"][0][0], "3");
-        assert!(sqlite::page(&db, "transfers", 0, 101, 6).is_err());
-        assert!(sqlite::page(&db, "transfers", 0, 20, 9).is_err());
-        assert!(sqlite::page(&db, "transfers\" WHERE 1; --", 0, 20, 6).is_err());
+        assert!(sqlite::page(&db, "transfers", 0, 101, 6, None).is_err());
+        assert!(sqlite::page(&db, "transfers", 0, 20, 9, None).is_err());
+        assert!(sqlite::page(&db, "transfers\" WHERE 1; --", 0, 20, 6, None).is_err());
         assert_eq!(fs::read(&db).unwrap(), original);
     }
 

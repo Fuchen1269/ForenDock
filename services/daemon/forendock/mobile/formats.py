@@ -5,7 +5,6 @@ An incomplete document raises Fault so callers cannot mistake a prefix for a tot
 from __future__ import annotations
 
 import base64
-import csv
 import datetime
 import io
 import json
@@ -23,6 +22,7 @@ from pathlib import PurePosixPath
 
 from ..native.archives import safe_path, zip_preflight
 from ..protocol import Fault
+from .keyed_archive import inspect_archive
 
 MAX_BYTES = 32 * 1024**2
 MAX_NODES = 512_000
@@ -109,39 +109,29 @@ def _delimiter(text):
 def parse_delimited(stream, *, delimiter=None, max_rows=20000, max_bytes=32*1024**2):
     """Header is logical row 1. Duplicate and surplus cells retain their positions."""
     _limit(max_rows, MAX_NODES)
-    text, encoding = _text(_read(stream, max_bytes))
-    if delimiter is None:
-        delimiter = _delimiter(text)
-    if delimiter not in (",", "\t", ";"):
+    from types import SimpleNamespace
+    from .delimited import rows
+    if delimiter is not None and delimiter not in (",", "\t", ";"):
         raise Fault("仅支持逗号、制表符或分号分隔")
-
-    def lines():
-        for line in _lines(text):
-            # Avoid allocating millions of empty fields in a single reader call.
-            if line.count(delimiter) > MAX_CELLS:
-                raise Fault("分隔符数量超过预算")
-            yield line
-
-    reader = csv.reader(lines(), delimiter=delimiter, strict=True)
-    rows = []
+    batch = SimpleNamespace(check=lambda:None, summary={})
+    source = io.BytesIO(_read(stream, max_bytes))
+    table, cells = [], 0
     try:
-        headers = next(reader, [])
-        if not headers or len(headers) > MAX_COLUMNS:
-            raise Fault("表头缺失或列数超过预算")
-        start, cells = reader.line_num + 1, len(headers)
-        key_bytes = sum(len(key.encode()) for key in headers)
-        for logical, values in enumerate(reader, 2):
+        for fields, loc, positions, extra in rows(source,batch,dict(format="csv",delimiter=delimiter)):
+            if not table:
+                headers = batch.summary["headers"]
+                cells, key_bytes = len(headers), sum(len(key.encode()) for key in headers)
+            values = extra["values"]
             cells += len(values)
-            if (len(rows) >= max_rows or len(values) > MAX_COLUMNS or cells > MAX_CELLS
-                    or (len(rows)+1)*key_bytes > MAX_BYTES):
+            if len(table) >= max_rows or cells > MAX_CELLS or (len(table)+1)*key_bytes > MAX_BYTES:
                 raise Fault("分隔表行数、列数或字段展开超过预算")
-            rows.append(dict(_columns(headers, values), logical_row=logical,
-                             start_line=start, end_line=reader.line_num))
-            start = reader.line_num + 1
-    except csv.Error as exc:
-        raise Fault(f"分隔表第 {reader.line_num} 行引号无效或字段过长") from exc
-    return {"encoding": encoding, "delimiter": delimiter, "headers": headers,
-            "duplicate_headers": _duplicates(headers), "rows": rows}
+            if loc.get("deferred_fields") or any(isinstance(v,dict) for v in values):
+                raise Fault(f"分隔表第 {loc['start_line']} 行存在未解释字段")
+            table.append(dict(fields=fields, values=values, extra_fields=extra["extra_fields"], **loc))
+    except UnicodeError as exc:
+        raise Fault("分隔表编码无效") from exc
+    meta = {k:batch.summary[k] for k in ("encoding","delimiter","headers","duplicate_headers")}
+    return dict(meta,rows=table)
 
 
 class _UniqueDict(dict):
@@ -288,6 +278,7 @@ def safe_xml(data, *, max_nodes=MAX_NODES):
 def _xlsx_members(archive, source, limit):
     names = set()
     total = compressed = 0
+    size = len(source) if isinstance(source,bytes) else source.seek(0,2)
     for item in archive.infolist():
         name = item.orig_filename
         mode = stat.S_IFMT(item.external_attr >> 16)
@@ -296,9 +287,14 @@ def _xlsx_members(archive, source, limit):
                 or (mode == stat.S_IFDIR and not item.is_dir())):
             raise Fault("XLSX 存在特殊文件、重复或不安全路径")
         names.add(name.rstrip("/"))
-        if not 0 <= item.header_offset <= len(source)-30:
+        if not 0 <= item.header_offset <= size-30:
             raise Fault("XLSX 本地文件头偏移越界")
-        signature, flags, method = struct.unpack_from("<4s2xHH", source, item.header_offset)
+        if isinstance(source,bytes):
+            header = source[item.header_offset:item.header_offset+10]
+        else:
+            source.seek(item.header_offset)
+            header = source.read(10)
+        signature, flags, method = struct.unpack("<4s2xHH",header)
         if signature != b"PK\x03\x04" or flags != item.flag_bits or method != item.compress_type:
             raise Fault("XLSX 本地文件头与目录不一致")
         if flags & 0x61 or method not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
@@ -483,8 +479,9 @@ def _relative(value):
 
 
 class _StaticReport(HTMLParser):
-    def __init__(self, limit):
+    def __init__(self, limit, visitor=None):
         super().__init__(convert_charrefs=True)
+        self.visitor = visitor
         self.left, self.cells, self.nodes = limit, MAX_CELLS, MAX_NODES
         self.max_tables = limit
         self.expansion = MAX_BYTES
@@ -543,6 +540,8 @@ class _StaticReport(HTMLParser):
             self.row["header"] |= tag == "th"
         elif tag == "br":
             self.handle_data("\n")
+        if self.visitor:
+            self.visitor.start(self,tag,block)
         for key in ("href", "src", "poster"):
             link = attrs.get(key)
             if link:
@@ -551,6 +550,8 @@ class _StaticReport(HTMLParser):
                     raise Fault("HTML 附件路径展开超过预算")
                 # Keep absolute hrefs as evidence too, separate from resolvable local files.
                 ref = {"attribute": key, "value": link}
+                if self.visitor:
+                    self.visitor.reference(self,ref)
                 if self.row is not None:
                     cell = len(self.row["values"])+1 if self.cell is not None else None
                     self.row.setdefault("references", []).append(dict(ref, cell_index=cell))
@@ -558,7 +559,8 @@ class _StaticReport(HTMLParser):
                     item.setdefault("references", []).append(ref)
                 if not _relative(link):
                     continue
-                self.links.append(link)
+                if not self.visitor:
+                    self.links.append(link)
                 if self.row is not None:
                     self.row["relative_links"].append(link)
                 for item in self.active:
@@ -590,12 +592,18 @@ class _StaticReport(HTMLParser):
             if block is not None:
                 self.active.pop()
                 block["text"] = "".join(block["text"])
+                if self.visitor:
+                    self.visitor.block(self,block,opened==tag)
             if opened in ("td", "th") and self.cell is not None:
                 self.row["values"].append("".join(self.cell[1]))
+                if self.visitor:
+                    self.visitor.cell(self,opened==tag)
                 self.cell = None
             elif opened == "tr" and self.row is not None:
                 if self.row["row_index"] != 1 or not self.row["header"]:
                     self._record()
+                if self.visitor:
+                    self.visitor.row(self,opened==tag)
                 self.row = None
             elif opened == "table":
                 self.table = None
@@ -651,9 +659,9 @@ def _varint(data, pos, end):
     raise _WireError(f"Protobuf varint 过长，偏移 {pos}")
 
 
-def _wire_entries(data, pos, end):
+def _wire_iter(data, pos, end):
     """Validate one entire candidate before charging its fields to the caller."""
-    entries = []
+    count = 0
     while pos < end:
         start = pos
         key, pos = _varint(data, pos, end)
@@ -671,10 +679,14 @@ def _wire_entries(data, pos, end):
                 raise _WireError(f"Protobuf 值越界，偏移 {pos}")
             value = pos if wire == 2 else int.from_bytes(data[pos:pos+size], "little")
             pos += size
-        if len(entries) >= 65536:
+        if count >= 65536:
             raise Fault(f"Protobuf 字段数量超过预算，偏移 {start}")
-        entries.append((number, wire, start, pos, value))
-    return entries
+        count += 1
+        yield number, wire, start, pos, value
+
+
+def _wire_entries(data, pos, end):
+    return list(_wire_iter(data,pos,end))
 
 
 def decode_protobuf_wire(data, *, max_depth=16, max_fields=2048):
@@ -730,6 +742,8 @@ def _plist_xml(data, max_nodes):
     root = safe_xml(data, max_nodes=2*max_nodes+1)
     if root.tag != "plist" or len(root) != 1 or root[0].tag == "key":
         raise Fault("XML plist 根节点无效")
+    if root.get("version", "1.0") != "1.0":
+        raise Fault("未知 XML plist 版本")
     scalar = {"key", "integer", "real", "true", "false", "string", "data", "date"}
     for node in root[0].iter():
         if node.tag in ("dict", "array"):
@@ -806,13 +820,19 @@ def _plist_node(value):
     return type(value).__name__, value
 
 
-def inspect_plist(data, *, max_nodes=4096):
-    """Return the native plist and typed path index. Containers carry their arity."""
+def inspect_plist(data, *, max_nodes=4096, max_archive_depth=32, max_archive_nodes=4096):
+    """Keep physical plist nodes even if a keyed archive has invalid references."""
     _limit(max_nodes, MAX_NODES//2-1)
+    _limit(max_archive_depth, MAX_DEPTH)
+    _limit(max_archive_nodes, MAX_NODES//2-1)
     if not isinstance(data, bytes) or len(data) > MAX_BYTES//4:
         raise Fault("plist 字节超过预算")
-    binary = data.startswith(b"bplist00")
+    binary = data.startswith(b"bplist")
     if binary:
+        if len(data) < 8:
+            raise Fault("二进制 plist 版本头截断")
+        if data[6:8] != b"00":
+            raise Fault("未知二进制 plist 版本")
         _binary_plist_preflight(data, max_nodes)
     else:
         data = _plist_xml(data, max_nodes)
@@ -841,5 +861,9 @@ def inspect_plist(data, *, max_nodes=4096):
                 visit(child, [*path, key], path_size+len(str(key).encode()))
 
     visit(document, [], 0)
-    return {"format": "binary" if binary else "xml", "document": document,
-            "nodes": nodes, "counts": dict(counts)}
+    result = {"format": "binary" if binary else "xml", "document": document,
+              "nodes": nodes, "counts": dict(counts)}
+    if isinstance(document, dict) and document.get("$archiver") == "NSKeyedArchiver":
+        result["archive"] = inspect_archive(document, nodes, max_archive_depth, max_archive_nodes,
+                                            remaining, xml=not binary)
+    return result

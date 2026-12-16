@@ -8,7 +8,7 @@ from .ipc import DESCRIPTOR
 from .protocol import FRAME, Fault, decode, encode
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-SCHEMA = {"string": {"type": "string"}, "integer": {"type": "integer", "minimum": 0},
+SCHEMA = {"literal": {"type": "string"}, "string": {"type": "string"}, "integer": {"type": "integer", "minimum": 0},
           "boolean": {"type": "boolean"}, "strings": {"type": "array", "items": {"type": "string"}},
           "array": {"type": "array"}, "object": {"type": "object"}}
 
@@ -24,10 +24,10 @@ def catalogue(scoped):
         if group not in SIMPLE:
             props["action"] = {"type": "string", "enum": list(actions)}
             required.append("action")
-        notes = []
+        notes, branches = [], []
         for action, method in actions.items():
             args = fields(method)
-            if group in ("mobile", "vm") and "action" in args:
+            if "action" in args:
                 # The MCP group selector already occupies "action".
                 args["operation"] = args.pop("action")
             mandatory = [k for k in args if not k.endswith("?")]
@@ -35,12 +35,18 @@ def catalogue(scoped):
                 required.extend(mandatory)
             for name, kind in args.items():
                 props[name.rstrip("?")] = SCHEMA[kind]
+            if group not in SIMPLE and len(actions)>1:
+                names = ["action",*(k.rstrip("?") for k in args)]
+                branches.append({"properties":{"action":{"const":action}}, "required":mandatory,
+                                 "propertyNames":{"enum":names}})
             if mandatory:
                 notes.append(f"{action}({','.join(mandatory)})")
         if group == "mobile":
             notes.append("template 的 save、apply、rollback 操作须带 expected_version")
         name = "fdock_" + group.replace("-", "_")
         schema = {"type": "object", "properties": props, "additionalProperties": False, "required": required}
+        if branches:
+            schema["oneOf"] = branches
         entry = {"name": name, "description": " · ".join([GROUPS[group][0], *notes]), "inputSchema": schema}
         entries[name] = (entry, actions)
     return entries
@@ -88,11 +94,13 @@ class Session:
             raise Fault("请先初始化 MCP 会话", -32600)
         if method == "tools/list":
             cursor = params.get("cursor", "0")
-            if not isinstance(cursor, str) or not cursor.isdecimal() or int(cursor) > len(self.tools):
+            if not isinstance(cursor, str) or len(cursor) > 16 or not cursor.isdecimal() or int(cursor) > len(self.tools):
                 raise Fault("分页位置无效")
             rows, offset = [], int(cursor)
             for entry, _ in list(self.tools.values())[offset:]:
                 if len(encode([*rows, entry])) > FRAME-512:
+                    if not rows:
+                        raise Fault("单个工具说明无法装入控制帧")
                     return {"tools": rows, "nextCursor": str(offset+len(rows))}
                 rows.append(entry)
             return {"tools": rows}
@@ -106,7 +114,7 @@ class Session:
             if not isinstance(action, str) or action not in actions:
                 raise Fault("工具操作无效")
             method = actions[action]
-            if method.startswith(("mobile.", "vm.")) and "action" in fields(method) and "operation" in args:
+            if "action" in fields(method) and "operation" in args:
                 args["action"] = args.pop("operation")
             return method, args
         raise Fault("未知 MCP 方法", -32601)
@@ -128,7 +136,15 @@ def serve(root, project=None, stdin=None, stdout=None):
 
     def send(message):
         with lock:
-            stdout.write(encode(message)+b"\n")
+            raw = encode(message)
+            if len(raw) > FRAME-1:
+                body = message.get("result",{})
+                if "structuredContent" in body:
+                    body["content"] = [{"type":"text","text":"完整回执见 structuredContent"}]
+                    raw = encode(message)
+                if len(raw)>FRAME-1:
+                    raw = encode(response(message["id"],error=Fault("回执超出控制帧，请分页获取",-32001)))
+            stdout.write(raw+b"\n")
             stdout.flush()
 
     def perform(ident, rpc, args, flag):
@@ -175,7 +191,8 @@ def serve(root, project=None, stdin=None, stdout=None):
                     continue
                 rpc, args = out
                 flag = threading.Event()
-                if rpc in ("human.ask", "human.get", "events.poll") and args.get("wait", True):
+                if (rpc in ("human.ask", "human.get", "events.poll") and args.get("wait", True)
+                        or rpc=="human.review" and args.get("wait",False)):
                     with lock:
                         if len(pending) >= 6:
                             raise Fault("并发等待数量已满", -32001)

@@ -13,11 +13,17 @@ from graphlib import TopologicalSorter
 from pathlib import Path
 
 from . import analyzers
-from .dependencies import AnalysisGraph, check_rollback_journal, wal_companion
+from .dependencies import AnalysisGraph, check_rollback_journal, check_sqlite_inputs, wal_companion
 from .entities import AnalysisContext, EntityIndex
 from .microtools import HASHES, checksum
+from .text_evidence import staged_blocks
+from .mobile import validity
+from .mobile.scans import RecoveryJobs
+from .case_search import SearchJobs
+from .disk.jobs import DiskJobs
 from .mobile.invalidation import invalidate_stale_questions
 from .native.headers import examine
+from .native import expansion
 from .native.archives import zip_members
 from .native.fat import scan as scan_fat
 from .native.members import publish, verified_stream
@@ -108,6 +114,10 @@ class ProcessingCore:
         self.shutdown = threading.Event()
         self.monitor = None
         self.observed = {}
+        self.recovery = RecoveryJobs(self)
+        self.search = SearchJobs(self)
+        self.images = DiskJobs(self)
+        self.resumable = {"recovery":self.recovery, "search":self.search, "logical_disk":self.images}
         for state in ACTIVE:
             for doc in self.ws.docs("job", state=state):
                 self._update(doc, state="FAILED", error="上次运行中断，可重试")
@@ -132,7 +142,7 @@ class ProcessingCore:
     def _update(self, doc, **changes):
         doc.update(changes, updated=now())
         if doc["state"] in TERMINAL:
-            doc["ended"] = now()
+            doc.setdefault("ended", now())
         with self.ws.transaction():
             self.ws.put("job", doc["id"], doc)
             self.ws.emit("JOB_PROGRESS", {k: v for k, v in doc.items() if k != "name"})
@@ -230,7 +240,12 @@ class ProcessingCore:
             raise Fault("请选择已索引的文件目录项偏移")
         return self._container(node, "disk", wait, offset=offset, retry_of=retry_of)
 
-    def _container(self, node, origin, wait, *, password=None, offset=None, retry_of=None):
+    def expand(self, uri, entry, wait=False, *, retry_of=None):
+        node = self.ws.node(uri)
+        expansion.selection(self.ws, node, entry)
+        return self._container(node, "expand", wait, entry=entry, retry_of=retry_of)
+
+    def _container(self, node, origin, wait, *, password=None, offset=None, entry=None, retry_of=None):
         with self.lock:
             if self.shutdown.is_set() or (origin == "archive" and self.archive_pending) or len(self.cancel_flags) >= 128:
                 raise Fault("成员提取队列暂不可用")
@@ -238,6 +253,8 @@ class ProcessingCore:
                    "state": "QUEUED", "interactive": origin == "archive", "stage": "verify", "progress": 0,
                    "offset": offset, "retry_of": retry_of,
                    "created": now(), "files": 0, "done": 0, "warnings": 0, "cached": 0, "stages": {}}
+            if entry is not None:
+                doc["entry"] = entry
             flag = self.cancel_flags[doc["id"]] = threading.Event()
             self._update(doc)
             if origin == "archive":
@@ -260,7 +277,11 @@ class ProcessingCore:
         try:
             check()
             self._update(doc, state="RUNNING", started=now())
-            if doc["origin"] == "disk":
+            selected = budget = None
+            if doc["origin"] == "expand":
+                selected, children, budget = expansion.continuation(self.ws, node, doc["entry"], check)
+                members = ()
+            elif doc["origin"] == "disk":
                 members = scan_fat(self.ws, node, check, target=doc["offset"]).members
                 operation = "fat-member"
             else:
@@ -269,14 +290,15 @@ class ProcessingCore:
                 operation = "zip-member"
             del password
             doc["stages"]["verify"] = round((time.monotonic()-start)*1000, 2)
-            self._update(doc, stage="derive", progress=30, files=len(members))
+            self._update(doc, stage="derive", progress=30, files=len(members) or len(children))
             tick = time.monotonic()
-            children = publish(self.ws, node, operation, members, check)
+            if not selected:
+                children = publish(self.ws, node, operation, members, check)
             del members
             doc["stages"]["derive"] = round((time.monotonic()-tick)*1000, 2)
             tick = time.monotonic()
-            self._update(doc, stage="analyze", progress=45, output_uri=children[0]["uri"])
-            for i, (cached, warning) in enumerate(self._parse_members(children, check), 1):
+            self._update(doc, stage="analyze", progress=45, output_uri=selected or children[0]["uri"])
+            for i, (cached, warning) in enumerate(self._parse_members(children, check, budget=budget), 1):
                 doc["cached"] += int(cached)
                 doc["warnings"] += int(warning)
                 if i % 8 == 0 or i == len(children):
@@ -293,7 +315,7 @@ class ProcessingCore:
                 self.board.extracted(node["uri"], len(children))
             doc["stages"]["publish"] = round((time.monotonic()-tick)*1000, 2)
             self._update(doc, state="SUCCEEDED", stage="publish", progress=100,
-                         message=("归档" if doc["origin"] == "archive" else "镜像")+"成员已登记并完成索引",
+                         message=("镜像" if doc["origin"] == "disk" else "归档")+"成员已登记并完成索引",
                          elapsed_ms=int((time.monotonic()-start)*1000))
         except Exception as exc:
             if children:
@@ -311,17 +333,35 @@ class ProcessingCore:
                 self.cancel_flags.pop(doc["id"], None)
             self.ws.emit("PIPELINE_DONE", {"id": doc["id"], "state": doc["state"]})
 
-    def _parse_members(self, children, check):
-        graph = AnalysisGraph.members(children)
+    def _parse_members(self, children, check, *, budget=None, depth=0):
+        from .mobile.report_probe import annotate
+        graph = AnalysisGraph.members([annotate(self.ws,child,check) for child in children])
         for layer in graph.layers():
             for child in layer:
                 check()
-                yield self._parse(child, graph.inputs[child["uri"]], check)
+                yield self._parse(child, graph.inputs[child["uri"]], check, archive_budget=budget,
+                                  archive_depth=depth+1)
+
+    def _queue(self, id):
+        handler = self.resumable.get(self.ws.require("job", id)["origin"])
+        if not handler:
+            raise Fault("该类任务不支持暂停或续跑")
+        return handler
+
+    def pause(self, id):
+        return self._queue(id).pause(id)
+
+    def resume(self, id, wait=False):
+        return self._queue(id).resume(id, wait)
 
     def cancel(self, id):
         with self.lock:
             flag = self.cancel_flags.get(id)
             if not flag:
+                job = self.ws.get("job", id)
+                if job and job["origin"] in self.resumable and job["state"] == "PAUSED":
+                    self._update(job, state="CANCELLED")
+                    return result("已取消，保留扫描断点", {"id": id})
                 raise Fault("任务已结束或不存在")
             flag.set()
         return result("已请求取消", {"id": id})
@@ -332,6 +372,12 @@ class ProcessingCore:
             raise Fault("请重新选择归档并通过交互窗口提供已知口令")
         if previous["state"] not in TERMINAL:
             raise Fault("仅可重试已结束的任务")
+        if previous.get("origin") in self.resumable:
+            if previous["state"]=="SUCCEEDED":
+                return self._queue(id).repeat(id)
+            return self.resume(id)
+        if previous.get("origin") == "expand":
+            return self.expand(previous["uri"], previous["entry"], retry_of=id)
         if previous.get("origin") == "disk":
             return self.extract(previous["uri"], previous["offset"], retry_of=id)
         if previous.get("origin") == "digest":
@@ -340,6 +386,7 @@ class ProcessingCore:
         if external := self.ws.get("tool_source", id):
             if external.get("execute"):
                 raise Fault("请在工具面板确认后重新打开外部查看器")
+            external.pop("expected",None)
             reply = self.external(**external, background=True, retry_of=id)
             if not reply["data"].get("job"):
                 raise Fault("工具不可用，未重试。请先检查适配路径")
@@ -452,6 +499,8 @@ class ProcessingCore:
         args = {"id": id, "uri": node["uri"], **options}
         if operation == "launch" and options.get("execute"):
             args["expected"] = self.tools.viewer_identity(id)
+        if operation == "run":
+            args["expected"] = [info["path"],self.tools.product(id,info["path"])]
         with self.lock:
             if self.shutdown.is_set() or len(self.cancel_flags) >= 128:
                 raise Fault("处理队列暂不可用")
@@ -496,8 +545,10 @@ class ProcessingCore:
             if flag.is_set() or self.shutdown.is_set():
                 raise Cancelled
             self._update(doc, state="RUNNING", started=now())
-            reply = invoke(**args, progress=progress)
+            reply = invoke(**args, progress=progress,job=doc["id"])
             data = reply["data"]
+            if data.get("order"):
+                doc["order"] = data["order"]
             finish(time.monotonic())
             if reply["artifact_path"]:
                 self.ws.put("tool_artifact", doc["id"], reply["artifact_path"])
@@ -529,22 +580,61 @@ class ProcessingCore:
                     on_bytes(len(block))
         if expected is not None and sha.hexdigest() != expected:
             raise Fault("演示文件自校验后发生变化")
-        match = examine(path)[0]
+        from .mobile.report_probe import annotate
+        match,head,_ = examine(path)
         check()
-        return self.ws.register(path, kind=match.kind, relative=path.relative_to(base).as_posix(),
+        node = self.ws.register(path, kind=match.kind, relative=path.relative_to(base).as_posix(),
                                 sha=sha.hexdigest(), expected_stamp=stamp)
+        return annotate(self.ws,node,check,head)
 
-    def _parse(self, node, files, check, refresh=False):
+    def _parse(self, node, files, check, refresh=False, *, archive_budget=None, archive_depth=0):
         check()
         uri = node["uri"]
         path = self.ws.resolve(uri)
+        ctx = AnalysisContext(self.ws, node, files, check)
+        ctx.archive_budget, ctx.archive_depth = archive_budget, archive_depth
         # URI-dependent outputs must retain their own provenance even for identical input bytes.
         key_parts = [analyzers.VERSION, node["sha256"], node["kind"], node["relative"], uri]
+        # A reader change invalidates both the file cache and the mobile publication.
+        # The latter is unique per (source, inputs, parser_version), including for small runs.
+        revision = None
+        report_hint = node.get("report_hint")
+        extension = ("."+report_hint["format"]) if report_hint else node["relative"].lower()
+        if report_hint:
+            key_parts.append(report_hint)
+        if node["kind"]=="sqlite":
+            from .sqlite_values import STORAGE_VERSION
+            revision = STORAGE_VERSION
+        elif extension.endswith((".json", ".jsonl")):
+            from .mobile.stream_json import PROJECTION_VERSION
+            revision = PROJECTION_VERSION
+        elif extension.endswith((".html",".htm")):
+            from .mobile.report_html import PROJECTION_VERSION
+            revision = PROJECTION_VERSION
+        elif extension.endswith(".xlsx"):
+            from .mobile.sheets import PROJECTION_VERSION
+            revision = PROJECTION_VERSION
+        elif extension.endswith((".csv", ".tsv", ".bcp")):
+            from .mobile.delimited import PROJECTION_VERSION
+            revision = PROJECTION_VERSION
+        if report_hint:
+            revision = report_hint["version"]+"-"+(revision or report_hint["format"])
+        if revision:
+            key_parts.append(revision)
+            ctx.parser_version = f"{analyzers.VERSION}+{revision}"
+        from .mobile.ios_backup import is_payload
+        ctx.manifest_payload = is_payload(self.ws, node)
+        if ctx.manifest_payload:
+            key_parts.append("backup-payload")
         key_parts.extend([x["uri"], x["sha256"]] for x in files)
         cache_key = hashlib.sha256(encode(key_parts)).hexdigest()
+        ctx.parse_key = cache_key
         cache = self.ws.get("cache", cache_key) if not refresh else None
         if cache and cache["stamp"] == node["stamp"]:
             try:
+                for ref in files:
+                    if ref["relative"].endswith(".crc"):
+                        self.ws.resolve(ref["uri"])
                 if node["kind"] == "sqlite":
                     if wal_companion(node, files):
                         check_rollback_journal(path)
@@ -554,17 +644,28 @@ class ProcessingCore:
                         check_sidecars(path)
                 for output in cache["outputs"]:
                     self.ws.resolve(output)
-                if self.ws.get("analysis", uri, {}).get("revision") == cache_key:
-                    return True, False
+                with self.ws.lock:
+                    validity.check_generation(self.ws, uri, ctx.generation)
+                    check_sqlite_inputs(self.ws, node, files)
+                    if (not self.ws.get("mobile_problem", uri)
+                            and self.ws.get("analysis", uri, {}).get("revision") == cache_key):
+                        return True, False
             except (OSError, Fault):
                 pass
-        ctx = AnalysisContext(self.ws, node, files, check)
-        warning = False
+        warning = nested_warning = False
         try:
             analyzers.analyze(ctx)
+            if getattr(ctx, "unlisted", None):
+                from .dependencies import sqlite_companions
+                for raw in ctx.unlisted:
+                    with self.ws.lock:
+                        companions = sqlite_companions(self.ws, raw) if raw["kind"]=="sqlite" else []
+                    _, child_warning = self._parse(raw, companions, check)
+                    nested_warning |= child_warning
             if ctx.members:
-                for _, child_warning in self._parse_members(ctx.members, check):
-                    warning |= child_warning
+                for _, child_warning in self._parse_members(ctx.members, check, budget=ctx.archive_budget,
+                                                            depth=archive_depth):
+                    nested_warning |= child_warning
         except Cancelled:
             raise
         except Exception as exc:
@@ -577,20 +678,39 @@ class ProcessingCore:
         for ref in files:
             self.ws.resolve(ref["uri"])
         check()
+        with staged_blocks(ctx) as text_index:
+            self._publish_analysis(ctx, text_index, cache_key, warning)
+        return False, warning or nested_warning
+
+    def _publish_analysis(self, ctx, text_index, cache_key, warning):
+        node, files, check = ctx.node, ctx.files, ctx.check
+        uri = node["uri"]
         with self.ws.transaction():
+            check()
+            validity.check_generation(self.ws, uri, ctx.generation)
+            check_sqlite_inputs(self.ws, node, files, require_snapshot=not warning)
+            self.ws.put("coverage", uri, getattr(ctx, "coverage", {}))
+            self.ws.put("coverage_meta", "version", self.ws.get("coverage_meta", "version", 0)+1)
             for reason in ctx.flags:
                 self.board.flag(uri, reason)
             self.index.publish(node, {"facts": ctx.facts, "flags": ctx.flags,
-                                      "revision": None if warning else cache_key})
+                                      "revision": None if warning else cache_key}, text_index=text_index)
+            self.ws.resolve(uri)
             if not warning:
                 for publish_batch in ctx.on_publish:
                     publish_batch()
                 outputs = self.ws.outputs(uri)
                 self.ws.put("cache", cache_key, {"stamp": node["stamp"], "outputs": outputs})
-            elif self.ws.get("mobile_meta", "state_version"):
-                from .mobile.store import MobileStore
-                MobileStore(self.ws).retire_source(uri)
-        return False, warning
+                if not ctx.on_publish and not ctx.members:
+                    validity.clear_problem(self.ws, uri)
+            elif node["kind"] == "sqlite" or self.ws.get("mobile_generation", uri) is not None:
+                message = next((f["data"]["message"] for f in ctx.facts if f["type"] == "warning"),
+                               "解析未完成，需重新核验")
+                if self.ws.db.execute("SELECT 1 FROM mobile_runs WHERE active=1 AND source_uri=?", (uri,)).fetchone():
+                    validity.withdraw(self.ws, uri, message, "FAILED")
+                else:
+                    validity.problem(self.ws, uri, message)
+
 
     def _log(self, id):
         atomic_write(self.ws.logs / f"{id}.log", traceback.format_exc(limit=10).encode()[:8192])

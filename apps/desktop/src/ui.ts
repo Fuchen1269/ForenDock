@@ -57,7 +57,7 @@ const paths:Record<string,string>={
 export const icon=(name:string,size=16)=>h`<svg class="ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${name==="more"?3.4:1.7}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]??paths.file}"/></svg>`
 export const trackName:Record<Track,string>={computer:"计算机",mobile:"手机",server:"服务器",binary_program:"程序分析",network_pcap:"网络流量",iov_can:"车联网",ai_forensics:"AI 鉴伪"}
 export const hosts:Record<string,string>={codex:"Codex CLI","claude-code":"Claude Code",opencode:"OpenCode",pi:"Pi"}
-export const statuses:Record<string,string>={OPEN:"待答",SUBMITTED:"已提交",STALE:"已过期 · 待复核",WAITING_HUMAN:"待协查",SUCCEEDED:"已完成",RUNNING:"处理中",QUEUED:"队列中",CANCELLED:"已取消",FAILED:"失败",RESOLVED:"已回复",pending:"待复核",reviewed:"已复核",deferred:"已暂缓",missing:"未安装",detected:"已发现",ready:"就绪",unverified:"未验证",unavailable:"不可用",timeout:"超时",planned:"已规划",preview:"预演中"}
+export const statuses:Record<string,string>={REVIEW:"待复核",OPEN:"待答",SUBMITTED:"已提交",STALE:"已过期 · 待复核",WAITING_HUMAN:"待协查",SUCCEEDED:"已完成",RUNNING:"处理中",QUEUED:"队列中",PAUSED:"已暂停",CANCELLED:"已取消",FAILED:"失败",RESOLVED:"已回复",pending:"待复核",reviewed:"已复核",deferred:"已暂缓",missing:"未安装",detected:"已发现",ready:"就绪",unverified:"未验证",unavailable:"不可用",timeout:"超时",planned:"已规划",preview:"预演中"}
 export const tone=(status:string)=>["SUBMITTED","SUCCEEDED","ready","RESOLVED","reviewed","preview"].includes(status)?"green":status==="FAILED"?"red":["STALE","WAITING_HUMAN","pending","timeout","unverified"].includes(status)?"amber":["RUNNING","detected"].includes(status)?"blue":""
 export const badge=(text:unknown,color="")=>h`<span class="badge ${color}">${text}</span>`
 export const stateBadge=(s:string)=>badge(statuses[s]??s,tone(s))
@@ -72,6 +72,19 @@ export const fileOpts=(nodes:VfsNode[],uri?:string)=>nodes.map(n=>option(n.uri,(
 export const field=(label:string,name:string,value:unknown="",placeholder="",extra:Markup=h``)=>h`<label>${label}<input autocomplete="off" name="${name}" value="${value}" placeholder="${placeholder}" ${extra}></label>`
 export const size=(n:number)=>n<1024?n+" B":n<2**20?(n/1024).toFixed(1)+" KB":n<2**30?(n/2**20).toFixed(2)+" MB":(n/2**30).toFixed(2)+" GB"
 export const pretty=(obj:unknown)=>JSON.stringify(obj,null,2)
+export const needsEscapes=(s?:string)=>!!s&&/[\u0000-\u001f\u007f]/u.test(s)
+export const queryText=(s?:string)=>needsEscapes(s)?JSON.stringify(s):s
+export const evidenceText=(s:string)=>/[\u0000-\u0008\u000b-\u001f\u007f]/u.test(s)?JSON.stringify(s):s
+export function searchLiteral(value:string,asJson?:string){
+  if(!asJson)return value
+  try{
+    const text:unknown=JSON.parse(value)
+    if(typeof text==="string"&&!/\p{Cs}/u.test(text))return text
+  }catch(error){if(!(error instanceof SyntaxError))throw error}
+  throw new Error('请输入带双引号的 JSON 字符串，例如 "一\\u0000二"')
+}
+export const literalToggle=(checked?:boolean)=>h`<label class="check" title='按 JSON 字符串解读检索词，例如 "一\\u0000二"'>
+  <input type="checkbox" name="escaped" ${checked&&"checked"}>检索词用 JSON 转义</label>`
 export const short=(v:string,n=16)=>v.length<=n?v:v.slice(0,n-1)+"…"
 export const fileIcon=(k:string)=>k==="sqlite"?"db":["jpeg","png","gif","bmp"].includes(k)?"image":["pcap","pcapng"].includes(k)?"network_pcap":["zip","tar","apk","gzip"].includes(k)?"archive":["raw","vmdk","qcow2"].includes(k)?"lab":"file"
 export const time=(iso:string)=>iso?new Date(iso).toLocaleString("zh-CN",{hour12:false,month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit"}):"—"

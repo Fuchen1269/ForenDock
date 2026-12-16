@@ -27,8 +27,8 @@ TERMINAL_ALIASES = {"stats": ("analyze", "stats"), "search": ("analyze", "search
 
 def terminal_allowed(method):
     return not method.startswith("project.") and method not in {
-        "agent.command", "tools.launch", "tools.run", "tools.set_path", "settings.reset",
-        "settings.update", "human.respond", "human.cancel",
+        "media.process", "media.record", "media.review", "agent.command", "tools.launch", "tools.run", "tools.set_path", "settings.reset",
+        "settings.update", "human.respond", "human.cancel", "tools.finish", "investigation.sign",
     }
 
 
@@ -181,7 +181,7 @@ class AgentBridge:
                 raise Fault("请指定已登记的 ZIP 指针")
             self.ws.resolve(uri)
             return result("请在桌面窗口输入已知口令", {"method": method, "params": {"uri": uri}})
-        if method == "human.ask":
+        if method in ("human.ask","human.review"):
             params.pop("wait", None)
             params.pop("timeout", None)
         validate(method, params)
@@ -197,7 +197,7 @@ class AgentBridge:
         return result("任务已加入案件队列", doc, hints=["由本案宿主领取，未启动模型或发送网络请求"])
 
     def list(self, cursor=0, host=None, qid=None):
-        if host:
+        if host and host!="local":
             check_host(host)
         return result("Agent 协作队列", self.ws.listing("agent", cursor, host=host, qid=qid, newest=True))
 
@@ -206,6 +206,18 @@ class AgentBridge:
                    "FAILED": {"QUEUED"}}
         with self.ws.transaction():
             doc = self.ws.require("agent", id)
+            if doc.get("investigation"):
+                if state=="CANCELLED" and doc["state"] not in ("CANCELLED","SUCCEEDED"):
+                    doc.update(state=state,detached=True,updated=now())
+                elif state=="QUEUED" and doc["state"]=="CANCELLED":
+                    current = self.ws.require("job",doc["investigation"])
+                    doc.update(state="REVIEW" if current["state"]=="SUCCEEDED" else current["state"],detached=False,updated=now())
+                else:
+                    raise Fault("调查任务须通过作业控制或人工签署更新")
+                self.ws.put("agent",id,doc)
+                self.ws.emit("AGENT_TASK",doc)
+                return result("已更新协作任务，底层作业状态独立保留",doc,
+                              hints=[f"使用 job get {doc['investigation']} 查看或单独取消作业"])
             if state not in allowed.get(doc["state"], set()):
                 raise Fault("任务状态已变化或不允许此操作")
             doc.update(state=state, updated=now())

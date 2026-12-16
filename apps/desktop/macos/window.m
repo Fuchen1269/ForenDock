@@ -74,33 +74,66 @@
     if (!self.selfTest || ![self local:view.URL]) return;
     // Only the isolated test supervisor enables this. Exercise the real WebKit JS runtime.
     NSString *test = @"const query=s=>document.querySelector(s);"
-        "const wait=async s=>{for(let i=0;i<200;i++){if(query(s))return query(s);"
+        "const wait=async s=>{for(let end=Date.now()+20000;Date.now()<end;){if(query(s))return query(s);"
         "await new Promise(r=>setTimeout(r,100))}throw Error(s)};"
         "await wait('#page-projects .project-row');"
         "if (document.querySelectorAll('#rail .rail-btn').length!==7)throw Error('rail');"
         "if (!window.webkit.messageHandlers.chooseEvidence)throw Error('file chooser');"
         "query('[data-act=demo]').click();await wait('#page-bench .finding');"
         "(await wait('.tree-file[data-id$=\"/bands.wav\"]')).click();"
+        "(await wait('[data-act=viewer-media]')).click();await wait('.media-clip > svg > path');"
+        "(await wait('.media-side [data-act=media-close]')).click();"
         "(await wait('[data-act=viewer-mode][data-id=spectrum]')).click();"
         "const canvas=await wait('.wave-plot canvas');"
         "if(!canvas.width||!canvas.height||!canvas.getAttribute('aria-label')?.includes('1000 Hz'))"
         "throw Error('spectrum');"
+        "const searchFile=s=>{const input=query('#file-search');input.value=s;"
+        "input.dispatchEvent(new Event('input',{bubbles:true}))};searchFile('campus.raw');"
+        "(await wait('.tree-scroll[data-scroll=\"tree-campus.raw\"] .tree-file[data-id$=\"/campus.raw\"]')).click();"
+        "(await wait('[data-act=viewer-disk]')).click();"
+        "(await wait('[data-form=disk-scan] button[type=submit]')).click();"
+        "(await wait('.disk-list [data-act=disk-folder]')).click();await wait('.disk-route');"
+        "const member=[...document.querySelectorAll('.disk-list [data-act=disk-inspect]')]"
+        ".find(e=>e.textContent.includes('西区 2024 年度报表.csv'));"
+        "if(!member)throw Error('logical image');member.click();await wait('.disk-choice .disk-loc');"
+        "searchFile('');"
         "query('[data-act=work-tab][data-id=mobile]').click();"
         "await wait('.mobile-strip article');await wait('.mobile-message');"
         "query('[data-act=mobile-view][data-id=diff]').click();await wait('.mobile-weak');"
         "query('[data-act=mobile-view][data-id=history]').click();await wait('.mobile-history');"
+        "const mobileReady='.mobile-pane[aria-busy=false] ';"
+        "query('[data-act=mobile-view][data-id=template]').click();"
+        "(await wait(mobileReady+'[data-submit=mobile-preview]')).click();"
+        "if(!(await wait(mobileReady+'.mobile-preview')).textContent.includes('仅留存一条活动消息'))"
+        "throw Error('mapping preview');"
+        "query('[data-submit=mobile-save]').click();"
+        "for(let end=Date.now()+20000;!query(mobileReady+'.mobile-map-job')?.textContent.includes('发布 1 条');){"
+        "if(Date.now()>end)throw Error('mapping publication');await new Promise(r=>setTimeout(r,100))}"
+        "query('[data-act=mobile-view][data-id=threads]').click();"
+        "(await wait(mobileReady+'.thread-room-list [data-act=mobile-thread-room]')).click();"
+        "if(!(await wait(mobileReady+'.thread-note.selected')).textContent.includes('仅留存一条活动消息'))"
+        "throw Error('thread projection');await wait('.activity-fields .thread-coord');"
         "query('[data-act=mobile-view][data-id=ledger]').click();query('[data-act=mobile-benchmark]').click();"
         "const scores=await wait('.mobile-benchmark');"
         "if(scores.querySelectorAll('tbody tr').length!==5||!scores.textContent.includes('净增 +3'))throw Error('EX-14');"
-        "query('#rail [data-id=process]').click();await wait('#page-process .stage.done');"
+        "query('#rail [data-id=process]').click();await wait('#page-process [data-act=job-mapping]');"
+        "const jobButtons=[...document.querySelectorAll('#page-process [data-act=job-select]')];"
+        "const mapped=jobButtons.find(e=>e.textContent.includes('模板重算'));"
+        "if(!mapped)throw Error('mapping job');mapped.click();"
+        "if(!query('#page-process .dag')?.textContent.includes('发布映射'))throw Error('mapping stages');"
+        "const demo=[...document.querySelectorAll('#page-process [data-act=job-select]')]"
+        ".find(e=>e.textContent.includes('演示案件'));if(!demo)throw Error('demo job');demo.click();"
+        "await wait('#page-process .stage.done');"
+        "if(document.querySelectorAll('#page-process .dag .stage.done').length!==4)throw Error('demo stages');"
         "return document.querySelectorAll('#page-process .track').length;";
     [view callAsyncJavaScript:test arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld
         completionHandler:^(id count, NSError *error){
             if (error || ![count isEqual:@7]) {
-                fprintf(stderr, "WebKit smoke test failed (%ld)\n", (long)error.code);
+                fprintf(stderr, "WebKit smoke test failed (%ld) %s\n", (long)error.code,
+                        [error.userInfo[@"WKJavaScriptExceptionMessage"] UTF8String] ?: "unexpected result");
                 exit(1);
             }
-            printf("WebKit · native window, local connection, WAV spectrum, mobile EX-14, DAG and seven tracks OK\n");
+            printf("WebKit · native window, local connection, media clip, WAV spectrum, logical image, template jobs, conversation, mobile EX-14, DAG and seven tracks OK\n");
             [NSApp terminate:nil];
         }];
 }
@@ -146,6 +179,9 @@
     self.window.minSize = NSMakeSize(940, 620);
     self.window.releasedWhenClosed = NO;
     WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
+    if (@available(macOS 14, *)) {
+        if (self.selfTest) cfg.preferences.inactiveSchedulingPolicy = WKInactiveSchedulingPolicyNone;
+    }
     cfg.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     [cfg.userContentController addScriptMessageHandlerWithReply:self contentWorld:WKContentWorld.pageWorld name:@"chooseEvidence"];
     WKWebView *view = [[WKWebView alloc] initWithFrame:size configuration:cfg];

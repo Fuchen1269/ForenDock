@@ -15,6 +15,9 @@ TARGET = NATIVE / "target"
 PREVIEW = TARGET / "debug" / ("forendock-preview.exe" if os.name == "nt" else "forendock-preview")
 WINDOW = TARGET / "debug/forendock-window"
 CRC = ROOT / "services/daemon/forendock/native/crc64.rs"
+SQLITE_KERNELS = CRC.with_name("sqlite_kernels.rs")
+MEDIA = CRC.parent / "target/forendock-media"
+CARD = TARGET / "debug/media-card"
 
 
 def command(*args, cwd=NATIVE, capture=False):
@@ -24,29 +27,56 @@ def command(*args, cwd=NATIVE, capture=False):
     return run.stdout
 
 
-def build(check=False):
-    # Keep the optional in-process accelerator separate from desktop dependencies.
-    destination = CRC.parent / "target"
+def build_media(check=False):
+    if sys.platform != "darwin" or not shutil.which("swiftc"):
+        return
+    paths = [(DESKTOP/"macos/media.swift", MEDIA, ("-parse-as-library",))]
+    if check:
+        paths.append((ROOT/"scripts/media_card.swift", CARD, ()))
+    for source, target, options in paths:
+        if target.parent.is_symlink():
+            raise ValueError("媒体构建目录不能是符号链接")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+            built = Path(tmp)/target.name
+            command("swiftc", "-O", "-warnings-as-errors", *options,
+                    "-module-name", target.stem.replace("-", "_"),
+                    "-file-prefix-map", f"{ROOT}=.", "-module-cache-path", str(TARGET/"swift-modules"),
+                    str(source), "-o", str(built))
+            if target.is_symlink() or not target.is_file() or built.read_bytes() != target.read_bytes():
+                os.replace(built, target)
+    print("macOS · offline media helper built", flush=True)
+
+
+def build_kernel(source, check=False):
+    """Build one std-only daemon library independently of Cargo and the desktop host."""
+    destination = source.parent / "target"
     if destination.is_symlink():
         raise ValueError("原生构建目录不能是符号链接")
     destination.mkdir(exist_ok=True)
-    args = ("rustc", "--edition=2024", "--crate-name", "fd_crc64", "-Dwarnings", "-O", str(CRC))
-    if check:
-        command("rustfmt", "--edition", "2024", "--check", str(CRC))
-        test = destination / ("crc64_tests.exe" if os.name == "nt" else "crc64_tests")
-        command(*args, "--test", "-o", str(test))
-        command(str(test))
+    crate = "fd_" + source.stem
+    lib = {"win32": f"{crate}.dll", "darwin": f"lib{crate}.dylib"}.get(sys.platform, f"lib{crate}.so")
+    args = ("rustc", "--edition=2024", "--crate-name", crate, "-Dwarnings", "-O", str(source))
     with tempfile.TemporaryDirectory(dir=destination) as tmp:
+        if check:
+            command("rustfmt", "--edition", "2024", "--check", str(source))
+            test = Path(tmp) / (source.stem + ("_tests.exe" if os.name == "nt" else "_tests"))
+            command(*args, "--test", "-o", str(test))
+            command(str(test))
         # Darwin otherwise embeds the random staging directory in LC_ID_DYLIB.
-        link = ("-C", "link-arg=-Wl,-install_name,@rpath/libfd_crc64.dylib") if sys.platform == "darwin" else ()
+        link = ("-C", f"link-arg=-Wl,-install_name,@rpath/{lib}") if sys.platform == "darwin" else ()
         command(*args, "--crate-type", "cdylib", *link, "--out-dir", tmp)
-        lib = {"win32": "fd_crc64.dll", "darwin": "libfd_crc64.dylib"}.get(sys.platform, "libfd_crc64.so")
         built, target = Path(tmp)/lib, destination/lib
         if check and sys.platform == "darwin":
             names = command("otool", "-D", built, capture=True).decode().splitlines()
-            assert names[1:] == ["@rpath/libfd_crc64.dylib"], "CRC64 runtime identifier must be stable"
+            assert names[1:] == [f"@rpath/{lib}"], f"{crate} runtime identifier must be stable"
         if target.is_symlink() or not target.is_file() or built.read_bytes() != target.read_bytes():
             os.replace(built, target)
+
+
+def build(check=False):
+    for source in (CRC, SQLITE_KERNELS):
+        build_kernel(source, check)
     if check:
         command("cargo", "fmt", "--check")
         command("cargo", "fmt", "--manifest-path", "host/Cargo.toml", "--check")
@@ -70,6 +100,7 @@ def build(check=False):
         command("clang", "-Werror", "-fobjc-arc", "-framework", "Cocoa", "-framework", "WebKit",
                 str(DESKTOP/"macos/window.m"), "-o", str(WINDOW))
         print("macOS · native WebKit window built", flush=True)
+        build_media(check)
 
 
 if __name__ == "__main__":

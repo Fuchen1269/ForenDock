@@ -1,6 +1,6 @@
 # 工具链与大赛参考工具映射
 
-设置中心列出八类取证工具和一组 Agent 宿主。当前有 **24 个内置入口、26 个外部 CLI、13 个 GUI 适配项和 4 个宿主**。下表保留仓库所附参考清单的原编号。一种软件可能服务多项考核，一行也可能适配多个同类产品。无人机相关编号 21、30、31 不在范围内。
+设置中心列出八类取证工具和一组 Agent 宿主。当前有 **24 个内置入口、29 个外部 CLI、13 个 GUI 适配项和 4 个宿主**。外部 CLI 取 `tool_hub.CLI` 去掉 `DOMAINS["agent_host"]` 的数量。下表保留仓库所附参考清单的原编号。一种软件可能服务多项考核，一行也可能适配多个同类产品。无人机相关编号 21、30、31 不在范围内。
 
 以 [内置目录](../services/daemon/forendock/builtins.py)、[外部注册表](../services/daemon/forendock/tool_hub.py) 和 [CLI 模板](../services/daemon/forendock/tools.py) 为准。无需任何外部工具即可完成演示。列表中的软件名表示可识别的接口，安装状态以本机探测为准。
 
@@ -31,10 +31,12 @@
 | 程序分析 | — | `jadx`、`apktool` |
 | 加密容器 | — | `sqlcipher`、`dislocker`、`veracrypt`、`hashcat`、`john` |
 | 网络流量 | `capinfos` 读包数与时长，`tshark` 读协议层级统计 | `zeek` |
-| 车联网与媒体 | `exiftool` 读机型、拍摄时间和 GPS | — |
-| 仿真 | `qemu-img` 读取镜像格式与容量信息 | `qemu-nbd`、`qemu-system-x86_64`、`tmux` |
+| 车联网与媒体 | `exiftool` 读机型、拍摄时间和 GPS。`tesseract` 与 `ffprobe` 由媒体面板单独执行 | — |
+| 仿真 | `qemu-img` 读取镜像格式与容量信息 | `qemu-nbd`、`qemu-system-x86_64`、`qemu-system-aarch64`（ARM64 引导预检）、`tmux` |
 
 `tools run` 只接受已登记 URI。模板校验格式，创建并核验临时副本，按固定参数和 15 秒超时运行，再检查副本身份。普通模板保留前 64 KiB 输出，`tsk-fls` 按分区分别限 64 KiB，派生报告带工具、来源和截断标记。没有对应模板的同族程序只显示状态。这里不挂载文件系统、不执行样本或任意命令行。
+
+媒体检视器的本机识别在工作副本上运行。Tesseract 读取未旋转单页图像，按 TSV 词框回跳。ffprobe 固定使用本地文件协议，输出容器标签、流和章节 JSON。两者均保留程序摘要、完整原始输出、定位明细和异常项。可用语言取决于本机已有组件。macOS 还可使用 Vision 和已安装语言的离线 SpeechTranscriber。机器识读和导入字幕都要人工核对后才能作为复核文字引用。
 
 ## Tier 1B · 桌面工具与回流
 
@@ -50,7 +52,7 @@
 3. 至少 64 MiB 的工作副本自动转为后台任务，也可传 `--background`。在处理核心查看复制、校验、调用与回执。GUI 启动回执只说明已投递，结果需另行回流。
 4. 外部结果保存至本案 `imports/` 子目录。等待文件稳定，或在项目中心手动扫描。完成分析后即可在 VFS 和赛道检索中定位新来源。工作副本的修改不会同步到原件。
 
-[仿真方案](../services/daemon/forendock/simulation.py)写入 `overlays/<节点>/`。QEMU 计划只以 qcow2 差分盘启动。VMware 方案先规划从原件转换出 `source-copy.vmdk` 父盘，再创建 `protected.vmdk` 链接子盘。`protected.vmx` 仅引用子盘，使用非持久写入模式。查看参数或操作预演前会核对配置摘要。当前仅生成预演配置、人工互斥与快照记录，不创建磁盘、不启动虚拟机或生成真实快照。
+[仿真方案](../services/daemon/forendock/simulation.py)写入 `overlays/<节点>/`。在只读引导预检中核对分区、EFI、内核架构、加密阻断及存储控制器。先准备独立父盘 `source-copy.vmdk`，QEMU 的 `session.qcow2` 与 VMware 的 `protected.vmdk` 分别依赖该父盘。多段、EWF、DMG 和 Android Sparse 只给出取得已核验逻辑副本的前置条件。QEMU 以只读方式引用父盘，VMX 只引用非持久子盘。查看参数和操作预演前核对来源、分段与配置摘要。仅生成断网配置、互斥锁和快照记录，不转换磁盘、不启动虚拟机、不生成真实快照。
 
 ## 四个 CLI Agent 宿主
 

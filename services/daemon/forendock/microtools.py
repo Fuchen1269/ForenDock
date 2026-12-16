@@ -43,6 +43,19 @@ def _crc64_byte(value):
 CRC_TABLE = tuple(_crc64_byte(i) for i in range(256))
 
 
+def _native_crc64(update, data, seed):
+    # Pin both the original and each bounded binary copy while ctypes releases the GIL.
+    if not data:
+        return ctypes.c_uint64(seed).value  # preserve the original ABI's seed conversion
+    source = memoryview(data)
+    window = 1024**2
+    for offset in range(0, len(source), window):
+        part = source[offset:offset + window]
+        buffer = (ctypes.c_ubyte * len(part)).from_buffer_copy(part)
+        seed = update(seed, buffer, len(part))
+    return seed
+
+
 def _accelerator():
     suffix = {"win32": "fd_crc64.dll", "darwin": "libfd_crc64.dylib"}.get(sys.platform, "libfd_crc64.so")
     library = Path(__file__).resolve().parent / "native/target" / suffix
@@ -50,11 +63,11 @@ def _accelerator():
         if not library.is_file() or library.resolve() != library:
             return None
         update = ctypes.CDLL(str(library)).fd_crc64
-        update.argtypes = [ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t]
+        update.argtypes = [ctypes.c_uint64, ctypes.POINTER(ctypes.c_ubyte), ctypes.c_size_t]
         update.restype = ctypes.c_uint64
-        if update(0, b"123456789", 9) == 0x6c40df5f0b497347:
+        if _native_crc64(update, b"123456789", 0) == 0x6c40df5f0b497347:
             return update
-    except (OSError, AttributeError):
+    except (OSError, AttributeError, ctypes.ArgumentError):
         pass
     return None
 
@@ -64,7 +77,7 @@ _NATIVE_CRC = _accelerator()
 
 def crc64(data, seed=0):
     if _NATIVE_CRC is not None and type(data) is bytes:
-        return _NATIVE_CRC(seed, data, len(data))
+        return _native_crc64(_NATIVE_CRC, data, seed)
     for byte in data:
         seed = ((seed << 8) & 0xffffffffffffffff) ^ CRC_TABLE[(seed >> 56) ^ byte]
     return seed

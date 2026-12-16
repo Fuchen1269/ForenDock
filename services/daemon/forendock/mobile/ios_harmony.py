@@ -1,29 +1,57 @@
 """Backup metadata and secondary evidence. No inference of user actions from cache presence."""
 from __future__ import annotations
 
-import hashlib
-import math
 import plistlib
 import re
-from collections import Counter, defaultdict
+import json
+import sqlite3
+from collections import Counter
+from contextlib import closing
 from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import PurePosixPath
 
 from ..native.archives import safe_path
 from ..protocol import Fault, encode
-from .exports import embedded
-from .formats import inspect_plist, parse_json_stream, safe_xml
-from .observations import blob, pick, pointer, portable
+from .activity import artifact, point
+from .formats import inspect_plist
+from .observations import blob, pick, portable
 
 
 def plist(batch, data, clue=None):
     parsed = inspect_plist(data)
     batch.summary.update(plist_counts=parsed["counts"], plist_format=parsed["format"])
+    issues = {}
+    if archive := parsed.get("archive"):
+        summary = {k: v for k, v in archive.items() if k != "unknowns"}
+        batch.summary["archive"] = dict(summary, unknown_count=len(archive["unknowns"]))
+        paths = {tuple(node["key_path"]) for node in parsed["nodes"]}
+        for issue in archive["unknowns"]:
+            # A missing $version/$top/$objects has no physical node. Anchor it at the root.
+            key = tuple(issue["key_path"])
+            issues.setdefault(key if key in paths else (), []).append(issue)
     for node in parsed["nodes"]:
-        value = node["value"]
-        kind = node["type"]
-        batch.add("plist", {"key_path": node["key_path"]}, {"value": value}, fields={"type": kind},
-                  event_type="preference", source_kind=clue or "plist")
+        value,path = node["value"],node["key_path"]
+        loc = {"key_path":path}
+        fields = {k: node[k] for k in ("type", "target_path", "classname", "class_path") if k in node}
+        if clue in ("notification_only", "clipboard_residual"):
+            fields.update(evidence_layer="notification_summary" if clue=="notification_only" else clue,
+                          read_confirmed=False, sent_confirmed=False)
+        if archive and not path:
+            fields["archive"] = batch.summary["archive"]
+        errors = issues.get(tuple(path), ())
+        status = "partial" if errors else "present"
+        if batch.context["platform"]=="ios":
+            item = artifact(batch,"ios","preference",loc,{"value":value},fields=fields,source=clue or "plist",
+                            activity_preview=str(path[-1]) if path else None,record_status=status,family="plist",
+                            evidence_state=clue.upper() if clue else "TYPED_VALUE",
+                            layout="Apple "+parsed["format"]+" plist / 1")
+        else:
+            item = batch.add("plist",loc,{"value":value},fields=fields,record_status=status,
+                             event_type="preference",source_kind=clue or "plist")
+        for issue in errors:
+            batch.unknown(item, queue="system_record", **issue)
+        if target := fields.get("target_path"):
+            batch.relation(item,"plist_uid",value=target[1],target_path=target,scope="same_document")
     return parsed["document"]
 
 
@@ -38,34 +66,22 @@ def _file_metadata(raw):
         idx = ref.data if isinstance(ref, plistlib.UID) else 1
         if idx >= len(objects) or not isinstance(objects[idx], dict):
             raise Fault("备份文件属性引用无效")
-        doc = objects[idx]
+        doc = objects[idx].copy()
+        for name in ("Digest", "Size", "Domain", "RelativePath"):
+            ref = doc.get(name)
+            if isinstance(ref, plistlib.UID):
+                if ref.data >= len(objects):
+                    raise Fault("备份属性引用越界")
+                value = objects[ref.data]
+                if name == "Digest" and isinstance(value, dict):
+                    value = value.get("NS.data", value)
+                doc[name] = value
     return portable(doc)
 
 
 def manifest(batch, tables):
-    by_name = defaultdict(list)
-    for path, ref in batch.files.items():
-        by_name[PurePosixPath(path).name.lower()].append(ref)
-    for loc, row in tables.rows("files"):
-        fid, domain, path = (pick(row, k) for k in ("fileID", "domain", "relativePath"))
-        valid = isinstance(fid, str) and re.fullmatch("[a-fA-F0-9]{40}", fid)
-        verified = bool(valid and isinstance(domain, str) and isinstance(path, str) and
-                        hashlib.sha1(f"{domain}-{path}".encode(), usedforsecurity=False).hexdigest() == fid.lower())
-        refs = by_name[fid.lower()] if valid else []
-        fields = dict(file_id=fid, domain=domain, path=path, flags=pick(row, "flags"), name_verified=verified,
-                      mapped_uri=refs[0]["uri"] if len(refs) == 1 else None)
-        error = False
-        if (data := blob(pick(row, "file"))) is not None:
-            try:
-                fields["metadata"] = _file_metadata(data)
-            except Fault:
-                error = True
-        item = batch.add("ios_backup", loc, row, fields=fields, source_kind="backup_manifest",
-                         event_type="backup_file", locations={"metadata": {"column": "file"}})
-        if error:
-            batch.unknown(item, queue="layout_queue", error="invalid_file_plist")
-        if fields["mapped_uri"]:
-            batch.relation(item, "mapped_file", target_uri=fields["mapped_uri"], name_verified=verified)
+    from .ios_backup import read
+    read(batch, tables, _file_metadata)
 
 
 def _decimal(value):
@@ -104,10 +120,15 @@ def _media(batch, row):
     path = str(PurePosixPath(directory) / name)
     if not safe_path(path):
         return "metadata_only", None
+    found = []
     for candidate in (path, "Media/" + path):
         ref = batch.files.get(candidate)
         if ref and ref["size"] and not any("thumb" in part.lower() for part in PurePosixPath(candidate).parts[:-1]):
-            return "full_media_file", candidate
+            found.append(candidate)
+    if len(found)>1:
+        return "ambiguous_media",None
+    if found:
+        return "full_media_file",found[0]
     candidates = [pick(row, "ZTHUMBNAILPATH"), "Thumbnails/" + path, "Thumbnails/" + name,
                   "thumbnails/" + name, "PhotoData/Thumbnails/" + path, "PhotoData/Thumbnails/" + name]
     for candidate in candidates:
@@ -116,60 +137,120 @@ def _media(batch, row):
     return "metadata_only", None
 
 
-def photos(batch, tables):
-    by_asset, by_pk = defaultdict(list), defaultdict(list)
-    attributes = list(tables.rows("zadditionalassetattributes"))
-    used = set()
-    for i, (_, row) in enumerate(attributes):
-        pk, asset = pick(row, "Z_PK"), pick(row, "ZASSET")
-        if asset is not None:
-            by_asset[encode(asset)].append(i)
-        if pk is not None:
-            by_pk[encode(pk)].append(i)
-    for loc, row in tables.rows("zgenericalbum"):
-        batch.add("ios_photos", loc, row, fields={"title": pick(row, "ZTITLE")}, event_type="album")
+def _asset_fields(row):
+    fields = _photo_times(row)
+    fields.update({key: pick(row, key) for key in ("ZUUID", "ZFILENAME", "ZDIRECTORY", "ZORIGINALFILENAME")})
+    fields["asset_info"] = {key:pick(row,key) for key in (
+        "ZKIND","ZKINDSUBTYPE","ZWIDTH","ZHEIGHT","ZDURATION","ZHIDDEN","ZLATITUDE","ZLONGITUDE",
+        "ZCLOUDASSETGUID","ZTRASHEDSTATE","ZTRASHEDDATE")}
+    fields["trash_status"] = {"0":"not_trashed","1":"marked_trashed"}.get(str(pick(row,"ZTRASHEDSTATE")),"unknown")
+    dates = {}
+    for key in ("ZDATECREATED","ZCREATIONDATE","ZADDEDDATE","ZDATEADDED","ZTRASHEDDATE","ZMODIFICATIONDATE"):
+        if (raw:=pick(row,key)) is not None:
+            dates[key] = point(raw,"cocoa_s",key)
+    fields["asset_clocks"] = dates
+    if dates:
+        fields["time"] = next(iter(dates.values()))
+    return fields
+
+
+def asset_history(item,context):
+    """The old row belongs to its own commit and has no implied present-day image bytes."""
+    fields = _asset_fields(item["raw_fields"])
+    fields.update(media_status="historical_metadata_only",mapped_uri=None,layout="Photos ZASSET / WAL 1")
+    item.update(artifact=True,platform="ios",device=context["device"],user_space=context["user_space"],
+                app_package=context["app_package"],activity_event="photo_history",fields=fields)
+    if "sec" in (when:=fields.get("time",{})):
+        item.update(sent_ts=when["sec"],sent_ns=when["nano"])
+
+
+def _asset_index(db,tables):
+    # Keep the two typed reverse indexes on temporary disk, even for a large PhotoData collection.
+    db.executescript("""CREATE TABLE attrs(id INTEGER PRIMARY KEY,asset BLOB,pk BLOB,loc BLOB,body BLOB,used INTEGER DEFAULT 0);
+        CREATE INDEX by_asset ON attrs(asset);
+        CREATE INDEX by_pk ON attrs(pk);""")
+    for loc,row in tables.rows("zadditionalassetattributes"):
+        pk,asset = pick(row,"Z_PK"),pick(row,"ZASSET")
+        db.execute("INSERT INTO attrs(asset,pk,loc,body) VALUES(?,?,?,?)",
+                   (None if asset is None else encode(asset),None if pk is None else encode(pk),encode(loc),encode(row)))
+
+
+def photos(batch,tables):
+    if batch.context["platform"]=="unknown":
+        batch.context["platform"]="ios"
+    with closing(sqlite3.connect("")) as db:
+        _asset_index(db,tables)
+        _assets(db,batch,tables)
+
+
+def _assets(db,batch,tables):
+    for loc,row in tables.rows("zgenericalbum"):
+        artifact(batch,"ios","album",loc,row,family="ios_photos",fields={"title":pick(row,"ZTITLE")},
+                 activity_preview=pick(row,"ZTITLE"),layout="Photos ZGENERICALBUM / 1",source="primary_table")
     counts = Counter()
-    for loc, row in tables.rows("zasset"):
-        pk = pick(row, "Z_PK")
-        fk = pick(row, "ZADDITIONALATTRIBUTES", "ZADDITIONALASSETATTRIBUTES")
-        # Two conflicting keys suffice to reject a join, even on corrupt tables
-        # with many thousands of rows claiming the same foreign key.
-        related = set(by_asset.get(encode(pk), [])[:2]) | set(by_pk.get(encode(fk), [])[:2])
-        conflict = len(related) > 1
-        fields = _photo_times(row)
-        fields.update({key: pick(row, key) for key in ("ZUUID", "ZFILENAME", "ZDIRECTORY", "ZORIGINALFILENAME")})
+    for loc,row in tables.rows("zasset"):
+        pk = pick(row,"Z_PK")
+        fk = pick(row,"ZADDITIONALATTRIBUTES","ZADDITIONALASSETATTRIBUTES")
+        related = set()
+        for column,key in (("asset",pk),("pk",fk)):
+            if key is not None:
+                related.update(r[0] for r in db.execute(f"SELECT id FROM attrs WHERE {column}=? LIMIT 2",(encode(key),)))
+        fields = _asset_fields(row)
         positions = {}
-        if len(related) == 1:
-            attr_index = next(iter(related))
-            origin, attrs = attributes[attr_index]
-            backref = pick(attrs, "ZASSET")
-            conflict = backref is not None and encode(backref) != encode(pk)
+        conflict = len(related)>1
+        if len(related)==1:
+            attr_index, = related
+            origin,attrs = map(json.loads,db.execute("SELECT loc,body FROM attrs WHERE id=?",(attr_index,)).fetchone())
+            backref,extra_pk = pick(attrs,"ZASSET"),pick(attrs,"Z_PK")
+            conflict = ((backref is not None and encode(backref)!=encode(pk)) or
+                        (fk is not None and encode(extra_pk)!=encode(fk)))
         if related and not conflict:
-            used.add(attr_index)
+            db.execute("UPDATE attrs SET used=1 WHERE id=?",(attr_index,))
             fields["additional_attributes"] = attrs
-            positions["fields", "additional_attributes"] = origin
-            for key in ("ZORIGINALFILENAME", "ZORIGINALFILESIZE"):
-                if (value := pick(attrs, key)) is not None:
+            positions["fields","additional_attributes"] = origin
+            for key in ("ZORIGINALFILENAME","ZORIGINALFILESIZE"):
+                if (value:=pick(attrs,key)) is not None:
                     fields[key] = value
-                    positions["fields", key] = {**origin, "column": key}
-        state, media = _media(batch, row)
-        fields.update(media_status=state, mapped_uri=batch.files[media]["uri"] if media else None)
-        counts[state] += 1
-        counts["within_20s_strict"] += int(fields.get("within_20s_strict", False))
-        item = batch.add("ios_photos", loc, row, event_type="photo_asset", fields=fields,
-                         record_status=state, locations=positions)
-        if media:
-            batch.attach(item, media, state)
+                    positions["fields",key] = {**origin,"column":next(k for k in attrs if k.upper()==key)}
+        state,media = _media(batch,row)
+        ref = batch.files[media] if media else None
+        fields.update(media_status=state,mapped_uri=ref["uri"] if ref else None)
+        issues = []
         if conflict:
-            batch.unknown(item, queue="layout_queue", error="ambiguous_asset_attributes")
-    for i, (loc, row) in enumerate(attributes):
-        if i not in used:
-            batch.add("ios_photos", loc, row, event_type="unmatched_attributes", record_status="unmatched")
+            issues.append("资产附加属性键冲突，未合并")
+        if state=="ambiguous_media":
+            issues.append("多个候选文件符合路径，未选定原图")
+        if not fields["ZFILENAME"]:
+            issues.append("资产缺少文件名")
+        if ref:
+            length = fields.get("ZORIGINALFILESIZE")
+            check = None if length is None or state!="full_media_file" else str(ref["size"])==str(length)
+            fields["file_evidence"] = dict(path=media,sha256=ref["sha256"],bytes=ref["size"],kind=ref.get("kind"),
+                                           size_matches=check,basis="registered_path",pixels_verified=False)
+            if check is False:
+                issues.append("路径存在但登记字节数与声明原始大小不符")
+        counts[state] += 1
+        counts["within_20s_strict"] += int(fields.get("within_20s_strict",False))
+        item = artifact(batch,"ios","photo_asset",loc,row,family="ios_photos",source="primary_table",
+                        fields=fields,record_status=state,locations=positions,layout="Photos ZASSET / 1",
+                        evidence_state="ASSET_METADATA",activity_preview=fields["ZFILENAME"],when=fields.get("time"),issues=issues)
+        if media:
+            batch.attach(item,media,state)
+        if conflict:
+            batch.unknown(item,queue="layout_queue",error="ambiguous_asset_attributes")
+    for raw_loc,raw_body,used in db.execute("SELECT loc,body,used FROM attrs ORDER BY id"):
+        loc,row = json.loads(raw_loc),json.loads(raw_body)
+        artifact(batch,"ios","asset_attributes" if used else "unmatched_attributes",loc,row,
+                 family="ios_photos",source="primary_table",record_status="matched" if used else "unmatched",
+                 fields=dict(asset_pk=pick(row,"ZASSET")),activity_preview=pick(row,"ZORIGINALFILENAME"),
+                 layout="Photos ZADDITIONALASSETATTRIBUTES / 1")
     batch.summary["photos"] = dict(counts)
 
 
 def clue_kind(path):
     parts = set(re.split(r"[/_. -]+", path.lower()))
+    if parts & {"clipboard", "pasteboard", "pasteboards"}:
+        return "clipboard_residual"
     if parts & {"notification", "notifications", "push", "bulletins"}:
         return "notification_only"
     if parts & {"cache", "caches", "cached", "thumbnails"}:
@@ -178,99 +259,13 @@ def clue_kind(path):
 
 
 def clue(batch, kind, loc, row):
-    batch.add(batch.context["app_family"], loc, row, source_kind=kind, event_type="clue",
-              record_status="partial", body_text=pick(row, "body", "text", "content", "message", "value"))
-
-
-def preferences(batch, data):
-    root = safe_xml(data, max_nodes=8192)
-    keys = []
-
-    def walk(el, path, indices):
-        tag = el.tag.rsplit("}", 1)[-1].lower()
-        key = el.get("name", el.get("key"))
-        if key is not None:
-            keys.append(key)
-            path = [*path, key]
-        elif indices:
-            path = [*path, indices[-1]]
-        if len(el):
-            for i, child in enumerate(el):
-                walk(child, path, [*indices, i])
-            return
-        text = el.get("value", el.text or "")
-        value = text
-        try:
-            if tag in {"boolean", "bool"}:
-                value = {"true": True, "false": False}[text.lower()]
-            elif tag in {"int", "long", "integer", "short"}:
-                value = int(text)
-            elif tag in {"float", "double"}:
-                value = float(text)
-                if not math.isfinite(value):
-                    raise ValueError
-        except (ValueError, KeyError):
-            value = text
-        loc = {"key_path": path, "indices": indices}
-        batch.add("harmony", loc, {"tag": el.tag, "attributes": el.attrib, "text": el.text},
-                  fields={"value": value, "type": type(value).__name__},
-                  source_kind="preferences", event_type="preference")
-    walk(root, [], [])
-    return keys
-
-
-def _kv_event(key, payload):
-    action = pick(payload, "event", "event_type", "action", "type", "status")
-    action = str(action or "").casefold()
-    if action in {"preload", "preloaded", "prefetch", "preload_cache"}:
-        return "preload_cache"
-    if action in {"cache", "cached", "cache_only"}:
-        return "cache_only"
-    if action in {"download", "downloaded", "download_event"}:
-        return "download_event"
-    if action in {"read", "open", "opened", "read_event", "verified_read_event"}:
-        return "verified_read_event"
-    if re.search(r"(^|[_./:-])(preload|prefetch)([_./:-]|$)", str(key), re.I):
-        return "preload_cache"
-    if re.search(r"(^|[_./:-])cache([_./:-]|$)", str(key), re.I):
-        return "cache_only"
-    return "kv_record"
-
-
-def harmony_row(batch, loc, row, *, source="rdb"):
-    key = pick(row, "key", "k", "name")
-    value = pick(row, "value", "v", "data")
-    if source == "rdb" and key is not None and value is not None:
-        source = "kv_sqlite"
-    if source == "kv_sqlite" and (binary := blob(value)) is not None:
-        try:
-            value = binary.decode("utf8")
-        except UnicodeError:
-            pass
-    value = embedded(value)
-    payload = {**row, **value} if isinstance(value, dict) else row
-    event = _kv_event(key, payload)
-    if source == "backup_info":
-        event = "backup_info"
-    elif loc.get("table", "").casefold() in {"notes", "note"}:
-        event = "note"
-    locations = {}
-    if source == "kv_json" and "map_key" in loc:
-        locations = {("raw_fields", name): dict(loc) for name in row}
-    batch.add("harmony", loc, row, source_kind=source, event_type=event, locations=locations,
-              body_text=pick(payload, "title", "content", "text", "body"),
-              fields={"key": key, "value": value, "type": type(value).__name__})
-
-
-def harmony_json(batch, stream, backup=False):
-    doc = parse_json_stream(stream)
-    for rec in doc["records"]:
-        loc = {k: rec[k] for k in ("json_pointer", "line") if rec.get(k) is not None}
-        value = rec["value"]
-        if backup or not isinstance(value, dict) or any(k in value for k in ("key", "event", "action", "k")):
-            harmony_row(batch, loc, value if isinstance(value, dict) else {"value": value},
-                        source="backup_info" if backup else "kv_json")
-        else:
-            for key, entry in value.items():
-                origin = dict(loc, json_pointer=loc["json_pointer"] + "/" + pointer(key), map_key=key)
-                harmony_row(batch, origin, {"key": key, "value": entry}, source="kv_json")
+    body = pick(row, "body", "text", "content", "message", "value")
+    if kind in ("notification_only", "clipboard_residual"):
+        layer = "notification_summary" if kind == "notification_only" else kind
+        artifact(batch, batch.context["platform"], "clue", loc, row, source=kind, body=body,
+                 family=batch.context["app_family"], record_status="partial", activity_event=layer,
+                 fields=dict(evidence_layer=layer, read_confirmed=False, sent_confirmed=False),
+                 evidence_state=kind.upper())
+    else:
+        batch.add(batch.context["app_family"], loc, row, source_kind=kind, event_type="clue",
+                  record_status="partial", body_text=body)

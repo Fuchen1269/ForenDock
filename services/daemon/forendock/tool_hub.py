@@ -10,11 +10,13 @@ import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from . import tool_order
 from .protocol import Fault, encode, page, result
 from .tools import Adapter, BY_ID, CLI_FORMATS, ToolRegistry, spec
-from .workspace import atomic_write, fingerprint, key, now, private_dir, reader
+from .workspace import atomic_write, digest, fingerprint, key, now, private_dir, reader
 
 DOMAINS = {
     "computer_binary": ("tsk", "tsk-fls", "ewfmount", "7zz", "volatility3", "memprocfs", "yara", "binwalk"),
@@ -23,11 +25,12 @@ DOMAINS = {
     "reverse_program": ("jadx", "apktool"),
     "crypto_container": ("sqlcipher", "dislocker", "veracrypt", "hashcat", "john"),
     "network_pcap": ("capinfos", "tshark", "zeek"),
-    "iov_aigc": ("exiftool",),
-    "simulation": ("qemu-img", "qemu-nbd", "qemu-system-x86_64", "tmux"),
+    "iov_aigc": ("exiftool","tesseract","ffprobe"),
+    "simulation": ("qemu-img", "qemu-nbd", "qemu-system-x86_64", "qemu-system-aarch64", "tmux"),
     "agent_host": ("codex", "claude-code", "opencode", "pi"),
 }
-CLI = {**BY_ID, "binwalk": spec("computer_binary", "binwalk", "内置嵌套签名扫描")}
+CLI = {**BY_ID, "binwalk": spec("computer_binary", "binwalk", "内置嵌套签名扫描"),
+       "qemu-system-aarch64": spec("simulation", "qemu-system-aarch64", "ARM64 离线引导预检")}
 GUI = {
     "winhex": ("computer_binary", ("WinHex", "WinHex64", "X-Ways Forensics")),
     "rstudio": ("computer_binary", ("R-Studio", "RStudio64", "RStudio")),
@@ -65,6 +68,49 @@ def suffix(source: Path):
 
 
 class ToolHub(ToolRegistry):
+    process_output = None
+
+    def product(self,id,path):
+        info = dict(name=Path(path).stem if path else None,build=None,entry_sha256=None,
+                    entry_stamp=None,bundle_id=None,origin=self.binding(id)[1])
+        if not path:
+            return info
+        target = Path(path)
+        entry = target.resolve()
+        if target.suffix==".app":
+            entry = self._bundle_executable(target)
+            try:
+                with reader(target/"Contents/Info.plist") as src:
+                    props = plistlib.loads(src.read(1024**2+1))
+                if isinstance(props,dict):
+                    for name,field in (("CFBundleShortVersionString","version"),("CFBundleVersion","build"),
+                                       ("CFBundleIdentifier","bundle_id"),("CFBundleName","name")):
+                        if isinstance(props.get(name),str) and props[name]:
+                            info[field] = props[name]
+            except (ValueError,plistlib.InvalidFileException,OSError):
+                info["bundle_issue"] = "无法读取应用版本"
+        if entry.is_file():
+            info.update(entry_stamp=fingerprint(entry.lstat()),entry_sha256=digest(entry))
+        if id in CLI:
+            for scope in ("case","global"):
+                probe = self.ws.get("probes",scope+"."+id)
+                if (probe and probe.get("path")==str(path) and info["entry_stamp"]
+                        and probe.get("entry_stamp")==info["entry_stamp"]):
+                    info["build"] = probe.get("version")
+                    break
+        return info
+
+    @contextmanager
+    def work_order(self,node,tool,mode,product,job):
+        doc = tool_order.begin(self.ws,node,tool,mode,product,job)
+        try:
+            yield doc
+        except BaseException as exc:
+            if doc["state"] not in ("REJECTED","MANAGED"):
+                issue = str(exc) if isinstance(exc,Fault) else type(exc).__name__
+                tool_order.transition(self.ws,doc,"REJECTED",issues=[issue],partial=True)
+            raise
+
     def binding(self, id, scope="case"):
         if scope not in ("case", "global") or id not in CATEGORIES:
             raise Fault("未知工具或路径范围")
@@ -198,7 +244,14 @@ class ToolHub(ToolRegistry):
         if id in GUI:
             info = self.describe(id, scope)
             return result("GUI 路径探测完成", info, hints=[info["fallback"]] if not info["path"] else [])
-        info = self.adapter(id, scope).probe()
+        adapter = self.adapter(id,scope)
+        entry = Path(adapter.path).resolve() if adapter.path else None
+        stamp = fingerprint(entry.lstat()) if entry and entry.is_file() else None
+        info = adapter.probe()
+        if stamp:
+            if fingerprint(entry.lstat())!=stamp:
+                raise Fault("探测期间工具已变化")
+            info["entry_stamp"] = stamp
         info["category"] = CATEGORIES[id]
         with self.ws.transaction():
             self.ws.put("probes", scope+"."+id, info)
@@ -210,6 +263,10 @@ class ToolHub(ToolRegistry):
             rows = pool.map(lambda name: self.probe(name, scope), CATEGORIES)
             statuses = {r["data"]["id"]: r["data"]["status"] for r in rows}
         return result("本机工具探测完成", {"statuses": statuses})
+
+    def media(self):
+        from .audiovisual.provider import MediaTools
+        return MediaTools(self)
 
     def _verify_copy(self, node, path, progress, stage):
         if path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1:
@@ -290,32 +347,85 @@ class ToolHub(ToolRegistry):
                            not p["available"] or p["partial"] for p in results))
         return result("目录枚举完成" if available else "未读取到文件系统目录", {"available": available})
 
-    def run(self, id, uri, *, progress=lambda stage, n: None):
-        path, node = self.ws.resolve(uri), self.ws.node(uri)
+    def run(self,id,uri,*,progress=lambda stage,n: None,job=None,expected=None):
+        path,node = self.ws.resolve(uri),self.ws.node(uri)
         adapter = self.adapter(id)
         if not adapter.path or not adapter.template:
+            if expected:
+                raise Fault("工具路径已变化，请重新确认")
             return adapter.metadata(path)
         if node["kind"] not in CLI_FORMATS[id]:
             raise Fault("检材格式与只读模板不匹配")
-        # No external tool receives the original path, even for read-only metadata templates.
-        with tempfile.TemporaryDirectory(dir=private_dir(self.ws.derived), prefix="cli-") as temp:
-            copy = Path(temp) / ("sample" + suffix(path))
-            self._working_copy(node, copy, progress)
-            stamp = fingerprint(copy.lstat())
-            progress("invoke", 0)
-            details = {"source": node["uri"], "sha256": node["sha256"]}
-            reply = (self._list_volumes(adapter, copy, stamp, details, progress) if id == "tsk-fls"
-                     else adapter.metadata(copy, record=details))
-            self._recheck(node, copy, stamp, progress)
-        self.ws.resolve(uri)
-        if reply["data"]["available"]:
-            entry = self.ws.derive(uri, f"{id}-{key()}.json",
-                                   lambda out: out.write(encode(details)), "json",
-                                   metadata={"operation": "cli-metadata", "tool": id})
-            return result(reply["summary"], {"available": True, "uri": entry["uri"]}, entry["path"])
-        return reply
+        product = self.product(id,adapter.path)
 
-    def launch(self, id, uri, execute=False, prepare=False, *, progress=lambda stage, n: None, expected=None):
+        def confirm():
+            if (self.adapter(id).path!=adapter.path or self.product(id,adapter.path)!=product or
+                    expected and expected!=[adapter.path,product]):
+                raise Fault("工具路径已变化，请重新确认")
+
+        confirm()
+        with self.work_order(node,id,"cli",product,job) as order, \
+                tempfile.TemporaryDirectory(dir=private_dir(self.ws.derived),prefix="cli-") as temp, ExitStack() as stack:
+            copy = Path(temp)/("sample"+suffix(path))
+            self._working_copy(node,copy,progress)
+            stamp = fingerprint(copy.lstat())
+            progress("invoke",0)
+            confirm()
+            tool_order.transition(self.ws,order,"INVOKING",copy=dict(name=copy.name,stamp=stamp,
+                                  sha256=node["sha256"],disposable=True),template=list(adapter.template))
+            details = dict(source=node["uri"],sha256=node["sha256"],order=order["id"],product=product)
+            streams = []
+            adapter.captures = stack,streams
+            reply = (self._list_volumes(adapter,copy,stamp,details,progress) if id=="tsk-fls"
+                     else adapter.metadata(copy,record=details))
+            self._recheck(node,copy,stamp,progress)
+            confirm()
+            codes = [item["returncode"] for item,_ in streams]
+            if codes:
+                tool_order.transition(self.ws,order,"ENDED",returncodes=codes)
+            accepted = bool(reply["data"]["available"])
+            outputs = []
+            with self.ws.transaction():
+                for i,(record,stream) in enumerate(streams):
+                    stream.seek(0)
+                    raw = self.ws.derive(uri,f"{id}-{order['id']}-{i}.out",
+                        lambda out:shutil.copyfileobj(stream,out,1024**2),"text",
+                        metadata=dict(operation="cli-output",order=order["id"],tool=id,
+                                      returncode=record["returncode"],streams="stdout+stderr"))
+                    ref = tool_order.reference(raw,"diagnostic" if record["returncode"] else "raw")
+                    record["output"] = ref
+                    outputs.append(ref)
+                if not accepted:
+                    tool_order.transition(self.ws,order,"REJECTED",partial=True,outputs=outputs,
+                                          issues=[details.get("failure",reply["summary"])])
+                    reply["data"]["order"] = order["id"]
+                    return reply
+                entry = self.ws.derive(uri,f"{id}-{order['id']}.json",
+                       lambda out:out.write(encode(details)),"json",
+                       metadata=dict(operation="cli-metadata",order=order["id"],tool=id))
+                outputs.append(tool_order.reference(entry,"summary"))
+                self.ws.resolve(uri)
+            issues = []
+            if details.get("partial"):
+                issues.append("显示预览有界或存在未完成分区，请复核原始输出与分区范围")
+            if not product["build"]:
+                issues.append("未核实工具版本，保留程序身份及实际模板")
+            indexed = []
+            if self.process_output:
+                for ref in outputs:
+                    if ref["role"]=="diagnostic":
+                        continue
+                    warning = self.process_output(self.ws.node(ref["uri"]))
+                    indexed.append(dict(uri=ref["uri"],warning=warning))
+                    if warning:
+                        issues.append("已保留产物，解析有未完成项")
+            tool_order.transition(self.ws,order,"MANAGED",outputs=outputs,partial=bool(details.get("partial")),
+                                  issues=issues,indexed=indexed)
+            return result(reply["summary"],dict(available=True,uri=entry["uri"],order=order["id"],
+                          partial=order["partial"]),entry["path"],issues)
+
+    def launch(self, id, uri, execute=False, prepare=False, *, progress=lambda stage, n: None, expected=None,
+               job=None):
         if id not in GUI:
             raise Fault("请选择图形工具")
         node, src = self.ws.node(uri), self.ws.resolve(uri)
@@ -344,6 +454,13 @@ class ToolHub(ToolRegistry):
                 "imports": str(self.ws.imports), "source_sha256": node["sha256"]}
         if not (execute or prepare):
             return result("仅预览，尚未创建工作副本", data)
+        product = self.product(id,executable)
+        with self.work_order(node,id,"gui",product,job) as order:
+            data["order"] = order["id"]
+            return self._deliver(order,node,src,copy,progress,data,prepare,identity if execute else None)
+
+    def _deliver(self,order,node,src,copy,progress,data,prepare,identity):
+        id,uri,args,folder = order["tool"],node["uri"],data["argv"],copy.parent
         self._working_copy(node, copy, progress)
         stamp = fingerprint(copy.lstat())
         progress("handoff", 0)
@@ -352,15 +469,22 @@ class ToolHub(ToolRegistry):
         atomic_write(folder/(copy.name+".provenance.json"), encode(provenance))
         manifest = folder / "handoff.json"
         atomic_write(manifest, encode({**data, "sample": str(copy), "source": node["uri"], "tool": id}))
+        copies = [tool_order.copy_ref(self.ws,p) for p in (copy,folder/(copy.name+".provenance.json"),manifest)]
+        if copies[0]["stamp"]!=stamp or copies[0]["sha256"]!=node["sha256"]:
+            raise Fault("工作副本已变化")
+        self._recheck(node,copy,stamp,progress)
+        tool_order.transition(self.ws,order,"PREPARED",copies=copies)
         if prepare:
             self.ws.emit("TOOL_LAUNCH", {"id": id, "uri": uri, "executed": False, "prepared": True})
             return result("已生成隔离投递清单与工作副本", dict(data, prepared=True), manifest,
                           hints=["未启动外部程序。结果可通过本案回流箱导入。"])
         progress("invoke", 0)
         self.ws.resolve(uri)
-        if (self.viewer_identity(id) != identity or copy.resolve() != copy or
+        if (self.viewer_identity(id) != identity or self.product(id,identity[0])!=order["product"]
+                or copy.resolve() != copy or
                 fingerprint(copy.lstat()) != stamp or copy.stat().st_nlink != 1):
             raise Fault("工具路径或工作副本已变化，未投递")
+        tool_order.transition(self.ws,order,"INVOKING")
         try:
             launch = getattr(self.runner, "open_viewer", self.runner)
             code, _ = launch(args, timeout=15)
@@ -368,5 +492,11 @@ class ToolHub(ToolRegistry):
         except (OSError, subprocess.TimeoutExpired):
             data.update(executed=False, error="外部工具未确认启动")
         self._recheck(node, copy, stamp, progress)
+        if self.viewer_identity(id)!=identity or self.product(id,identity[0])!=order["product"]:
+            raise Fault("投递期间工具路径已变化")
+        tool_order.check(self.ws,order,physical=False)
+        tool_order.transition(self.ws,order,"STARTED" if data["executed"] else "REJECTED",
+                              launcher_code=data.get("returncode"),confirmation="launcher",
+                              issues=[] if data["executed"] else ["外部工具未确认启动"])
         self.ws.emit("TOOL_LAUNCH", {"id": id, "uri": uri, "executed": data["executed"]})
         return result("已提交派生副本" if data["executed"] else "外部工具未确认启动", data, copy)

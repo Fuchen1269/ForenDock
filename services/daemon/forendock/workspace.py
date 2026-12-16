@@ -107,6 +107,7 @@ class CaseWorkspace:
         self.overlays = private_dir(self.root / "overlays")
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
+        self.on_registered = None
         self._published: list[tuple[Path, str]] = []
         for name in ("case.db", "case.db-wal", "case.db-shm", "case.db-journal"):
             path = self.root / name
@@ -124,6 +125,12 @@ class CaseWorkspace:
             CREATE INDEX IF NOT EXISTS node_area ON nodes(area);
             CREATE INDEX IF NOT EXISTS node_path ON nodes(path);
             CREATE INDEX IF NOT EXISTS node_source ON nodes(source);
+            CREATE TABLE IF NOT EXISTS derived_inputs(
+                artifact TEXT, uri TEXT, stamp TEXT NOT NULL, sha256 TEXT NOT NULL, role TEXT NOT NULL,
+                PRIMARY KEY(artifact,uri)) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS derived_root ON derived_inputs(uri);
+            CREATE TABLE IF NOT EXISTS ios_watches(
+                root TEXT, file_id TEXT, artifact TEXT, PRIMARY KEY(root,file_id,artifact)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS docs(
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT, id TEXT, body TEXT,
                 UNIQUE(topic,id));
@@ -225,6 +232,8 @@ class CaseWorkspace:
             # Filter before paginating. One frequently corrected question must not
             # push unrelated submissions off the evidence screen.
             sql += " AND id IN (SELECT json_extract(q.body,'$.answer_id') FROM docs AS q WHERE q.topic='question')"
+        if topic == "analysis":
+            sql += " AND json_extract(body,'$.stale_reason') IS NULL"
         if topic in ("analysis", "review"):
             ref = "docs.id" if topic == "analysis" else "json_extract(docs.body,'$.uri')"
             sql += f" AND EXISTS(SELECT 1 FROM nodes WHERE uri={ref} AND is_current=1)"
@@ -334,6 +343,7 @@ class CaseWorkspace:
         """Call within a transaction. Historical rows remain available for past submissions."""
         self.db.execute("""WITH RECURSIVE prior(uri) AS (
             SELECT ? UNION SELECT nodes.uri FROM nodes JOIN prior ON nodes.source=prior.uri
+            UNION SELECT d.artifact FROM derived_inputs d JOIN prior ON d.uri=prior.uri
         ) UPDATE nodes SET is_current=0 WHERE uri IN prior""", (uri,))
 
     def outputs(self, uri):
@@ -367,10 +377,14 @@ class CaseWorkspace:
             uri = f"vfs://{area}/{identifier}/file"
         with self.transaction():
             # Keep old evidence identities for writeup history, including every derived descendant.
-            old = self.db.execute("SELECT uri FROM nodes WHERE path=? AND uri<>? AND is_current=1",
-                                  (str(path), uri)).fetchone()
+            prior = self.db.execute("SELECT * FROM nodes WHERE path=? AND is_current=1",
+                                    (str(path),)).fetchone()
+            old = prior if prior and prior["uri"] != uri else None
+            if prior and not old and not source and relative == name:
+                # A later single-file import supplies no new logical root.
+                relative = prior["relative"]
             if old:
-                self.retire(old[0])
+                self.retire(old["uri"])
             self.db.execute("""
                 INSERT INTO nodes(uri,name,path,area,size,sha256,stamp,kind,source,relative)
                 VALUES(?,?,?,?,?,?,?,?,?,?)
@@ -378,6 +392,8 @@ class CaseWorkspace:
                     relative=excluded.relative,is_current=1""",
                             (uri, name, str(path), area, before.st_size, sha, stamp, kind, source,
                              relative or name))
+            if self.on_registered:
+                self.on_registered(self, self.node(uri), prior)
             self.emit("VFS_SYNC", {"uri": uri, "area": area, "kind": kind,
                                    "superseded": old[0] if old else None})
         return self.node(uri)
@@ -389,17 +405,47 @@ class CaseWorkspace:
             raise Fault("指针未登记或不属于本案件")
         return dict(row)
 
+    def bind_inputs(self, artifact, secondary):
+        """Pin all additional sources of a derived artifact in the same publishing transaction."""
+        with self.transaction():
+            if not self.node(artifact)["source"]:
+                raise Fault("只有派生件可以关联附加输入")
+            self.db.execute("DELETE FROM derived_inputs WHERE artifact=?", (artifact,))
+            for role, ref in secondary:
+                self.resolve(ref["uri"])
+                if self.node(ref["uri"])["stamp"] != ref["stamp"]:
+                    raise Fault("派生件的附加来源已改变")
+                self.db.execute("INSERT INTO derived_inputs VALUES(?,?,?,?,?)",
+                                (artifact, ref["uri"], ref["stamp"], ref["sha256"], role))
+
     def resolve(self, uri: str) -> Path:
+        return self._resolve(uri, set())
+
+    def _resolve(self, uri, ancestors):
         row = self.node(uri)
-        path = Path(row["path"])
-        if (not row["is_current"] or path.resolve() != path or path.is_symlink() or not path.is_file()
-                or fingerprint(path.lstat()) != row["stamp"]):
-            raise Fault("检材已变化或不可用，请重新导入")
-        if row["source"] and (stamp := self.get("proof_stamp", row["uri"])):
-            proof = path.with_name(path.name+".provenance.json")
-            if proof.is_symlink() or not proof.is_file() or fingerprint(proof.lstat()) != stamp:
-                raise Fault("派生件溯源单已变化或不可用")
-        return path
+        result = Path(row["path"])
+        seen = set(ancestors)
+        while True:
+            path = Path(row["path"])
+            if (row["uri"] in seen or not row["is_current"] or path.resolve() != path or path.is_symlink()
+                    or not path.is_file() or fingerprint(path.lstat()) != row["stamp"]):
+                raise Fault("检材已变化或不可用，请重新导入")
+            if not row["source"]:
+                return result
+            seen.add(row["uri"])
+            if stamp := self.get("proof_stamp", row["uri"]):
+                proof = path.with_name(path.name+".provenance.json")
+                if proof.is_symlink() or not proof.is_file() or fingerprint(proof.lstat()) != stamp:
+                    raise Fault("派生件溯源单已变化或不可用")
+            with self.lock:
+                inputs = self.db.execute("SELECT uri,stamp,sha256 FROM derived_inputs WHERE artifact=?",
+                                         (row["uri"],)).fetchall()
+            for link in inputs:
+                secondary = self.node(link["uri"])
+                if secondary["stamp"] != link["stamp"] or secondary["sha256"] != link["sha256"]:
+                    raise Fault("派生件的附加来源与原记录不符")
+                self._resolve(link["uri"], seen)
+            row = self.node(row["source"])
 
     def resolve_rpc(self, uri):
         path = self.resolve(uri)
@@ -423,7 +469,7 @@ class CaseWorkspace:
             return dict(dict(row), relative=row["relative"][-300:], badges=badges)
         return result("只读检材索引", page((expose(row) for row in rows), cursor))
 
-    def derive(self, uri: str, filename: str, write, kind: str, *, metadata=None,
+    def derive(self, uri: str, filename: str, write, kind: str | None, *, metadata=None,
                namespace=None, relative=None) -> dict:
         """Stream to a new private file, attribute it to the source and publish atomically."""
         if (not filename or Path(filename).name != filename or filename in {".", ".."}
@@ -446,6 +492,9 @@ class CaseWorkspace:
         proof = folder / (filename + ".provenance.json")
         with staged_file(path, write) as tmp:
             original = fingerprint(tmp.lstat())
+            if kind is None:
+                from .native.headers import examine
+                kind = examine(tmp, suffix=PurePosixPath(relative or filename).suffix)[0].kind
             sha = digest(tmp)
             record = encode({"source": raw["uri"], "path": raw["path"], "source_sha256": raw["sha256"],
                              "sha256": sha, "file": filename, "details": metadata or {}})

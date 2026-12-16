@@ -83,7 +83,8 @@ def hive(label, tree=None):
             if isinstance(value, dict):
                 children.append(nk(sub, value, link, depth+1))
             else:
-                values.append(vk(sub, value))
+                # REGF permits a subkey and a value with the same name (BagMRU).
+                values.append(vk(sub[1] if isinstance(sub, tuple) and sub[0] == "value" else sub, value))
         subkeys = refs = 0xffffffff
         if children:
             mode = (b"lh", b"li", b"lf")[depth % 3]

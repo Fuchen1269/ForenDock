@@ -9,7 +9,7 @@ import sys
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 
-from .native.database import check_sidecars, minor_units, money
+from .native.database import check_receipt, minor_units, money
 from .protocol import Fault, result
 from .microtools import HASHES
 
@@ -118,7 +118,8 @@ class AnswerGate:
         if not isinstance(rule, dict):
             raise Fault("门禁规则无效")
         allowed = {"kind", "pattern", "input", "end", "uri", "start", "length",
-                   "proof", "field", "uppercase", "precision", "status", "table", "address", "packet_time"}
+                   "proof", "field", "uppercase", "precision", "status", "table", "address", "packet_time",
+                   "currency", "unit", "project", "account", "column"}
         if rule.keys() - allowed:
             raise Fault("存在未知门禁参数")
         precision = rule.get("precision")
@@ -149,19 +150,37 @@ class AnswerGate:
             self.ws.resolve(target)
             if uri and self.ws.node(uri)["uri"] != self.ws.node(target)["uri"]:
                 raise Fault("规则中的文件与证据不一致")
-        if kind == "finance":
-            proof = self.ws.require("calculation", rule.get("proof", ""))
-            field = rule.get("field", "net")
-            if proof["method"] != "finance" or field not in {"net", "income", "expense", "count", "net_cents"}:
-                raise Fault("需要有效的资金核算凭证和字段")
-            check_sidecars(self.ws.resolve(proof["uri"]))
+        if kind in ("finance","ledger"):
+            proof_id = rule.get("proof","")
+            proof = self.ws.get("calculation",proof_id)
+            if not proof and self.ws.get("mobile_ledger",proof_id):
+                raise Fault("手填试算不能绑定答案，请用 ledger.certify 从登记来源生成凭证")
+            if not proof or proof["method"] != kind or proof.get("id") != proof_id:
+                raise Fault("需要与题型一致的资金核算凭证，收支与结算不能混用")
+            data = proof["result"]
+            if kind == "ledger":
+                if data["status"] != "computed" or data["amount"] is None:
+                    raise Fault("资金证据不足或仍有争议，不能作为答题凭证")
+                if rule.get("field") != data["field"]:
+                    raise Fault("账本凭证与题目所问的金额类型不一致")
+                scope = {k:data.get(k) for k in ("project","currency","unit","account","table")}
+                expected = data["amount"]
+            else:
+                field = rule.get("field","net")
+                if field not in {"net","income","expense","count","net_cents"} or data.get("field",field)!=field:
+                    raise Fault("收支凭证与题目所问的金额类型不一致")
+                scope = dict(table=data["table"],column=data["column"],status=data["status"],
+                             currency=data.get("currency","CNY"),
+                             unit={"net_cents":"cents","count":"count"}.get(field,"yuan"))
+                expected = str(data[field])
+            if any(rule[k] != scope.get(k) for k in ("currency","unit","project","account","table","column","status")
+                   if k in rule):
+                raise Fault("核算凭证的表名、列名、币种、单位或状态筛选与题干不符")
+            check_receipt(self.ws, proof)
             if self.ws.node(proof["uri"])["sha256"] != proof["sha256"]:
                 raise Fault("资金凭证摘要与证据不一致")
             if target and self.ws.node(target)["uri"] != proof["uri"]:
                 raise Fault("核算凭证与证据不一致")
-            if any(rule[k] != proof["result"][k] for k in ("status", "table") if k in rule):
-                raise Fault("核算凭证的表名或状态筛选与题干不符")
-            expected = str(proof["result"][field])
         elif kind != "text":
             answer = self.compute(kind, rule.get("input", value if kind == "money" else None),
                                   rule.get("end"), target, rule.get("start", 0), rule.get("length"))
@@ -172,7 +191,7 @@ class AnswerGate:
             expected = answer["data"]["value"]
             if rule.get("uppercase") and kind in HASHES:
                 expected = expected.upper()
-        if expected is not None and precision is not None and kind in ("duration", "money", "finance"):
+        if expected is not None and precision is not None and kind in ("duration", "money", "finance", "ledger"):
             with localcontext() as ctx:
                 ctx.prec = max(64, len(expected)+12)
                 expected = format(Decimal(expected).quantize(

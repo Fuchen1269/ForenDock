@@ -70,6 +70,8 @@ class IncrementalAnalysis(unittest.TestCase):
         payload.write_bytes(b"A17")
         self.assertEqual(self.submit(payload)["related"], 1)
         uri = self.facts("ios_file")[0]["data"]["mapped_uri"]
+        previous = self.facts("ios_file")[0]["data"]["logical_uri"]
+        self.assertEqual(self.s.ws.resolve(previous).read_bytes(), b"A17")
         self.assertEqual(self.s.ws.resolve(uri), payload)
         payload.write_bytes(b"B24")
         self.submit(payload)
@@ -77,11 +79,16 @@ class IncrementalAnalysis(unittest.TestCase):
         with self.assertRaises(Fault):
             self.s.ws.resolve(uri)
         self.assertEqual(self.s.ws.node(uri)["is_current"], 0)
-        self.assertEqual(self.s.ws.status()["data"]["counts"], {"raw_evidence": 2})
-        self.assertEqual(len(self.s.engine.index.manifest()["data"]["items"]), 2)
-        self.assertEqual(len(json.loads(self.s.engine.index.path.read_bytes())["items"]), 2)
-        self.assertEqual(len(self.s.ws.nodes()["data"]["items"]), 2)
-        self.assertEqual(len(self.facts("signature")), 2)
+        with self.assertRaises(Fault):
+            self.s.ws.resolve(previous)
+        current = self.facts("ios_file")[0]["data"]["logical_uri"]
+        self.assertNotEqual(previous, current)
+        self.assertEqual(self.s.ws.resolve(current).read_bytes(), b"B24")
+        self.assertEqual(self.s.ws.status()["data"]["counts"], {"raw_evidence": 2, "derived": 1})
+        self.assertEqual(len(self.s.engine.index.manifest()["data"]["items"]), 3)
+        self.assertEqual(len(json.loads(self.s.engine.index.path.read_bytes())["items"]), 3)
+        self.assertEqual(len(self.s.ws.nodes()["data"]["items"]), 3)
+        self.assertEqual(len(self.facts("signature")), 3)
 
     def test_sidecar_appears_after_cache_and_disappears(self):
         db = self.folder/"ledger.sqlite"

@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = json.loads((ROOT / "packages/protocol/contract.json").read_text())
 OUTPUT = ROOT / "apps/desktop/src/protocol.ts"
-TYPES = {"string": "string", "integer": "number", "boolean": "boolean",
+TYPES = {"literal": "string", "string": "string", "integer": "number", "boolean": "boolean",
          "strings": "string[]", "array": "unknown[]", "object": "Record<string, unknown>"}
 
 
@@ -50,6 +50,10 @@ export interface VfsNode {
   badges?: string[]
 }
 export interface HumanCard {
+  kind?: 'text'
+  investigation?: string
+  task_id?: string
+  source_sha256?: string[]
   id: string
   qid?: string
   uris: string[]

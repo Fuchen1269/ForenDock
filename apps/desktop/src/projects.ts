@@ -1,3 +1,4 @@
+import {Delivery} from "./delivery.js"
 import type {Desk,Panel,Values} from "./desk.js"
 import {changeCase,trackButtons} from "./desk.js"
 import type {Job,Project} from "./api.js"
@@ -8,7 +9,8 @@ export class Hub implements Panel {
   projects:Project[]=[]
   archive=false
   filter=""
-  constructor(app:Desk){this.app=app}
+  readonly delivery:Delivery
+  constructor(app:Desk){this.app=app;this.delivery=new Delivery(app)}
   async refresh(){
     this.projects=(await this.app.api.page("project.list",{},1000)).items
   }
@@ -77,6 +79,7 @@ export class Hub implements Panel {
     </article>`
   }
   async act(action:string,id:string,v:Values,el:HTMLElement){
+    if(action.startsWith("project-delivery"))return this.delivery.act(action,id,v)
     const d=this.app,api=d.api
     const item=this.projects.find(p=>p.id===id)
     switch(action){
@@ -94,7 +97,7 @@ export class Hub implements Panel {
         const r=el.getBoundingClientRect()
         popup(h`<strong>${item.name}</strong>${button("project-edit","编辑信息","edit",id)}
           ${item.archived?button("project-remove","移入回收目录","trash",id,"danger"):
-            h`${button("project-export","导出案件索引包","export",id)}${id!==api.project&&button("project-archive","封存案件","archive",id)}`}`,
+            h`${button("project-export","导出案件索引包","export",id)}${button("project-delivery","交付与核验","shield",id)}${id!==api.project&&button("project-archive","封存案件","archive",id)}`}`,
           r.left,r.bottom+5)
         return
       }
@@ -133,9 +136,17 @@ export class Hub implements Panel {
 }
 
 const stages:Record<string,string>={discover:"检材发现",fingerprint:"哈希登记",analyze:"分流解析",publish:"发布索引"}
-const allStages:Record<string,string>={...stages,digest:"复算文件摘要",copy:"复制检材",verify:"校验输入",derive:"登记派生件",handoff:"交接清单",invoke:"调用工具",recheck:"复核输入"}
-const origins:Record<string,string>={human:"人工协查",tool:"工具联动",imports:"外部回流",digest:"文件复算",demo:"演示案件",archive:"归档解压",disk:"镜像提取"}
+const allStages:Record<string,string>={...stages,profile:"核对媒体",locate:"定位文字",logical_hash:"逻辑摘要",directory:"目录核对",read:"读取区间",complete:"完成",search:"全案检索",investigation:"赛题调查",review:"文字复核",vision:"图像协查",recovery:"主动恢复",digest:"复算文件摘要",copy:"复制检材",verify:"校验输入",derive:"登记派生件",handoff:"交接清单",invoke:"调用工具",recheck:"复核输入"}
+const mappingStages:Record<string,string>={snapshot:"核对快照",sample:"按表取样",profile:"分析候选",index:"联表索引",
+  map:"映射记录",preview:"预览记录",verify:"核对覆盖",review:"保存核对结果",published:"发布映射"}
+const stageName=(job:Job,key:string)=>(job.origin==="mapping"?mappingStages[key]:allStages[key])??key
+const origins:Record<string,string>={mapping:"未知库映射",media:"媒体识别",logical_disk:"逻辑镜像",search:"全案检索",investigation:"赛题调查",recovery:"主动恢复",human:"人工协查",tool:"工具联动",imports:"外部回流",digest:"文件复算",demo:"演示案件",archive:"归档解压",disk:"镜像提取"}
 function sequence(j?:Job) {
+  if(j?.origin==="mapping")return Object.keys(mappingStages).filter(k=>j.stages[k]!==undefined||j.stage===k)
+  if(j&&["search","investigation","human"].includes(j.origin))return [j.stage]
+  if(j?.origin==="media")return ["profile",...(j.engine&&["vision","speech","tesseract","ffprobe"].includes(j.engine)?["invoke"]:[]),"locate","publish"]
+  if(j?.origin==="logical_disk")return j.operation==="scan"?["verify","logical_hash","directory","recheck","complete"]:["verify","read","derive","analyze","complete"]
+  if(j?.origin==="recovery")return ["recovery"]
   if(j?.origin==="digest")return ["digest"]
   if(j?.origin==="archive"||j?.origin==="disk")return ["verify","derive","analyze","publish"]
   if(j?.origin!=="tool")return Object.keys(stages)
@@ -160,7 +171,7 @@ export class Processing implements Panel {
       <div class="metrics">${[["process","后台任务",d.busy.length],["layers","登记文件",d.totalFiles],["evidence","证据实体",d.stats.total],["eye","等待协查",d.pending.length]].map(([i,l,n])=>h`<div class="panel metric"><span>${icon(String(i),21)}</span><div><b>${n}</b><p>${l}</p></div></div>`)}</div>
       <div class="panel padded"><header><h2>处理流水线</h2>${badge(d.prefs.values.workers+" 并发工作线程","blue")}</header>
       <div class="dag">${steps.map((k,i)=>{
-        const name=allStages[k]
+        const name=active?stageName(active,k):allStages[k]
         const job=active?.origin==="human"?undefined:active
         const done=job?.stages[k]!==undefined
         const working=job?.state==="RUNNING"&&job.stage===k
@@ -177,11 +188,11 @@ export class Processing implements Panel {
       <div class="panel padded"><header><h2>赛道产出</h2><span class="muted">选择赛道查看证据实体</span></header>${trackButtons(d.stats)}</div>
       <div class="panel">
         <header class="section-head"><h2>任务队列</h2><select data-change="job-filter" class="fit" aria-label="任务状态">
-          ${Object.entries({"":"全部状态",RUNNING:"处理中",QUEUED:"队列中",SUCCEEDED:"已完成",WAITING_HUMAN:"待协查",CANCELLED:"已取消",FAILED:"失败"}).map(([k,v])=>h`<option value="${k}" ${this.filter===k&&"selected"}>${v}</option>`)}
+          ${Object.entries({"":"全部状态",RUNNING:"处理中",QUEUED:"队列中",PAUSED:"已暂停",SUCCEEDED:"已完成",WAITING_HUMAN:"待协查",CANCELLED:"已取消",FAILED:"失败"}).map(([k,v])=>h`<option value="${k}" ${this.filter===k&&"selected"}>${v}</option>`)}
         </select></header>${jobs.length?jobs.map(j=>this.row(j,j===active)):empty("没有匹配的任务",button("import","导入本地检材","upload","","small"),"process")}
       </div>
       ${active&&h`<div class="panel padded"><header><h2>阶段事件</h2><code>${active.id}</code></header><div class="event-list">
-        ${d.recent.filter(e=>e.kind==="JOB_PROGRESS"&&e.payload.id===active.id).slice(0,12).map(e=>h`<div>${time(e.ts)} · ${allStages[String(e.payload.stage)]||"识图"} · ${e.payload.progress}%</div>`)}
+        ${d.recent.filter(e=>e.kind==="JOB_PROGRESS"&&e.payload.id===active.id).slice(0,12).map(e=>h`<div>${time(e.ts)} · ${stageName(active,String(e.payload.stage))} · ${e.payload.progress}%</div>`)}
         <div>${time(active.created)} · 已登记任务</div>
       </div></div>`}
     </div>`
@@ -190,15 +201,29 @@ export class Processing implements Panel {
     return h`<div class="job ${selected?"picked":""}">
       <button class="align-left" data-act="job-select" data-id="${j.id}"><strong title="${j.name}">${short(j.name,28)}</strong><small>${time(j.created)} · ${origins[j.origin]||"本地导入"}</small></button>
       <div>${stateBadge(j.state)}</div>
-      <div><div class="row"><small>${allStages[j.stage]||"识图"} · ${j.done}/${j.files}</small><b>${j.progress}%</b></div>${progress(j.progress)}</div>
+      <div><div class="row"><small>${stageName(j,j.stage)} · ${j.origin==="mapping"?(j.inspected??0)+"/"+(j.units??"待计")+(j.operation==="discover"?" 表":" 行"):j.done+"/"+(j.units??j.files)}</small><b>${j.progress}%</b></div>${progress(j.progress)}</div>
       <div class="job-meta">${duration(j.elapsed_ms)}<small>${j.error||j.message||(j.origin==="tool"||j.origin==="digest"||j.stage==="fingerprint"?size(j.processed_bytes||0):"缓存 "+j.cached+" · 告警 "+j.warnings)}</small></div>
-      ${j.origin==="human"?button("human-inbox","协查","eye",j.id,"small"):["RUNNING","QUEUED"].includes(j.state)?button("job-cancel","取消","stop",j.id,"small"):
+      ${j.origin==="mapping"?button("job-mapping","查看映射","db",j.id,"small"):j.origin==="media"?button("job-media","查看媒体","eye",j.id,"small"):j.origin==="logical_disk"?button("job-logical","查看镜像","folder",j.id,"small"):j.origin==="investigation"?button("job-investigation","查看调查","questions",j.id,"small"):j.origin==="recovery"?button("job-scan","查看扫描","db",j.id,"small"):j.origin==="human"?button("human-inbox","协查","eye",j.id,"small"):["RUNNING","QUEUED"].includes(j.state)?button("job-cancel","取消","stop",j.id,"small"):
         j.origin==="archive"?(j.output_uri?button("open-file","派生件","file",j.output_uri,"small"):button("open-review","复核","eye","","small")):
         j.origin==="disk"&&j.output_uri?button("open-file","派生件","file",j.output_uri,"small"):
         j.interactive?button("nav","工具","tools","lab","small"):button("job-retry","重跑","refresh",j.id,"small")}
     </div>`
   }
   async act(action:string,id:string) {
+    if(action==="job-mapping"){
+      this.app.work.tab="mobile"
+      this.app.work.mobile.prepareMapping(id)
+      return this.app.go("bench")
+    }
+    if(action==="job-scan"){
+      const job=await this.app.api.get("job.get",{id})
+      if(job.uri){
+        await this.app.jump({uri:job.uri,view:"sqlite"})
+        await this.app.work.db.showRecovery(id)
+        this.app.paint()
+      }
+      return
+    }
     if(action==="job-output"){
       const output=await this.app.api.call("job.get",{id})
       return this.app.showOutput(output.summary,output.data,output.artifact_path)

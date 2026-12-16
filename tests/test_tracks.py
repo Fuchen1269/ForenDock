@@ -1,4 +1,5 @@
 """All seven operators sharing a real case and bounded, paged search."""
+from collections import Counter
 import json
 import tempfile
 import unittest
@@ -25,7 +26,10 @@ class AllTracks(unittest.TestCase):
             stats = s.call("analysis.stats")["data"]
             originals = [m for m in manifest if m["uri"].startswith("vfs://raw_evidence/")]
             self.assertEqual(len(originals), len(expected))
-            self.assertEqual(len(manifest)-len(originals), 2)
+            parents = Counter(s.ws.node(s.ws.node(row["uri"])["source"])["name"] for row in manifest
+                              if row["uri"].startswith("vfs://derived/"))
+            self.assertEqual(parents, {"campus.raw": 2, "mobile.apk": 3, "memo.docx": 5, "entry.hap": 4,
+                                       "server.tar": 10, "Manifest.db": 1})
             self.assertEqual(stats["files"]["raw_evidence"], len(expected))
             self.assertGreaterEqual(stats["files"]["derived"], 12)
             self.assertEqual(stats["total"], sum(len(m["entities"]) for m in manifest))

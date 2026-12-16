@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import re
 
+from . import field_proof
 from .board import clean_note
 from .entities import TRACKS
 from .gate import epoch, fullmatch
 from .evidence import companions, entity_location, lineage, location
-from .mobile.invalidation import invalidate_stale_questions, mobile_snapshot
+from .mobile.invalidation import bind_snapshot, invalidate_stale_questions, mobile_snapshot
 from .protocol import Fault, encode, result
 from .workspace import key, now
 
@@ -66,6 +67,15 @@ def constraints(text):
         times = TIMESTAMP.findall(text)
         if len(times) == 1:
             rule["input"] = times[0]
+    elif field := next((value for pattern,value in (
+            ("尚欠|还欠|未付余额|应付余额|剩余应付|仍需支付|尚需支付","outstanding"),
+            ("实付净额|净支付额|净付款额","net_paid"), ("已付总额|已付金额|确认付款总额","paid"),
+            ("退款总额|退款金额","refund"), ("冲正总额|冲正金额","reversal"),
+            ("约定总额|约定金额|合同金额","agreed")) if re.search(pattern,text)),None):
+        rule.update(kind="ledger",field=field)
+        for label,key in (("项目","project"),("账号","account"),("表名","table")):
+            if match := re.search(label+r'[为：: ]*[“「"]([^”」"]+)[”」"]',text):
+                rule[key] = match[1]
     elif re.search("净额|净收入|总收入|总支出|流水总额", text):
         rule.update(kind="finance", field=("income" if "总收入" in text else
                                           "expense" if "总支出" in text else "net"))
@@ -75,6 +85,13 @@ def constraints(text):
             rule.update(table=scope[1], status=scope[2])
     elif re.search(r"IPv4\s*地址", text, re.I):
         rule["address"] = "ipv4"
+    if rule.get("kind") in ("ledger","finance"):
+        if units := re.search(r"单位[为是：: ]*(万元|元|分)|以(万元|元|分)为单位",text):
+            rule["unit"] = {"万元":"wan","元":"yuan","分":"cents"}[units[1] or units[2]]
+            if rule["kind"]=="finance" and rule.get("field")=="net" and rule["unit"]=="cents":
+                rule["field"] = "net_cents"
+        if code := re.search(r"币种[为是：: ]*([A-Za-z]{3}|人民币|美元|港币)",text):
+            rule["currency"] = {"人民币":"CNY","美元":"USD","港币":"HKD"}.get(code[1],code[1].upper())
     return rule
 
 
@@ -151,18 +168,58 @@ class Questions:
                 combined.setdefault(name, times[i])
         if len(encode(combined)) > 1300:
             raise Fault("门禁参数过长")
-        if not combined.get("kind") == "finance" and "proof" in combined:
+        if combined.get("kind") not in ("finance","ledger") and "proof" in combined:
             raise Fault("只有资金核算可绑定流水凭证")
         checked = self.gate.check(value, combined, uri)
         if checked["accepted"]:
             clean_note(value, 640)
         return q, combined, checked
 
-    def verify(self, qid, value, rule=None):
-        _, _, checked = self.check(qid, value, rule)
-        return result("门禁通过" if checked["accepted"] else "门禁未通过", checked)
+    def verify(self, qid, value, rule=None, uri=None, offset=None, line=None, table=None, entity=None, evidence=None):
+        _, combined, checked = self.check(qid, value, rule, uri)
+        level = "CALCULATED" if checked["expected"] is not None else "FORMAT_ONLY"
+        if checked["accepted"] and (evidence is not None or entity or table or line is not None or offset is not None):
+            with self.ws.lock:
+                node = lineage(self.ws, uri or combined.get("uri") or "")[0]
+                if entity:
+                    offset, line = entity_location(self.ws, node, entity, offset, line)
+                loc = location(node, offset, line, table)
+                try:
+                    proof = field_proof.inspect(self.ws, node, loc, entity, evidence, value, combined)
+                    level = proof["level"]
+                except Fault as exc:
+                    checked["accepted"] = False
+                    checked["issues"].append(str(exc))
+        checked["verification"] = level if checked["accepted"] else "REJECTED"
+        return result(field_proof.LABELS[level] if checked["accepted"] else "门禁未通过", checked)
 
-    def submit(self, qid, value, uri, command, offset=None, line=None, table=None, rule=None, entity=None):
+    def evidence(self, id, cursor=0):
+        from .reports import preview
+        from .mobile.invalidation import stale_reason
+        with self.ws.lock:
+            answer = self.ws.require("answer", id)
+            q = self.ws.require("question", answer["qid"])
+            proof = self.ws.require("answer_evidence", id)
+            reason = stale_reason(self.ws, q, answer)
+            if not reason:
+                try:
+                    lineage(self.ws, answer["uri"])
+                    field_proof.replay(self.ws, answer)
+                    if "signature" in answer:
+                        from .investigation import verify_signature
+                        verify_signature(self.ws,answer)
+                    if answer["rule"].get("proof"):
+                        from .native.database import check_receipt
+                        check_receipt(self.ws,self.ws.require("calculation",answer["rule"]["proof"]))
+                except (Fault, OSError) as exc:
+                    reason = str(exc)
+            state = "STALE" if reason else "CURRENT" if q.get("answer_id") == id else "SUPERSEDED"
+            text = encode(proof).decode()
+        return result("证据核验回执", preview(text, cursor, id=id, total=len(text), state=state,
+                                          reason=(reason or "")[:80]))
+
+    def submit(self, qid, value, uri, command, offset=None, line=None, table=None, rule=None, entity=None,
+               evidence=None, *, signature=None):
         chain = lineage(self.ws, uri)
         node, raw = chain[0], chain[-1]
         q, combined, checked = self.check(qid, value, rule, node["uri"])
@@ -178,7 +235,7 @@ class Questions:
         if entity:
             offset, line = entity_location(self.ws, node, entity, offset, line,
                                            "capture" if q["rule"].get("packet_time") else None)
-        if combined.get("proof"):
+        if combined.get("proof") and combined["kind"]=="finance":
             proof_table = self.ws.require("calculation", combined["proof"])["result"]["table"]
             if table is not None and table != proof_table:
                 raise Fault("证据表与资金核算凭证不一致")
@@ -196,15 +253,26 @@ class Questions:
             if latest["state"] == "WAITING_HUMAN":
                 raise Fault("请先完成本题人工协查")
             self.ws.resolve(node["uri"])
-            if links := companions(self.ws, node, entity):
+            receipt = field_proof.inspect(self.ws, node, locator, entity, evidence, value, combined)
+            answer["verification"] = field_proof.summary(receipt)
+            links = companions(self.ws, node, entity, receipt)
+            if links:
                 answer["related"] = links
+            if signature:
+                signed = dict(signature,answer_id=answer["id"],verified=answer["verification"]["sha256"],
+                              value=value,uri=answer["uri"],qid=qid)
+                self.ws.put("human_signature",answer["id"],signed)
+                answer["signature"] = dict(job=signature["job"],reviewer=signature["reviewer"],
+                                           sha256=field_proof.identity(signed))
             if snapshot := mobile_snapshot(self.ws, latest, answer):
-                answer["mobile_snapshot"] = snapshot
+                bind_snapshot(self.ws,answer,snapshot)
             if len(encode(answer)) > 3550:
                 raise Fault("答题摘要过长，请精简参数或命令摘要")
-            latest.update(state="SUBMITTED", answer_id=answer["id"], value=value)
+            self.ws.put("answer_evidence", answer["id"], receipt)
+            latest.update(state="SUBMITTED", answer_id=answer["id"], value=value,
+                          verification=answer["verification"]["level"])
             latest.pop("stale_reason", None)
             self.ws.put("answer", answer["id"], answer)
             self.ws.put("question", qid, latest)
             self.ws.emit("GATE_UPDATED", {"qid": qid, "answer_id": answer["id"], "state": "SUBMITTED"})
-        return result("已通过门禁并登记证据", answer)
+        return result("已登记证据，" + answer["verification"]["label"], answer)

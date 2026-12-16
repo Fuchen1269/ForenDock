@@ -17,7 +17,7 @@ const labels:Record<string,string>={
   llm_service:"模型服务",compose_service:"服务编排",service_link:"服务依赖",prompt:"提示词配置",document:"向量库文档",vector_store:"向量存储",vector_index:"向量索引",
   rdbms:"数据库实例",database:"SQLite 表",sql_dump:"SQL 结构",ledger:"资金流水",startup:"启动项",web:"站点配置",proxy:"反向代理",panel:"宝塔面板",
   panel_site:"建站记录",docker:"Docker 容器",cron:"定时计划",timezone:"系统时区",history:"操作统计",
-  environment:"部署环境",environment_entry:"环境变量",web_directive:"站点指令",
+  source_text:"原文字节区间",environment:"部署环境",environment_entry:"环境变量",web_directive:"站点指令",
   pe:"PE 文件画像",imports:"导入表",section:"节表熵值",elf:"ELF 文件画像",apk:"APK 包结构",dex:"DEX 常量与校验",network_literals:"网络常量",
   capture:"流量概览",dns:"DNS 查询",tcp:"TCP 会话",tls_sni:"TLS 主机名",http_file:"重组 HTTP 文件",traffic_review:"流量复核信号",
   pcap_note:"PCAPNG 注释与系统信息",stream_limit:"流量读取限制",
@@ -27,12 +27,12 @@ const labels:Record<string,string>={
   exif:"EXIF 定位",xmp:"XMP 声明",iptc:"IPTC 作者",audio:"音频结构",png_text:"PNG 文本",media_limit:"媒体读取限制",
 }
 const kinds:Record<Track,string[]>={
-  computer:["model","model_manifest","ollama","local_chat","os","boot_log","connection","shortcut","registry","registry_value",
+  computer:["source_text","model","model_manifest","ollama","local_chat","os","boot_log","connection","shortcut","registry","registry_value",
     "registry_run","sam_rid","evtx","windows_event","office","pdf","disk","filesystem","disk_entry","embedded_signature","review"],
   mobile:["abx","mobile_app_summary","mobile_unknown_queue","sqlite_wal_history","ios_file","ios_backup","ios_photos_summary",
     "plist_typed_summary","harmony_module","harmony_preferences","harmony_kv_summary","arkdata","residual","sqlite_pages",
     "android_build","android_package","android_boot"],
-  server:["service_link","llm_service","compose_service","prompt","document","vector_store","vector_index","rdbms","ledger","panel_site","panel","web","proxy","docker","startup","database","cron","cron_entry","history","history_entry","environment","environment_entry","web_directive"],
+  server:["source_text","service_link","llm_service","compose_service","prompt","document","vector_store","vector_index","rdbms","ledger","panel_site","panel","web","proxy","docker","startup","database","cron","cron_entry","history","history_entry","environment","environment_entry","web_directive"],
   binary_program:["pe","section","imports","elf","apk","dex","network_literals"],
   network_pcap:["capture","traffic_review","http_file","pcap_note","dns","tls_sni","tcp","stream_limit"],
   iov_can:["edr","can_summary","can_review","can_pending","can_frame","blf_frame","tbox","dbc"],
@@ -100,8 +100,9 @@ function display(value:unknown):string {
   if(typeof value==="object")return Object.entries(value).map(([k,v])=>k+" "+display(v)).join("  /  ")||"—"
   return String(value)
 }
-export function keyValues(obj:Dict,limit=8,names:Record<string,string>={}) {
-  return h`<dl class="facts">${Object.entries(obj).filter(([,v])=>!(typeof v==="string"&&v.startsWith("vfs://"))).slice(0,limit).map(([k,v])=>h`<dt title="${k}">${names[k]||fields[k]||k}</dt><dd>${display(v)}</dd>`)}</dl>`
+export function keyValues(obj:Dict,names:Record<string,string>={}) {
+  const title=(k:string)=>Object.hasOwn(names,k)?names[k]:Object.hasOwn(fields,k)?fields[k]:k
+  return h`<dl class="facts">${Object.entries(obj).map(([k,v])=>h`<dt title="${k}">${title(k)}</dt><dd>${display(v)}</dd>`)}</dl>`
 }
 function grid(data:Dict) {
   const scores=Array.isArray(data.scores)?data.scores.map(Number):[]
@@ -117,21 +118,21 @@ function details(fact:Entity) {
   const d=fact.data
   if(fact.type==="disk_entry"){
     const {directory,on_demand,offset,...rest}=d
-    return h`<div class="row">${badge(directory?"目录":"文件",directory?"":"green")}${on_demand===true&&badge("可按需提取","amber")}</div>${keyValues(rest,14)}`
+    return h`<div class="row">${badge(directory?"目录":"文件",directory?"":"green")}${on_demand===true&&badge("可按需提取","amber")}</div>${keyValues(rest)}`
   }
   if(fact.type==="block_grid") return grid(d)
-  if(fact.type==="sqlite_wal_history"||fact.type==="sqlite_pages")return keyValues(d,14,{frames:"WAL 帧数",events:"历史事件数"})
-  if(fact.type==="mobile_app_summary")return keyValues(d,12)
+  if(fact.type==="sqlite_wal_history"||fact.type==="sqlite_pages")return keyValues(d,{frames:"WAL 帧数",events:"历史事件数"})
+  if(fact.type==="mobile_app_summary")return keyValues(d)
   if(fact.type==="c2pa") return h`<div class="claim">${Array.isArray(d.actions)&&d.actions.map(a=>h`${badge(a,"green")}${icon("chevron",12)}`)}${badge("签名未验证","amber")}</div>${keyValues({claims:d.claims,sha256:d.sha256})}`
   if(fact.type==="section") return h`<div class="entropy"><b>${d.name}</b><div class="progress"><i style="width:${Number(d.entropy)*12.5}%"></i></div>${d.entropy} / 8</div>${keyValues({offset:d.offset,size:d.size})}`
   if(fact.type==="document"||fact.type==="prompt") return h`<blockquote>${d.review?"此记录需要人工复核":d.text}</blockquote>
     <small>${d.engine} ${d.id} ${d.derived_line&&"· 派生件第 "+d.derived_line+" 行"}</small>`
   if(fact.type==="capture")return keyValues({format:d.format,packets:d.packets,duration:d.duration,protocols:d.protocols,
-    applications:d.applications,start_utc:d.start_utc,end_utc:d.end_utc,first_epoch:d.first_epoch,last_epoch:d.last_epoch},9)
+    applications:d.applications,start_utc:d.start_utc,end_utc:d.end_utc,first_epoch:d.first_epoch,last_epoch:d.last_epoch})
   if(fact.type==="http_file"||fact.type==="tcp"){
     const direction=String(d.source)+" · "+d.sport+"  →  "+d.destination+" · "+d.dport
     if(fact.type==="http_file")return keyValues({direction,mime:d.mime,coding:d.coding,bytes:d.bytes,packet:d.packet,
-      body_packet:d.body_packet,message:d.message,stream_offset:d.stream_offset,sha256:d.sha256},9)
+      body_packet:d.body_packet,message:d.message,stream_offset:d.stream_offset,sha256:d.sha256})
     return keyValues({direction,duration:d.duration,packets:d.packets,payload_bytes:d.payload_bytes,
       http:d.http,duplicate_sequences:d.duplicate_sequences,incomplete:d.incomplete,conflicting_overlap:d.conflicting_overlap})
   }

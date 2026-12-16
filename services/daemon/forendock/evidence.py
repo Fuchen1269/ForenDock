@@ -45,7 +45,7 @@ def entity_location(ws, node, entity, offset, line, required_kind=None):
     return fact[0], fact[1]
 
 
-def companions(ws, node, entity):
+def companions(ws, node, entity, receipt=None):
     """Freeze the specific inputs of an observation, not every file in its directory."""
     refs = []
 
@@ -59,13 +59,17 @@ def companions(ws, node, entity):
         fact = None
         if entity:
             fact = ws.db.execute(
-                """SELECT kind,json_extract(body,'$.data.mapped_uri'),json_extract(body,'$.data.derived')
+                """SELECT kind,json_extract(body,'$.data.mapped_uri'),json_extract(body,'$.data.derived'),
+                          json_extract(body,'$.data.payload_uri')
                    FROM entities WHERE id=? AND uri=?""", (entity, node["uri"])).fetchone()
             if not fact:
                 raise Fault("证据实体已更新，请重新绑定")
             if fact[0] == "ios_file" and fact[1]:
                 link("iOS 映射文件", fact[1])
-            if fact[0] in ("http_file", "repair", "abx", "arkdata", "document", "vector_store", "disk_entry") and fact[2]:
+            if fact[0] == "recycle_bin_entry" and fact[3]:
+                link("回收站载荷", fact[3])
+            if fact[0] in ("http_file", "repair", "abx", "arkdata", "document", "vector_store", "disk_entry",
+                           "prefetch_entry", "recycle_bin_entry", "shortcut") and fact[2]:
                 link("派生结果", fact[2])
         vehicle = fact and fact[0] in ("can_summary", "can_review", "can_frame", "edr")
         if vehicle or node["source"]:
@@ -77,6 +81,11 @@ def companions(ws, node, entity):
                 raise Fault("缺少对应车辆信号矩阵，请重新解析")
             if summary and (vehicle or summary[1] == node["uri"]):
                 link("DBC 信号矩阵", summary[0])
+        if receipt and receipt.get("level")=="REVIEW_MATCH":
+            batch=receipt["media"]
+            for prop,role in (("source","识读原始输出"),("output_uri","识读定位明细")):
+                if not any(part["uri"]==batch[prop] for part in refs):
+                    link(role,batch[prop])
     return refs
 
 

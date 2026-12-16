@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from build_native import DESKTOP, NATIVE, PREVIEW, ROOT, WINDOW, build, command
+from build_native import DESKTOP, MEDIA, NATIVE, PREVIEW, ROOT, WINDOW, build, command
 from bundle_session import check_runtime
 from check_dist import check_bundle
 from forendock.agents import local_skills
@@ -36,9 +36,15 @@ def resources(runtime):
     files = [ROOT/"packages/protocol/contract.json",
              *(ROOT/"scripts"/name for name in
                ("desktop_server.py", "desktop_process.py", "bundle_session.py", "fdock.py")),
-             *(file for path in (source, source/"analyzers", source/"mobile", source/"native") for file in path.glob("*.py")),
+             *(file for path in (source, source/"analyzers", source/"mobile", source/"native", source/"disk", source/"audiovisual") for file in path.glob("*.py")),
              source/"native/target/libfd_crc64.dylib",
+             source/"native/target/libfd_sqlite_kernels.dylib",
              *(path for _, path, _ in local_skills())]
+    if MEDIA.is_file():
+        copy_ready = not MEDIA.is_symlink() and os.access(MEDIA,os.X_OK)
+        if not copy_ready:
+            raise ValueError("本地识别程序不完整")
+        files.append(MEDIA)
     dist = DESKTOP/"dist"
     files += [dist/name for name in json.loads((dist/"manifest.json").read_bytes())]
     files += [dist/"manifest.json", dist/"inputs.json"]
@@ -134,6 +140,9 @@ def check_demo_index(db, case, catalog):
     assert proof["source"] == parent and proof["source_sha256"] == raw["computer/volumes/campus.raw"]
     assert digest(file) == sha == proof["sha256"] == report["sha256"]
     assert proof["details"]["member"] == report["path"] and len(proof["details"]["extents"]) == 2
+    guest, = [json.loads(r[0]) for r in db.execute(
+        "SELECT body FROM disk_rows WHERE section='entries' AND state='FILE' AND path=?",(report["path"],))]
+    assert guest["sha256"] == sha and guest["extents"] == 2
     ledger, = facts(name, "ledger")
     assert (ledger["included"], ledger["net"]) == (24, "30.00")
 
@@ -149,11 +158,14 @@ def smoke_test(app):
         workspace = Path(root).resolve()/"临时 演示"
         env = {"PATH": "/usr/bin:/bin", "HOME": str(workspace.parent), "LANG": "en_US.UTF-8",
                "FDOCK_WORKSPACE": str(workspace)}
+        interpreter = plistlib.loads((app/"Contents/Info.plist").read_bytes())["FDInterpreter"]
+        subprocess.run([interpreter, "-I", "-B", ROOT/"scripts/check_packed_sqlite.py"],
+                       cwd=runtime, env=env, stdin=subprocess.DEVNULL, timeout=60, shell=False, check=True)
         proc = subprocess.run([app/"Contents/MacOS/ForenDock", "--self-test"], cwd=root,
                               env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               timeout=90, shell=False, check=True)
         assert b"seven tracks OK" in proc.stdout and b"WAV spectrum" in proc.stdout and b"http://" not in proc.stdout
-        assert b"mobile EX-14" in proc.stdout
+        assert b"media clip" in proc.stdout and b"mobile EX-14" in proc.stdout and b"logical image" in proc.stdout
         assert not list(workspace.rglob(".control.json")), "packaged process left a descriptor"
         registry = json.loads((workspace/"projects.json").read_bytes())
         case = workspace/"projects"/registry["active"]
@@ -162,8 +174,8 @@ def smoke_test(app):
             check_demo_index(db, case, demo_catalog(runtime/"tests/fixtures/sample"))
         finally:
             db.close()
-        print("macOS .app · isolated WebKit, seven tracks, 8 questions, FAT proofs, "
-              "Hive/EVTX, BLF, WAV and shutdown OK", flush=True)
+        print("macOS .app · isolated WebKit, seven tracks, 8 questions, FAT proofs, logical image, "
+              "Hive/EVTX, BLF, media clip, WAV and shutdown OK", flush=True)
 
 
 def main():

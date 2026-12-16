@@ -8,6 +8,7 @@ import zlib
 from collections import Counter
 from datetime import UTC, datetime
 
+from ..native import wxapkg
 from ..native.archives import network_literals
 from ..native.headers import entropy
 from ..protocol import Fault
@@ -204,6 +205,9 @@ def dex(raw):
 
 
 def analyze(ctx):
+    if wxapkg.matches(ctx):
+        wxapkg.analyze(ctx)
+        return
     kind = ctx.node["kind"]
     if kind not in {"pe", "elf", "dex"}:
         return

@@ -433,7 +433,18 @@ class MobileAppsTests(unittest.TestCase):
         # AG05 / S7: fdock_vm MCP control parameter must not collide with action selector.
         session = Session(self.root / "case")
         session.control("initialize", {"protocolVersion": "2025-11-25"})
-        tools = {t["name"]: t for t in session.control("tools/list", {})["tools"]}
+        tools, cursor = {}, "0"
+        while cursor is not None:
+            listing = session.control("tools/list", {"cursor":cursor})
+            self.assertLessEqual(len(encode(listing)), 12288)
+            for tool in listing["tools"]:
+                self.assertNotIn(tool["name"], tools)
+                tools[tool["name"]] = tool
+            following = listing.get("nextCursor")
+            if following is not None:
+                self.assertGreater(int(following), int(cursor))
+            cursor = following
+        self.assertEqual(set(tools), set(session.tools))
         self.assertEqual(tools["fdock_vm"]["inputSchema"]["properties"]["action"]["enum"],
                          ["detail", "plan", "list", "control"])
         method, args = session.control("tools/call", {
@@ -451,8 +462,8 @@ class MobileAppsTests(unittest.TestCase):
             INSERT INTO drafts VALUES (99, 'wxid_demo', '未发草稿');
         """)
         parsed = self.parse(mixed)
-        texts = [o["body_text"] for o in parsed["observations"]]
-        self.assertEqual(texts, ["真实消息"])
+        self.assertEqual([(o["body_text"], o["source_kind"], o["event_type"]) for o in parsed["observations"]],
+                         [("真实消息", "primary_table", "user_message"), ("未发草稿", "draft", "draft")])
         # S15: late non-empty rollback journal must retire old active mobile run and mark submitted question STALE.
         svc = self.service()
         self.submit(svc, mixed)

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .board import clean_note
 from .case_package import export_case
+from . import delivery
 from .engine import demo_catalog
 from .questions import DEMO_QUESTIONS
 from .ipc import DESCRIPTOR
@@ -18,7 +19,7 @@ from .service import Service
 from .settings import GlobalSettings
 from .workspace import atomic_write, key, now, private_dir
 
-SCOPED_DENY = {"settings.update", "settings.reset", "tools.set_path", "tools.launch", "archive.unlock",
+SCOPED_DENY = {"media.process", "media.record", "media.review", "tools.finish", "investigation.sign", "settings.update", "settings.reset", "tools.set_path", "tools.launch", "archive.unlock",
                "tools.run", "human.respond", "human.cancel", "agent.setup", "tools.all", "tools.probe"}
 
 
@@ -43,7 +44,8 @@ class ProjectHub:
         self.management = {"project.list": self.list, "project.create": self.create,
                            "project.open": self.open, "project.edit": self.edit,
                            "project.archive": self.archive, "project.delete": self.delete,
-                           "project.export": export_case, "project.demo": self.demo}
+                           "project.export": export_case, "project.demo": self.demo,
+                           "project.packages": delivery.packages, "project.verify": delivery.verify}
         if not self.records:
             self.create("本地案件")
         else:
@@ -117,7 +119,7 @@ class ProjectHub:
                     raise Fault("案件授权不允许此操作", -32003)
             if project is not None and project != case_id:
                 raise Fault("案件已切换，请刷新后重试", -32005)
-            if method == "project.export":
+            if method in ("project.export","project.packages","project.verify"):
                 # Pin only the selected service for this potentially large snapshot.
                 case_id = params["id"]
             elif method in self.management:
@@ -138,8 +140,8 @@ class ProjectHub:
             record = self.records[case_id].copy()
             self.connections[case_id] += 1
         try:
-            if method == "project.export":
-                return self.management[method](self.root, service, record)
+            if method in ("project.export","project.packages","project.verify"):
+                return self.management[method](self.root,service,record,**{k:v for k,v in params.items() if k!="id"})
             reply = service.call(method, params)
             if method == "case.status":
                 reply["data"].update(project=case_id, name=record["name"])

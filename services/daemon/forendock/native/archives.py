@@ -52,43 +52,11 @@ def network_literals(body):
 
 
 def pool_strings(chunk):
-    if len(chunk) < 28:
-        raise Fault("资源字符串池截断")
-    _, header, size, count, _, flags, base = struct.unpack_from("<HHIIIII", chunk)
-    if header < 28 or size > len(chunk) or header+4*count > base or base > size:
-        raise Fault("资源字符串池越界")
-    utf8 = bool(flags & 0x100)
-    strings = []
-    for i in range(min(count, 8192)):
-        pos = base + struct.unpack_from("<I", chunk, header+i*4)[0]
-        if pos+2 > size:
-            raise Fault("字符串偏移越界")
-        if utf8:
-            pos += 2 if chunk[pos] & 128 else 1
-            if pos >= size:
-                raise Fault("UTF-8 长度截断")
-            length = chunk[pos]
-            pos += 1
-            if length & 128:
-                if pos >= size:
-                    raise Fault("UTF-8 长度截断")
-                length = (length & 127) << 8 | chunk[pos]
-                pos += 1
-            encoding = "utf8"
-        else:
-            length = struct.unpack_from("<H", chunk, pos)[0]
-            pos += 2
-            if length & 0x8000:
-                if pos+2 > size:
-                    raise Fault("UTF-16 长度截断")
-                length = ((length & 0x7fff) << 16) | struct.unpack_from("<H", chunk, pos)[0]
-                pos += 2
-            length *= 2
-            encoding = "utf-16le"
-        if pos+length > size:
-            raise Fault("资源字符串截断")
-        strings.append(chunk[pos:pos+min(512, length)].decode(encoding, "replace"))
-    return strings
+    from .object_axml import pool_entries
+    try:
+        return [chunk[b:c].decode(codec) for _,b,c,_,codec,_ in pool_entries(chunk)]
+    except UnicodeError as exc:
+        raise Fault("资源字符串编码无效，请按结构位置回读原始字节") from exc
 
 
 def manifest(body):
@@ -116,17 +84,16 @@ def manifest(body):
             base = pos + header
             _, name, start, step, count = struct.unpack_from("<IIHHH", body, base)
             tag = string(name)
-            if step < 20 or header+start+count*step > size:
+            if start < 20 or step < 20 or header+start+count*step > size:
                 raise Fault("AXML 属性越界")
-            for i in range(min(count, 256)):
+            for i in range(count):
                 p = base + start + i*step
                 _, attr, raw, _, _, dtype, val = struct.unpack_from("<IIIHBBI", body, p)
                 text = string(raw) or (string(val) if dtype == 3 else "")
                 if tag == "manifest" and string(attr) == "package" and PACKAGE.fullmatch(text):
-                    package = text[:180]
+                    package = text
                 if tag == "uses-permission" and string(attr) == "name" and PACKAGE.fullmatch(text):
-                    if len(permissions) < 64:
-                        permissions.append(text[:180])
+                    permissions.append(text)
         pos += size
     return {"encoding": "axml", "package": package, "permissions": sorted(set(permissions))}
 
@@ -140,23 +107,27 @@ def zip_preflight(stream):
     pos = tail.rfind(b"PK\x05\x06")
     if pos < 0 or pos + 22 > len(tail):
         raise Fault("ZIP 缺少完整目录")
-    _, disk, base, _, count, size, _, comment = struct.unpack_from("<4sHHHHIIH", tail, pos)
+    _, disk, base, per_disk, count, size, _, comment = struct.unpack_from("<4sHHHHIIH", tail, pos)
     if pos+22+comment > len(tail):
         raise Fault("ZIP 注释截断")
     directory_end = start+pos
-    if disk or base:
-        raise Fault("分卷 ZIP 需人工复核")
+    if disk or base or per_disk != count:
+        raise Fault("分卷 ZIP 或缺卷，需核对完整卷组")
     if pos+start >= 20:
         stream.seek(start+pos-20)
         if stream.read(4) == b"PK\x06\x07":
-            _, offset, _ = struct.unpack("<IQI", exact(stream, 16))
+            volume, offset, disks = struct.unpack("<IQI", exact(stream, 16))
+            if volume or disks != 1:
+                raise Fault("分卷 ZIP64 或缺卷，需核对完整卷组")
             if offset > end-56:
                 raise Fault("ZIP64 偏移无效")
             stream.seek(offset)
             record = exact(stream, 56)
             if not record.startswith(b"PK\x06\x06"):
                 raise Fault("ZIP64 目录无效")
-            count, size = struct.unpack_from("<QQ", record, 32)
+            volume, first, local_count, count, size = struct.unpack_from("<IIQQQ", record, 16)
+            if volume or first or count != local_count:
+                raise Fault("分卷 ZIP64 或缺卷，需核对完整卷组")
             directory_end = offset
     if count > LIMIT or size > MAX_DIRECTORY or size > directory_end:
         raise Fault("ZIP 目录超过自动分析上限")
@@ -166,6 +137,8 @@ def zip_preflight(stream):
         header = exact(stream, 46)
         if header[:4] != b"PK\x01\x02":
             raise Fault("ZIP 中央目录记录无效")
+        if struct.unpack_from("<H", header, 34)[0]:
+            raise Fault("分卷 ZIP 成员，需核对完整卷组")
         stream.seek(sum(struct.unpack_from("<HHH", header, 28)), 1)
         if stream.tell() > directory_end:
             raise Fault("ZIP 目录记录越界")
@@ -241,9 +214,12 @@ class TarEntry(tarfile.TarInfo):
 
 
 class Archive:
-    def __init__(self):
+    def __init__(self, expand=None):
+        self.expand = expand
         self.data = {"members": 0, "skipped": 0, "encrypted": 0, "names": [], "configs": [],
                      "warnings": [], "nested": []}
+        self.inventory = []
+        self.containers = []
         self.remaining = READ_BUDGET
         self.apk = {"binaries": [], "signatures": []}
 
@@ -252,18 +228,21 @@ class Archive:
             self.data["warnings"].append(message)
 
     def member(self, name, size, opener, depth):
+        item = self.inventory[-1]
         kind = config_type(name)
         is_manifest = name == "AndroidManifest.xml"
         binary = re.fullmatch(r"classes\d*\.dex|lib/[^/]+/[^/]+\.so", name)
         signature = re.fullmatch(r"META-INF/[^/]+\.(?:RSA|DSA|EC)", name, re.I)
-        nested = depth == 0 and name.lower().endswith((".zip", ".apk", ".tar"))
+        nested = self.expand is None and depth == 0 and name.lower().endswith((".zip", ".apk", ".tar"))
         if not any((kind, is_manifest, binary, signature, nested)):
             return
         bound = min(self.remaining, CONFIG_LIMIT if kind else MEMBER)
         if not bound or (size > bound and not binary):
+            item.update(state="PARTIAL", reason="成员读取预算", read=0)
             self.data["skipped"] += 1
             return
         if kind and len(self.data["configs"]) >= 128:
+            item.update(state="PARTIAL", reason="配置摘要预算")
             self.data["skipped"] += 1
             return
         with opener() as f:
@@ -271,8 +250,11 @@ class Archive:
         self.remaining -= len(body)
         if len(body) != min(bound, size):
             raise Fault("归档成员截断")
+        item.update(read=len(body), state="IDENTIFIED", reason="已读取成员，业务字段待核对")
         if kind:
-            self.data["configs"].append(config(name, body))
+            decoded = config(name, body)
+            self.data["configs"].append(decoded)
+            item.update(state="PARTIAL" if decoded.get("partial") else "PARSED", reason="配置字段投影")
         elif is_manifest:
             self.apk["manifest"] = manifest(body)
         elif binary and len(self.apk["binaries"]) < 32:
@@ -282,11 +264,31 @@ class Archive:
             self.apk["signatures"].append({"entry": name[:180], "sha256": hashlib.sha256(body).hexdigest()})
         elif nested and len(self.data["nested"]) < 8:
             self.data["nested"].append(name[:180])
-            self.scan(io.BytesIO(body), "tar" if name.lower().endswith(".tar") else "zip", depth+1)
+            self.containers.append(item["entry"])
+            try:
+                self.scan(io.BytesIO(body), "tar" if name.lower().endswith(".tar") else "zip", depth+1)
+            finally:
+                self.containers.pop()
 
-    def record(self, name, known_safe):
+    def record(self, name, known_safe, size=0, offset=0, directory=False):
         self.data["members"] += 1
-        if not known_safe or not safe_path(name):
+        try:
+            name.encode()
+        except UnicodeEncodeError:
+            raw = name.encode("utf-8", "surrogateescape")
+            name = raw.decode("utf-8", "backslashreplace")
+            known_safe = False
+        else:
+            raw = None
+        self.inventory.append(dict(path=name, size=size, offset=offset, directory=directory,
+                                   entry=self.data["members"], containers=list(self.containers),
+                                   read=0, state="DISCOVERED" if directory else "UNPARSED",
+                                   reason="目录" if directory else "尚无内容投影"))
+        if raw is not None:
+            self.inventory[-1]["path_bytes_hex"] = raw.hex()
+        if not known_safe or not safe_path(name) or str(PurePosixPath(name)) != name.rstrip("/") or (
+                not directory and name.endswith("/")):
+            self.inventory[-1].update(state="REVIEW", reason="目录穿越、链接或非常规条目")
             self.data["skipped"] += 1
             return False
         if len(self.data["names"]) < 60:
@@ -294,10 +296,16 @@ class Archive:
         return True
 
     def inspect(self, name, size, opener, depth):
+        entry = self.inventory[-1]
+        if self.expand is not None:
+            opener = self.expand(entry, opener)
+            if opener is None:
+                return
         try:
             self.member(name, size, opener, depth)
         except (ValueError, RecursionError, OSError, EOFError, struct.error, tarfile.TarError,
                 zipfile.BadZipFile, NotImplementedError):
+            entry.update(state="FAILED", reason="成员无法完整读取")
             self.warn(f"无法读取成员 {name[:120]}")
 
     def scan(self, stream, kind, depth=0):
@@ -308,14 +316,26 @@ class Archive:
                     if self.data["members"] >= LIMIT:
                         self.warn("已达条目上限")
                         break
-                    if not self.record(item.filename, not stat.S_ISLNK(item.external_attr >> 16)):
+                    mode = stat.S_IFMT(item.external_attr >> 16)
+                    regular = mode in (0, stat.S_IFDIR if item.is_dir() else stat.S_IFREG)
+                    safe = regular and item.orig_filename == item.filename
+                    if not self.record(item.orig_filename, safe, item.file_size, item.header_offset, item.is_dir()):
                         continue
+                    self.inventory[-1].update(compressed_bytes=item.compress_size,
+                                              method=item.compress_type, crc32=f"{item.CRC:08x}",
+                                              flags=item.flag_bits)
                     if item.flag_bits & 1:
+                        self.inventory[-1].update(state="REVIEW", reason="加密成员")
                         self.data["encrypted"] += 1
                         continue
                     if item.is_dir():
                         continue
                     if item.file_size > max(65536, 200 * item.compress_size):
+                        self.inventory[-1].update(state="REVIEW", reason="压缩膨胀比超出自动预算")
+                        self.data["skipped"] += 1
+                        continue
+                    if item.flag_bits & 0x60 or item.compress_type not in (zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED):
+                        self.inventory[-1].update(state="REVIEW", reason="压缩算法或 ZIP 特性未支持")
                         self.data["skipped"] += 1
                         continue
                     self.inspect(item.filename, item.file_size, lambda: archive.open(item), depth)
@@ -327,14 +347,17 @@ class Archive:
                     if self.data["members"] >= LIMIT:
                         self.warn("已达条目上限")
                         break
-                    if not self.record(item.name, item.isfile() or item.isdir()) or not item.isfile():
+                    if not self.record(item.name, item.isfile() or item.isdir(),
+                                       item.size, item.offset, item.isdir()) or not item.isfile():
                         continue
                     if item.size < 0 or (kind == "gzip" and item.offset_data + item.size > 128*1024**2):
                         self.warn("压缩归档超过展开预算")
                         break
                     if item.issparse():
+                        self.inventory[-1].update(state="REVIEW", reason="稀疏成员")
                         self.data["skipped"] += 1
                         continue
+                    self.inventory[-1]["data_offset"] = item.offset_data
                     self.inspect(item.name, item.size, lambda: archive.extractfile(item), depth)
         if any(self.apk.values()):
             self.data["apk"] = self.apk

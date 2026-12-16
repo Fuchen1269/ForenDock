@@ -11,10 +11,14 @@ from .evidence import lineage
 from .protocol import SPEC, Fault, encode, page, result
 from .reports import preview
 from .timeline import Timeline
+from .text_evidence import insert_blocks
 from .workspace import now
 
 TRACKS = tuple(SPEC["tracks"])
 MAX_FACTS = 8192
+# An old index may remain on disk for audit while the replacement is pending.
+CURRENT_ENTITY = """NOT EXISTS (SELECT 1 FROM docs a WHERE a.topic='analysis' AND a.id=n.uri
+                    AND json_extract(a.body,'$.stale_reason') IS NOT NULL)"""
 
 
 class AnalysisContext:
@@ -23,6 +27,7 @@ class AnalysisContext:
         self.path = ws.resolve(node["uri"])
         self.facts, self.flags, self.members = [], [], []
         self.on_publish = []
+        self.generation = ws.get("mobile_generation", node["uri"], 0)
 
     def read(self, limit):
         from .workspace import reader
@@ -66,6 +71,33 @@ def compact(data):
     return {**out, "partial": True, "detail_paged": True}
 
 
+def _boundary(previous, body, term):
+    if not previous or len(term) < 2:
+        return 0
+    needle = term.casefold()
+    left = json.loads(previous)["data"]["text"][-len(needle):].casefold()
+    right = json.loads(body)["data"]["text"][:len(needle)].casefold()
+    start = (left + right).find(needle, max(0, len(left)-len(needle)+1))
+    return int(0 <= start < len(left))
+
+
+def _contains(body, term):
+    # Match literal characters, including quotes and backslashes escaped in the JSON envelope.
+    needle = term.casefold()
+    if needle in body.casefold():
+        return 1
+    if "\\" not in body:
+        return 0
+
+    def contains(item):
+        if isinstance(item, dict):
+            return any(needle in key.casefold() or contains(value) for key, value in item.items())
+        if isinstance(item, list):
+            return any(contains(value) for value in item)
+        return isinstance(item, str) and needle in item.casefold()
+    return int(contains(json.loads(body)))
+
+
 class EntityIndex:
     def __init__(self, ws, settings):
         self.ws = ws
@@ -75,16 +107,21 @@ class EntityIndex:
                 id TEXT PRIMARY KEY, uri TEXT NOT NULL, track TEXT, kind TEXT, body TEXT);
             CREATE INDEX IF NOT EXISTS entity_uri ON entities(uri);
             CREATE INDEX IF NOT EXISTS entity_track ON entities(track);
+            CREATE INDEX IF NOT EXISTS entity_topology ON entities(kind,uri)
+                WHERE kind='k8s_resource' OR kind='k8s_service_target';
         """)
         self.timeline = Timeline(ws, settings)
+        self.ws.db.create_function("fd_match", 2, _contains, deterministic=True)
+        self.ws.db.create_function("fd_boundary", 3, _boundary, deterministic=True)
 
-    def publish(self, node, doc):
+    def publish(self, node, doc, *, text_index=None):
         uri = node["uri"]
         rows = []
         for i, fact in enumerate(doc["facts"]):
             id = hashlib.sha256(encode([uri, i, fact])).hexdigest()[:20]
             rows.append((id, uri, fact["track"], fact["type"], encode(fact).decode()))
         with self.ws.transaction():
+            self.ws.put("search_meta", "entities", self.ws.get("search_meta", "entities", 0)+1)
             # Replacing a DBC invalidates the old timeline even if the log is unchanged.
             timeline = self.ws.db.execute(
                 "SELECT json_extract(body,'$.data.derived') FROM entities WHERE uri=? AND kind='can_summary'",
@@ -94,12 +131,14 @@ class EntityIndex:
                 self.ws.retire(timeline[0])
             self.ws.db.execute("DELETE FROM entities WHERE uri=?", (uri,))
             self.ws.db.executemany("INSERT INTO entities VALUES(?,?,?,?,?)", rows)
+            text_count = insert_blocks(self.ws.db, node, text_index)
             self.timeline.replace(uri, ((r[0], fact) for r, fact in zip(rows, doc["facts"], strict=True)))
             badges = sorted({f["type"] for f in doc["facts"] if f["type"] in
                              {"repair", "extension_mismatch", "warning", "review", "trailing_data"}})
             self.ws.put("analysis", uri, {"badges": badges, "name": node["name"], "kind": node["kind"],
                                          "uri": uri, "sha256": node["sha256"], "size": node["size"],
-                                         "facts": len(rows), "flags": doc["flags"], "revision": doc.get("revision"),
+                                         "facts": len(rows)+text_count, "flags": doc["flags"], "revision": doc.get("revision"),
+                                         "text_index": text_index[1] if text_index else doc.get("text_index"),
                                          "tracks": sorted({r[2] for r in rows})})
 
     def link_member(self, node, offset, child):
@@ -134,9 +173,11 @@ class EntityIndex:
             raise Fault("未知赛道")
         if uri:
             uri = self.ws.node(uri)["uri"]
-        sql = """SELECT e.id,e.uri,e.body,n.name,n.relative FROM entities e JOIN nodes n USING(uri)
-                 WHERE n.is_current=1 AND (? IS NULL OR e.track=?) AND (? IS NULL OR e.uri=?) AND (? IS NULL OR e.kind=?)
-                   AND (?='' OR instr(lower(e.body),lower(?)) OR instr(lower(n.relative),lower(?)))
+        sql = f"""SELECT e.id,e.uri,e.body,n.name,n.relative FROM entities e JOIN nodes n USING(uri)
+                 WHERE n.is_current=1 AND {CURRENT_ENTITY} AND (? IS NULL OR e.track=?) AND (? IS NULL OR e.uri=?) AND (? IS NULL OR e.kind=?)
+                   AND (?='' OR fd_match(e.body,?) OR instr(lower(n.relative),lower(?))
+                   OR (e.kind='source_text' AND fd_boundary((SELECT p.body FROM entities p
+                       WHERE p.rowid=e.rowid-1 AND p.uri=e.uri AND p.kind='source_text'),e.body,?)))
                  ORDER BY e.rowid LIMIT 51 OFFSET ?"""
         def expose(row):
             fact = json.loads(row["body"])
@@ -144,7 +185,7 @@ class EntityIndex:
                         data=compact(fact["data"]))
 
         with self.ws.lock:
-            rows = self.ws.db.execute(sql, (track, track, uri, uri, kind, kind, filter, filter, filter, cursor))
+            rows = self.ws.db.execute(sql, (track, track, uri, uri, kind, kind, filter, filter, filter, filter, cursor))
             summary = page(map(expose, rows), cursor)
         return result("赛道解析结果", summary, self.path if self.path.exists() else None)
 
@@ -152,8 +193,8 @@ class EntityIndex:
         """Page a single indexed fact by Unicode character, checking the source on every page."""
         with self.ws.lock:
             row = self.ws.db.execute(
-                """SELECT e.uri, length(e.body), substr(e.body,?,3450)
-                   FROM entities e JOIN nodes n USING(uri) WHERE e.id=? AND n.is_current=1""",
+                f"""SELECT e.uri, length(e.body), substr(e.body,?,3450)
+                   FROM entities e JOIN nodes n USING(uri) WHERE e.id=? AND n.is_current=1 AND {CURRENT_ENTITY}""",
                 (cursor+1, id)).fetchone()
             if not row:
                 raise Fault("本案索引记录已失效或不存在")
@@ -168,8 +209,8 @@ class EntityIndex:
 
     def stats(self):
         with self.ws.lock:
-            counts = dict(self.ws.db.execute("SELECT track,count(*) FROM entities JOIN nodes USING(uri) "
-                                              "WHERE is_current=1 GROUP BY track"))
+            counts = dict(self.ws.db.execute("SELECT track,count(*) FROM entities JOIN nodes n USING(uri) "
+                                             f"WHERE is_current=1 AND {CURRENT_ENTITY} GROUP BY track"))
             files = dict(self.ws.db.execute("SELECT area,count(*) FROM nodes WHERE is_current=1 GROUP BY area"))
         return result("案件全景", {"tracks": {k: counts.get(k, 0) for k in TRACKS},
                                 "files": files, "total": sum(counts.values())})
@@ -184,7 +225,7 @@ class EntityIndex:
         out.write(encode({"version": 2, "generated": now()})[:-1] + b',"items":[')
         for idx, (uri, summary) in enumerate(db.execute(
                 "SELECT id,body FROM docs JOIN nodes ON docs.id=nodes.uri "
-                "WHERE topic='analysis' AND is_current=1 ORDER BY id")):
+                "WHERE topic='analysis' AND is_current=1 AND json_extract(body,'$.stale_reason') IS NULL ORDER BY id")):
             if idx:
                 out.write(b",")
             out.write(summary.encode()[:-1] + b',"entities":[')
@@ -199,6 +240,8 @@ class EntityIndex:
     def refresh(self):
         """Stream a complete, consistent snapshot via a second read-only connection."""
         import sqlite3
+        from .native.containers_weblogs import reconcile_services
+        reconcile_services(self.ws, CURRENT_ENTITY)
         db = sqlite3.connect((self.ws.root / "case.db").as_uri() + "?mode=ro", uri=True, timeout=5)
         try:
             db.execute("BEGIN")

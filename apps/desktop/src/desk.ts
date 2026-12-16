@@ -19,10 +19,10 @@ export interface Panel {
 }
 export interface Ref {
   uri:string,text:string,track?:Track,entity?:string,offset?:number,line?:number,table?:string,
-  clock?:{first:string,last:string}
+  clock?:{first:string,last:string},evidence?:Record<string,unknown>,candidate?:string,proof?:string
 }
 export interface Calculation {uri:string, result:Finance}
-export interface Jump {uri:string,view?:string,offset?:number,line?:number,table?:string,node?:string}
+export interface Jump {uri:string,mediaId?:string,mediaVersion?:number,mediaJob?:string,commit?:number,view?:string,offset?:number,line?:number,table?:string,node?:string}
 
 const sessions=new Map<string,Desk>()
 export let active:Desk|null=null
@@ -160,6 +160,9 @@ export class Desk {
   }
 
   disconnect() {
+    this.questionsPage.inquiry.cancel()
+    this.lab.orders.cancel()
+    this.hub.delivery.cancel()
     this.api.close()
     this.work.terminal.clear()
     this.work.leave()
@@ -237,6 +240,9 @@ export class Desk {
   async go(page:Route) {
     if(active!==this) return
     if(page!=="bench")this.work.leave()
+    if(page!=="questions")this.questionsPage.inquiry.cancel()
+    if(page!=="lab")this.lab.orders.cancel()
+    if(page!=="projects")this.hub.delivery.cancel()
     this.page=page
     hidePopup()
     for(const panel of document.querySelectorAll<HTMLElement>(".page")) panel.hidden=panel.id!=="page-"+page
@@ -267,7 +273,18 @@ export class Desk {
         if(!data.items.length) continue
         this.recent=[...data.items.reverse(),...this.recent].slice(0,120)
         for(const e of data.items) {
-          if(e.kind==="INDEX_UPDATED")this.work.invalidate()
+          if(e.kind==="REVIEW_UPDATED"&&e.payload.media){
+            this.work.viewer.media.invalidate()
+            this.work.find.invalidate()
+          }
+          if(e.kind==="INDEX_UPDATED"){
+            this.work.invalidate()
+            if(e.payload.withdrawn){
+              this.work.mobile.invalidate()
+              if(e.payload.withdrawn===this.work.db.uri)this.work.db.invalidate()
+              this.paint()
+            }
+          }
           if(e.kind==="VFS_SYNC"&&typeof e.payload.superseded==="string"){
             this.pinned.delete(e.payload.superseded)
             this.work.clearPhotos()
@@ -319,10 +336,20 @@ export class Desk {
       const match=this.questions.find(q=>q.track===ref.track && q.state==="OPEN")
       if(match) this.qid=match.qid
     }
-    this.questionsPage.bind(ref)
+    this.questionsPage.bind(ref,ref.candidate)
     await this.go("questions")
   }
   ref(entity:Entity):Ref {
+    const data=entity.data
+    if(entity.type==="timeline"&&data.origin==="mobile"){
+      const loc=data.locator as Record<string,unknown>
+      const table=loc.table as string|undefined
+      const line=loc.line as number|undefined
+      return {uri:entity.uri,track:entity.track,table,line,offset:table?undefined:entity.offset,
+        text:entity.name+" · "+data.label+" · "+data.raw,
+        candidate:data.path?String(data.raw):undefined,
+        evidence:data.path?{kind:"mobile",run_id:data.run_id,obs_id:data.obs_id,path:data.path}:undefined}
+    }
     return {uri:entity.uri,track:entity.track,entity:entity.id,offset:entity.offset,line:entity.line,
       clock:entity.type==="capture"?{first:String(entity.data.first_epoch??""),last:String(entity.data.last_epoch??"")}:undefined,
       text:entity.type==="timeline"?`${entity.relative||entity.name} · ${entity.data.label} · ${entity.data.raw}`:
@@ -409,9 +436,49 @@ export class Desk {
         return
       }
       case "search":
-        modal("快速定位",h`<input id="quick-search" data-input="quick" placeholder="检材名、已挂接线索、题号或题干" autocomplete="off" autofocus><div id="search-results"></div>`)
+        modal("快速定位",h`<input id="quick-search" data-input="quick" placeholder="检材名、已挂接线索、题号或题干" autocomplete="off" autofocus>${button("find-all","在全案字段中查找","search","","small")}<div id="search-results"></div>`)
         await this.searchResults("");return
+      case "find-all":{
+        const term=document.querySelector<HTMLInputElement>("#quick-search")?.value??""
+        closeModal()
+        this.work.find.preset(term)
+        this.work.tab="find"
+        await this.go("bench")
+        return
+      }
       case "quick": await this.searchResults(id);return
+      case "human-review-save":{
+        const result=await this.api.get("human.review",{question:v.question,qid:v.qid||undefined,
+          uris:v.uris?.split("\n").map(x=>x.trim()).filter(Boolean)})
+        closeModal()
+        this.work.humanId=result.id
+        this.work.tab="human"
+        await this.load()
+        await this.go("bench")
+        return
+      }
+      case "job-media":{
+        const job=await this.api.get("job.get",{id})
+        if(job.origin!=="media"||!job.uri)throw new Error("请选择媒体识别任务")
+        return this.jump({uri:job.uri,view:"media",mediaJob:id})
+      }
+      case "job-logical":{
+        const job=await this.api.get("job.get",{id})
+        if(job.origin!=="logical_disk"||!job.uri)throw new Error("请选择逻辑镜像作业")
+        await this.jump({uri:job.uri,view:"hex"})
+        if(active===this&&this.page==="bench"&&this.work.tab==="file"&&this.work.viewer.uri===job.uri)
+          await this.work.viewer.disk.open(job.uri,id)
+        return
+      }
+      case "job-investigation":{
+        const job=await this.api.get("job.get",{id})
+        if(job.origin!=="investigation"||!job.qid)throw new Error("请选择调查作业")
+        this.qid=job.qid
+        this.questionsPage.filter=""
+        this.questionsPage.inquiry.select(job.qid,id)
+        await this.go("questions")
+        return
+      }
       case "human-inbox":
         if(id&&!this.humans.some(c=>c.id===id))this.humans.push(await this.api.get("human.get",{id}))
         this.work.humanId=id||this.pending.find(c=>c.qid===this.qid)?.id||this.pending[0]?.id||""

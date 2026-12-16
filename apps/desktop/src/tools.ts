@@ -1,3 +1,4 @@
+import {OrderPanel} from "./orders.js"
 import {hostConfig} from "./terminal.js"
 
 import type {Desk,Panel,Values} from "./desk.js"
@@ -25,7 +26,7 @@ const policies:Record<string,string>={vm:"仿真方案",review:"人工复核",vi
 const origins:Record<string,string>={auto:"自动发现",global:"全局路径",case:"案件路径"}
 const toolModes:Record<string,string>={gui:"GUI",bridge:"宿主",inventory:"清单",metadata:"CLI"}
 const title=(t:Tool)=>toolNames[t.id]||t.id
-const diskKinds=["raw","qcow2","vmdk","vhd","vhdx"]
+const diskKinds=["raw","qcow2","vmdk","vhd","vhdx","ewf","dmg","android_sparse"]
 
 export class Lab implements Panel {
   app:Desk
@@ -41,7 +42,8 @@ export class Lab implements Panel {
   sourceRevision=0
   sourceKey=""
   private requested=80
-  constructor(app:Desk){this.app=app}
+  readonly orders:OrderPanel
+  constructor(app:Desk){this.app=app;this.orders=new OrderPanel(app)}
   get kinds(){
     return this.mode==="vm"?diskKinds:this.tools.find(t=>t.id===this.launchId)?.kinds||[]
   }
@@ -89,6 +91,7 @@ export class Lab implements Panel {
     </form>`
   }
   async refresh(){
+    if(this.mode==="orders")return this.orders.refresh()
     const [vms,tools]=await Promise.all([this.app.api.page("vm.list",{}),this.app.api.page("tools.list",{})])
     this.machines=vms.items
     this.tools=tools.items.filter(t=>t.mode==="gui"||t.mode==="metadata")
@@ -101,7 +104,7 @@ export class Lab implements Panel {
     const selected=this.machines.find(m=>m.node===this.selected)
     return h`<div class="wrap">${heading("仿真与外部工具","使用独立差分方案或工作副本，保留检材原始状态。",button("open-tools","管理工具路径","settings"))}
       <div class="tabs panel switch-tabs">
-        ${[["vm","隔离仿真预演","lab"],["external","外部工具联动","tools"]].map(([id,text,symbol])=>h`<button class="${id===this.mode?"active":""}" data-act="lab-mode" data-id="${id}">${icon(symbol)}${text}</button>`)}
+        ${[["vm","隔离仿真预演","lab"],["external","外部工具联动","tools"],["orders","执行工单","evidence"]].map(([id,text,symbol])=>h`<button class="${id===this.mode?"active":""}" data-act="lab-mode" data-id="${id}">${icon(symbol)}${text}</button>`)}
       </div>
       ${this.mode==="vm"?h`<div class="lab-grid">
         <aside class="stack">
@@ -118,7 +121,7 @@ export class Lab implements Panel {
         </aside>
         <article class="panel padded">${selected?this.machine(selected):h`<header><h2>磁盘与差分拓扑</h2></header>${this.topology(disks[0]?.name||"原始磁盘")}
           <p class="notice">${icon("shield")} 方案文件保存到 overlays。本页预演锁、快照与回滚的状态变化，不启动虚拟机。</p>`}</article>
-      </div>`:this.launcher()}
+      </div>`:this.mode==="orders"?this.orders.render():this.launcher()}
     </div>`
   }
   topology(name:string,linked=true){
@@ -128,9 +131,21 @@ export class Lab implements Panel {
   }
   machine(m:VM){
     const own=m.owner==="human"
+    const p=m.preflight
+    const warnings:Record<string,string>={
+      BitLocker:"BitLocker",LUKS:"LUKS",virtio_driver_not_boot_enabled:"virtio 驱动未启用开机启动",
+      multiple_windows_systems:"发现多个 Windows 系统",no_known_boot_storage_driver:"未确认可引导的存储驱动",
+      verified_logical_copy_required:"需先取得经核验的逻辑盘副本"
+    }
     return h`<header><h2>${m.node}</h2>${badge(m.state==="preview"?"预演中":"方案就绪","green")}</header>
       ${this.topology(this.app.name(m.uri),!!m.linked)}
       <div class="notice">${icon("locked")} ${m.linked?"仅预演，网卡断开。VMX 仅指向非持久写入的链接子盘。":"旧节点未记录配置摘要，请使用新节点生成方案。"}</div>
+      ${p&&h`<h3>只读引导预检</h3>
+        ${keyValues({"分区布局":p.scheme,"来宾架构":p.arch,"判断依据":p.arch_basis==="fallback_default"?"未确认，使用默认架构":p.arch_source||p.arch_basis,
+          "加速候选":p.accelerator,"存储控制器":p.recommended_storage==="unresolved"?"待核对":p.recommended_storage})}
+        ${(p.partial||p.boot_blockers.length>0||p.fstab_hint)&&h`<p class="notice">${[
+          p.partial&&"部分内容未能确认",p.arch_conflict&&"架构证据冲突",...p.boot_blockers.map(k=>warnings[k]||k),
+          p.unlock_required,p.storage_hint,p.fstab_devices?.join("、"),p.fstab_hint].filter(Boolean).join(" · ")}</p>`}`}
       ${keyValues({network:m.network,format:m.format,vmx:m.vmx,overlay:m.overlay,sha256:m.sha256})}
       <div class="row wrap-row">
         ${button("vm-detail","查看启动参数","terminal",m.node,"small")}
@@ -167,7 +182,7 @@ export class Lab implements Panel {
           <div class="row wrap-row">${submit("预览打开指令","eye","")}
             <button type="submit" data-submit="lab-prepare" class="btn">${icon("export")}生成副本与清单</button>
             ${selected.policy==="viewer"&&selected.path&&selected.origin!=="auto"&&h`<button type="submit" data-submit="lab-open" class="btn primary">${icon("open")}打开派生副本</button>`}</div>`:
-          h`<p class="notice">仅传入经校验的临时副本。模板输出登记为 JSON 派生件。</p>
+          h`<p class="notice">仅传入经校验的临时副本。完整输出和 JSON 摘要分别登记在执行工单。</p>
           <code class="readout">${selected.template?.join(" ")}</code>${submit("运行只读模板","play")}`}`}
           </form>
           <hr><h3>本机适配</h3><p class="note">${selected.path||"未配置，使用内置功能"} · ${selected.fallback}</p>
@@ -179,8 +194,14 @@ export class Lab implements Panel {
   }
   async act(a:string,id:string,v:Values){
     const d=this.app
+    if(a.startsWith("lab-order-"))return this.orders.act(a,id,v)
     switch(a){
-      case "lab-mode":this.mode=id;this.filter="";await this.findSources();break
+      case "lab-mode":
+        this.orders.cancel()
+        this.mode=id;this.filter=""
+        if(id==="orders")await this.orders.refresh()
+        else await this.refresh()
+        break
       case "lab-tool":this.launchId=id;this.filter="";await this.findSources();break
       case "lab-search":this.filter=v.filter.trim();await this.findSources();break
       case "lab-reset":this.filter="";await this.findSources();break
@@ -206,6 +227,7 @@ export class Lab implements Panel {
         const args={uri:v.uri,id:tool.id,background:!!v.background}
         const reply=tool.mode==="gui"?await d.api.call("tools.launch",{...args,execute:a==="lab-open",prepare:a==="lab-prepare"}):
           await d.api.call("tools.run",args)
+        if(typeof reply.data.order==="string")this.orders.select(reply.data.order)
         if(reply.data.queued&&typeof reply.data.job==="string"){
           d.processing.selected=reply.data.job
           d.processing.filter=""

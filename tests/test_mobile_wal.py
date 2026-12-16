@@ -286,7 +286,8 @@ class WalTests(unittest.TestCase):
         shm.write_bytes(b"same directory")
         job = service.engine.submit(shm, wait=True)["data"]
         self.assertEqual((job["warnings"], job["related"], job["dependencies"]), (0, 1, 2))
-        self.assertEqual(store.version(), 2)
+        # The withdrawal and the replacement are independently visible to paged readers.
+        self.assertEqual(store.version(), 3)
         self.assertEqual({r["role"] for r in store.runs()[0]["inputs"]}, {"raw_db", "wal", "shm"})
         self.assertEqual(len(store.observations(query="口令")), 2)
         self.assertEqual(self.stamps(), before)
@@ -632,6 +633,7 @@ class MobileStoreTests(unittest.TestCase):
                    self.store.attachments, self.store.unknowns, self.store.relations)
         self.assertTrue(all(len(query()) == 1 for query in current))
         updated = self.register(path, b"another")
+        self.assertEqual(self.store.version(), 2)
         self.assertTrue(all(query() == [] for query in current))
         with self.assertRaises(Fault):
             self.store.publish_run(self.main, files=[wal])
@@ -639,8 +641,10 @@ class MobileStoreTests(unittest.TestCase):
         self.assertNotEqual(run["inputs_sha256"], new["inputs_sha256"])
         self.assertEqual(self.store.runs(), [new])
         self.assertEqual([r["active"] for r in self.store.runs(history=True)], [False, True])
-        self.assertEqual(self.store.version(), 2)
-        decision = self.store.decide(self.main["uri"], "accept", "经核对", expected_version=2)
+        self.assertEqual(self.store.version(), 3)
+        with self.assertRaises(Fault):
+            self.store.decide(self.main["uri"], "accept", "经核对", expected_version=2)
+        decision = self.store.decide(self.main["uri"], "accept", "经核对", expected_version=3)
         self.assertEqual(self.store.decisions(), [decision])
         self.register(self.main["relative"], b"replacement")
         self.assertTrue(all(query() == [] for query in current))

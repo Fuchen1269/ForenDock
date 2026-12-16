@@ -151,7 +151,8 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(first["progress"], 100)
         self.assertEqual(first["stages"].keys(), DAG.keys())
         index = json.loads(self.s.engine.index.path.read_bytes())
-        self.assertEqual(len(index["items"]), first["files"]+2)  # two indexed FAT members
+        self.assertEqual(len(index["items"]), first["files"]+2+22+1)  # FAT, archives and iOS mapping
+        self.assertEqual(len({row["uri"] for row in index["items"]}), len(index["items"]))
         self.assertEqual(self.query("review.list")["items"][0]["status"], "pending")
         second = self.query("case.import", path=str(self.source), wait=True)
         self.assertEqual(second["cached"], first["files"])

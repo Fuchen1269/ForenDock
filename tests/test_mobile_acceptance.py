@@ -329,6 +329,8 @@ class MobilePlatforms(MobileAcceptanceCase):
             self.assertEqual((item["event_type"], item["record_status"]), ("clue", "partial"))
             for attr in ("chat_id", "msg_id", "sender_id", "sender_name"):
                 self.assertIsNone(item.get(attr))
+        matched = hit.pop("hits")
+        self.assertEqual([(m["path"], m["value"]) for m in matched], [(["raw_fields", "body"], "代号 白鹭-09")])
         self.assertEqual(self.rows(), [hit])
         self.assertFalse(self.rows("mobile.history"))
 
@@ -748,12 +750,16 @@ class IndexedMessages(MobileAcceptanceCase):
         conflict, = self.rows(text="原文")
         self.assertEqual((conflict["msg_id"], set(conflict["conflicts"])), ("001", {"body_text", "sent_ts"}))
         self.assertNotIn("body_text", conflict)
+        matches = conflict.pop("hits")
+        self.assertEqual([(m["value"], m["locator"]["json_pointer"]) for m in matches],
+                         [("原文", "/messages/0/text")])
         self.assertEqual(self.rows(msg_id="001"), [conflict])
         self.assertEqual(self.rows(msg_id="01"), [])
         self.assertEqual(self.rows(until="1700000000.000000001"), [])
         target, = self.rows(text="核验")
         self.assertEqual((target["msg_id"], target["body_text"]), ("1", long_text))
         at = "1700000000.000000002"
+        self.assertEqual([m["value"] for m in target.pop("hits")], [long_text])
         self.assertEqual(self.rows(since=at, until=at), [target])
         item, = self.rows(msg_id="10")
         self.assertEqual((item["event_type"], item["record_status"]), ("unparsed_message", "partial"))

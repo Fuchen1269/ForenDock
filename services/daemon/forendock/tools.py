@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,6 +54,8 @@ CATALOG = (
     spec("memory", "yara", "内置文件签名匹配"),
     spec("mobile_reverse", "jadx", "APK 清单与网络地址摘要"),
     spec("mobile_reverse", "apktool", "资源字符串池与 ABX", "-version"),
+    spec("mobile_reverse", "tesseract", "本案图片的局部文字及位置，可在媒体检视器选择本机语言"),
+    spec("mobile_reverse", "ffprobe", "音视频流与容器标签，可在媒体检视器核对", "-version"),
     spec("mobile_reverse", "exiftool", "JPEG / TIFF 定位与拍摄时间", "-ver", metadata=(
         "-json", "-Model", "-DateTimeOriginal", "-GPSLatitude", "-GPSLongitude")),
     spec("mobile_reverse", "adb", "只读离线镜像", "version"),
@@ -102,6 +105,37 @@ class Runner:
                 raise
             return 0, ""
 
+    def media(self,args,*,timeout,out,errors,cwd,check):
+        """Keep text and diagnostics separate. Reap the child even on job cancellation."""
+        deadline = time.monotonic()+timeout
+        check()
+        with subprocess.Popen(args, shell=False, cwd=cwd, stdin=subprocess.DEVNULL,
+                              stdout=out, stderr=errors) as child:
+            try:
+                while True:
+                    check()
+                    if time.monotonic()>deadline:
+                        raise Fault("本地媒体处理超时，任务已终止")
+                    if shutil.disk_usage(cwd).free<128*1024**2:
+                        raise Fault("本地存储空间不足，停止接收媒体输出")
+                    try:
+                        return child.wait(timeout=0.2)
+                    except subprocess.TimeoutExpired:
+                        continue
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                    try:
+                        child.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait(timeout=5)
+
+    def capture(self,args,*,timeout,out,cwd):
+        status = subprocess.run(args, shell=False, timeout=timeout, stdin=subprocess.DEVNULL,
+                                stdout=out, stderr=subprocess.STDOUT, cwd=cwd)
+        return status.returncode
+
     def __call__(self, args: list[str], *, timeout: float) -> tuple[int, str]:
         # A version banner may include a very long help page. Bound memory and time.
         with tempfile.TemporaryFile() as out:
@@ -114,6 +148,7 @@ class Runner:
 class Adapter:
     def __init__(self, tool: Tool, executable: str | None, runner):
         self.tool, self.path, self.runner = tool, executable, runner
+        self.captures = None
 
     @property
     def template(self):
@@ -164,15 +199,38 @@ class Adapter:
             template.extend(["-b", str(sector), "-o", str(start)])
         args = [self.path, *template, str(source)]
         try:
-            code, text = self.runner(args, timeout=15)
-        except (subprocess.TimeoutExpired, OSError):
+            if self.captures is None:
+                code,text = self.runner(args,timeout=15)
+                body = text.encode("utf-8")
+            else:
+                stack,streams = self.captures
+                out = stack.enter_context(tempfile.TemporaryFile(dir=source.parent))
+                if callable(getattr(type(self.runner),"capture",None)):
+                    code = self.runner.capture(args,timeout=15,out=out,cwd=source.parent)
+                else:
+                    code,text = self.runner(args,timeout=15)
+                    out.write(text.encode("utf-8"))
+                if record is not None:
+                    record.update(returncode=code,output_bytes=out.tell())
+                    streams.append((record,out))
+                out.seek(0)
+                body = out.read(65537)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            if record is not None:
+                record["failure"] = type(exc).__name__
             return result("外部工具不可用", {"available": False}, hints=[self.tool.fallback])
-        body = text.encode("utf-8")
-        rows = body[:65536].decode("utf-8", "replace").splitlines() if code == 0 else []
+        prefix = body[:65536]
+        try:
+            rows,replaced = prefix.decode("utf-8").splitlines(),False
+        except UnicodeDecodeError:
+            rows,replaced = prefix.decode("utf-8","replace").splitlines(),True
+        if code:
+            rows = []
         lines = [s[:100] for s in rows[:5] if s.strip()]
         if code == 0 and record is not None:
             record.update(tool=self.tool.id, executable=Path(self.path).name, template=template,
-                          partial=len(body)>65536, lines=rows)
+                          partial=len(body)>65536 or replaced, lines=rows,preview_encoding="utf-8",
+                          preview_replacement=replaced)
         return result("元数据读取完成" if code == 0 else "读取失败",
                       {"available": code == 0, "lines": lines}, hints=[self.tool.fallback])
 

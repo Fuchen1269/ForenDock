@@ -10,15 +10,17 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from ..dependencies import check_rollback_journal, wal_companion
+from ..dependencies import check_rollback_journal, sqlite_companions, wal_companion
 from ..native.database import check_sidecars
 from ..protocol import Fault, encode
-from .formats import parse_json_stream, safe_xml
-from .history import MAX_SCHEMA_BYTES, MAX_SNAPSHOT_ROWS, _Budget, _catalog, _quote, _read_table
-from .observations import Batch, blob
+from . import inference
+from .formats import inspect_plist, parse_json_stream, safe_xml
+from .history import MAX_SNAPSHOT_ROWS, _quote
+from .sample_index import sampled
+from .observations import Batch, blob, portable
 from .sqlite_wal import sqlite_group
 
 SAMPLE = 128
@@ -55,26 +57,6 @@ def _snapshot(path, wal, *, expected=(None, None), check=lambda: None, location=
         raise Fault("模板读取失败或超过 SQLite 快照预算") from exc
 
 
-def _tables(db, select, *, sample=False, check=lambda: None):
-    catalog, complete = _catalog(db)
-    if not complete:
-        raise Fault("普通表清单超过预算")
-    budget = _Budget()
-    metadata = MAX_SCHEMA_BYTES
-    tables = {}
-    for name, info in sorted(catalog.items()):
-        if not select(name):
-            continue
-        check()
-        rows = {}
-        issue = _read_table(db, name, info, rows, 0, SAMPLE if sample else MAX_SNAPSHOT_ROWS, budget)
-        metadata -= len(encode([name, info]))
-        if metadata < 0 or (issue and not sample):
-            raise Fault(f"模板读取不完整，未发布结果 ({issue or 'schema_limit'})")
-        tables[name] = dict(info, rows=list(rows.values()), issue=issue)
-    return tables
-
-
 def _integer(value):
     if type(value) is int:
         return value
@@ -97,12 +79,14 @@ def _key(row, columns):
     # Never infer equality between a text identifier with leading zeros and an integer.
     if None in values:
         return None
-    # The row reader uses flat tagged dictionaries for BLOBs and malformed text.
-    # Reuse immutable scalars rather than repeatedly serializing a large lookup key.
-    return tuple((type(value), tuple(value.items()) if isinstance(value, dict) else value) for value in values)
+    # JSON keeps integer, real, text, BLOB and malformed text distinct.
+    # A deferred pointer is not an ordinary join value.
+    if any(isinstance(v,dict) and ("sqlite_ref" in v or "sqlite_error" in v) for v in values):
+        return None
+    return encode([0.0 if type(v) is float and v==0 else v for v in values])
 
 
-def _foreign_keys(db, name, info, tables):
+def _foreign_keys(db, name, info, samples):
     # Composite constraints count once. A sampled parent cannot prove that a key is absent.
     groups = defaultdict(list)
     for index, (ident, seq, parent, child, target, *_) in enumerate(
@@ -112,7 +96,7 @@ def _foreign_keys(db, name, info, tables):
         groups[ident, parent].append((seq, child, target))
     matched = checked = 0
     for (_, parent), entries in groups.items():
-        target = tables.get(parent)
+        target = samples.tables.get(parent)
         if not target or target["issue"]:
             continue
         pairs = sorted(entries)
@@ -121,7 +105,7 @@ def _foreign_keys(db, name, info, tables):
             right = target["primary_key"]
         if len(left) != len(right) or not set(right) <= set(target["columns"]):
             continue
-        keys = {_key(row, right) for row in target["rows"]}
+        keys = {_key(row, right) for row in samples.rows(parent)}
         for row in info["rows"]:
             if (value := _key(row, left)) is not None:
                 checked += 1
@@ -138,7 +122,7 @@ def decoy_table(name):
     return bool(re.search(r"(?:^|[\W_])(?:metrics?|logs?|audits?)(?:$|[\W_0-9])", words))
 
 
-def discover_candidate_tables(db_path, wal_path=None):
+def discover_candidate_tables(db_path, wal_path=None, *, check=lambda:None, progress=None):
     """Describe at most 128 rows per ordinary table for manual review.
 
     Count a row once if any string has 32+ characters or a Unix timestamp
@@ -146,10 +130,13 @@ def discover_candidate_tables(db_path, wal_path=None):
     samples only. Discovery never creates a message.
     """
     candidates = []
-    with _snapshot(db_path, wal_path) as db:
-        tables = _tables(db, lambda _: True, sample=True)
-        for name, info in tables.items():
-            rows = info["rows"]
+    with _snapshot(db_path, wal_path, check=check) as db, sampled(db,SAMPLE,_key,check,progress) as samples:
+        for point,name in enumerate(samples.names):
+            check()
+            if progress and point%16==0:
+                progress(point,len(samples.names),"profile")
+            rows = samples.rows(name)
+            info = dict(samples.tables[name], rows=rows)
             columns = info["columns"]
             ids = info["primary_key"] or [c for c in columns if c.lower() in
                                            {"id", "mid", "msg_id", "message_id", "msgid"}][:1]
@@ -169,7 +156,10 @@ def discover_candidate_tables(db_path, wal_path=None):
                 timestamp_ratio=len(times) / count if count else None,
                 timestamp_range=[min(times), max(times)] if times else None,
                 long_text_ratio=long_text / count if count else None,
-                **_foreign_keys(db, name, info, tables)))
+                **inference.profiles(info, *samples.overlaps(name,rows,_key,check)),
+                **_foreign_keys(db, name, info, samples)))
+        if progress:
+            progress(len(candidates),len(candidates),"profile")
     return candidates
 
 
@@ -194,7 +184,23 @@ def _identifier(name):
     return name
 
 
+def _literal(name):
+    # Equal to a catalog entry, never interpolated as an expression.
+    if not isinstance(name, str) or "\0" in name or len(name)>16*1024:
+        raise Fault("精确名称应为不含 NUL 的表名或列名")
+    return name
+
+
+def _selector(rule):
+    if "table_name" in rule:
+        return re.compile(re.escape(_literal(rule["table_name"])))
+    return _pattern(rule["table_pattern"])
+
+
 def _ref(value, default=None):
+    if isinstance(value,dict) and set(value) in ({"column"},{"column","table"}):
+        table = _literal(value["table"]) if "table" in value else default
+        return table, _literal(value["column"])
     if not isinstance(value, str):
         raise Fault("列引用应为表名.列名或列名")
     table, separator, column = value.partition(".")
@@ -204,13 +210,15 @@ def _ref(value, default=None):
 def _path(kind, path):
     if not isinstance(path, str) or not 1 <= len(path) <= 512:
         raise Fault("路径必须为受限字符串")
+    if kind == "protobuf_path":
+        return inference.protobuf_path(path)
     if kind == "json_path" and path.startswith("$."):
         if not re.fullmatch(r"\$(?:\.[\w-]+|\[[0-9]{1,6}\])+", path):
             raise Fault("JSON 路径不允许表达式")
         parts = re.findall(r"[\w-]+", path)
     elif path.startswith("/"):
         parts = path[1:].split("/")
-        if kind == "json_path":
+        if kind in {"json_path", "plist_path"}:
             if re.search(r"~(?![01])", path):
                 raise Fault("JSON Pointer 转义无效")
             parts = [p.replace("~1", "/").replace("~0", "~") for p in parts]
@@ -236,20 +244,26 @@ def _columns(rule):
 
 
 def _spec(spec):
-    if isinstance(spec, str):
+    if isinstance(spec, str) or isinstance(spec,dict) and set(spec) in ({"column"},{"column","table"}):
         return _ref(spec), None, None
-    if not isinstance(spec, dict) or set(spec) not in ({"column", "json_path"}, {"column", "xml_path"}):
+    paths = {"json_path", "xml_path", "plist_path", "protobuf_path"}
+    if not isinstance(spec, dict) or len(spec) != 2 or "column" not in spec or not paths.intersection(spec):
         raise Fault("字段仅支持列名或单一路径提取")
-    kind = "json_path" if "json_path" in spec else "xml_path"
+    kind = next(iter(paths.intersection(spec)))
     return _ref(spec["column"]), kind, _path(kind, spec[kind])
 
 
 def validate_template(template):
     """Reject executable expressions, forward references and undeclared options."""
-    required = {"name", "version", "columns", "table_pattern"}
+    required = {"name", "version", "columns"}
+    selectors = {"table_pattern", "table_name"}
     if (not isinstance(template, dict) or not required <= template.keys()
-            or template.keys() - required - {"joins", "time_scale", "optional_columns"}):
+            or len(template.keys() & selectors) != 1
+            or template.keys() - required - selectors - {"joins", "time_scale", "optional_columns", "schema_sha256"}):
         raise Fault("模板结构不完整或含未知选项")
+    if "schema_sha256" in template and (not isinstance(template["schema_sha256"], str)
+                                         or not re.fullmatch("[a-f0-9]{64}", template["schema_sha256"])):
+        raise Fault("模板表结构摘要无效")
     version = template["version"]
     if (not isinstance(template["name"], str) or not re.fullmatch(r"[^\x00-\x1f]{1,80}", template["name"])
             or not (type(version) is int and 1 <= version <= 2**31-1 or
@@ -265,12 +279,12 @@ def validate_template(template):
     if (not isinstance(optional, list) or len(optional) > len(columns)
             or any(not isinstance(f, str) or f not in columns for f in optional)):
         raise Fault("可选列应声明已映射字段")
-    pattern = _pattern(template["table_pattern"])
+    pattern = _selector(template)
     available = {"base"}
     for join in joins:
         if not isinstance(join, dict) or set(join) != {"table", "left", "right"}:
             raise Fault("关联必须明确目标表与两侧列")
-        target = _identifier(join["table"])
+        target = _literal(join["table"])
         source, _ = _ref(join["left"], "base")
         right, _ = _ref(join["right"], target)
         if (target in available or target == source or right != target
@@ -290,15 +304,17 @@ def validate_template(template):
     return template
 
 
-def _extract(value, kind, parts):
+def _extract(value, kind, parts, location):
     if not kind or value is None:
         return value
     data = value.encode() if isinstance(value, str) else blob(value)
     if not data or len(data) > 65536:
         raise Fault("嵌套字段为空、类型不符或超过 64 KiB")
-    if kind == "json_path":
-        parsed = parse_json_stream(data)
-        if parsed["format"] != "json":
+    if kind == "protobuf_path":
+        return inference.wire_value(data, parts, location)
+    if kind in {"json_path", "plist_path"}:
+        parsed = inspect_plist(data) if kind == "plist_path" else parse_json_stream(data)
+        if kind == "json_path" and parsed["format"] != "json":
             raise Fault("字段不是单个 JSON 文档")
         current = parsed["document"]
         for part in parts:
@@ -308,7 +324,9 @@ def _extract(value, kind, parts):
                   and int(part) < len(current)):
                 current = current[int(part)]
             else:
-                raise Fault("JSON 路径未命中")
+                raise Fault("嵌套路径未命中")
+        if kind == "plist_path":
+            current = portable(current)
         # Unpaired surrogate escapes cannot be round-tripped through UTF-8.
         try:
             encode(current)
@@ -356,7 +374,10 @@ def _emit(batch, rule, base, captures, linked, specs):
             problems.append(dict(reason="missing_column", field=field, source=pos))
         elif row:
             try:
-                value = _extract(row.values[column], kind, parts)
+                original = row.values[column]
+                if isinstance(original,dict) and ("sqlite_ref" in original or "sqlite_error" in original):
+                    raise Fault("该列需从原始字节独立复读")
+                value = _extract(original, kind, parts, pos)
                 if field == "sent_ts" and value is not None:
                     number = _integer(value)
                     if number is None:
@@ -416,37 +437,63 @@ def _join(links, result, base, linked, depth=0):
                            value=source.values[column], matches=len(matches),
                            targets=[_locate(join["table"], row) for row in matches[:2]])
             _diagnostic(result, kind, example)
-    for row in matches or (None,):
-        yield from _join(links, result, base, {**linked, join["table"]: row}, depth+1)
+    if len(matches) > 1:
+        # Keep the ambiguity and potential fan-out, never select a parent or multiply the preview.
+        result["joined_count"] += len(matches)-1
+    unique = matches[0] if len(matches) == 1 else None
+    yield from _join(links, result, base, {**linked, join["table"]: unique}, depth+1)
 
 
-def _run(db, rule, batch, preview):
-    pattern = _pattern(rule["table_pattern"])
+def _run(db,rule,batch,preview,progress=None):
+    with ExitStack() as cleanup:
+        return _project(db,rule,batch,preview,cleanup,progress)
+
+
+def _project(db,rule,batch,preview,cleanup,progress):
+    from . import custom_stream
+    pattern = _selector(rule)
+    segmented=isinstance(batch,custom_stream.TemplateBatch)
     joins = rule.get("joins", [])
     targets = {j["table"] for j in joins}
-    tables = _tables(db, lambda name: name in targets or pattern.fullmatch(name), check=batch.check)
+    tables = custom_stream.catalog(db,lambda name:name in targets or pattern.fullmatch(name))
     bases = [name for name in tables if pattern.fullmatch(name)]
     if targets.intersection(bases):
         raise Fault("基表与联表目标不能重名")
     result = dict(_remaining=OUTPUT_BYTES, matched_tables=bases, missing_tables=sorted(targets - tables.keys()),
                   missing_columns=[],
-                  base_count=0, joined_count=0, counterexamples=[], orphan_fks=[], orphan_count=0)
+                  base_count=0, joined_count=0, projected_count=0, schema_mismatches=[],
+                  counterexamples=[], orphan_fks=[], orphan_count=0)
     specs = [(field, _spec(spec)) for field, spec in _columns(rule)]
     links = []
+    visited=0
+    if progress:
+        total=sum(db.execute(f"SELECT count(*) FROM main.{_quote(name)}").fetchone()[0] for name in tables)
+        progress(0,total,"index")
     for join in joins:
         target, column = _ref(join["right"], join["table"])
-        index = defaultdict(list)
+        index=custom_stream.Lookup()
+        cleanup.callback(index.file.db.close)
         if target in tables and column in tables[target]["columns"]:
-            for row in tables[target]["rows"]:
-                if (value := _key(row, [column])) is not None:
-                    index[value].append(row)
+            linked_rows=custom_stream.rows(db,target,tables[target],batch.check)
+            cleanup.callback(linked_rows.close)
+            for row in linked_rows:
+                index.add(_key(row,[column]),row)
+                visited+=1
+                if progress and visited%512==0:
+                    progress(visited,total,"index")
         links.append((join, index))
     required = [(_ref(j["left"]), "join") for j in joins]
     required.extend((_ref(j["right"], j["table"]), "join") for j in joins)
     required.extend((ref, field) for field, (ref, _, _) in specs)
     original_account = batch.context["account_id"]
+    if progress:
+        progress(visited,total,"preview" if preview else "map")
     for base in bases:
         blocked = bool(result["missing_tables"])
+        if rule.get("schema_sha256") and rule["schema_sha256"] != inference.schema_id(tables[base]):
+            result["schema_mismatches"].append(dict(table=base, expected=rule["schema_sha256"],
+                                                    actual=inference.schema_id(tables[base])))
+            blocked = True
         for (table, column), field in required:
             source = base if table in (None, "base") else table
             if source not in {base, *targets} or source not in tables or column not in tables[source]["columns"]:
@@ -454,30 +501,48 @@ def _run(db, rule, batch, preview):
                 detail = dict(table=source, column=column, field=field, optional=optional)
                 _diagnostic(result, "missing_columns", detail)
                 blocked |= not optional
-        rows = tables[base]["rows"]
-        result["base_count"] += len(rows)
         if blocked:
+            result["base_count"]+=db.execute(f"SELECT count(*) FROM main.{_quote(base)}").fetchone()[0]
             continue
+        if segmented and len(bases)==1:
+            batch.resume(base,custom_stream.Counters(result))
+        position=batch.position(base) if segmented else {}
+        rows=custom_stream.rows(db,base,tables[base],batch.check,position)
+        cleanup.callback(rows.close)
         captures = pattern.fullmatch(base).groupdict()
         batch.context["account_id"] = captures.get("account", original_account)
         for row in rows:
-            batch.check()
+            result["base_count"]+=1
+            if progress and result["base_count"]%512==0:
+                progress(visited+result["base_count"],total,"preview" if preview else "map")
             for linked in _join(links, result, base, {base: row}):
                 result["joined_count"] += 1
-                if result["joined_count"] > MAX_SNAPSHOT_ROWS:
-                    raise Fault("联表膨胀超过行数预算")
+                result["projected_count"] += 1
+                if not preview and not segmented and result["projected_count"]>MAX_SNAPSHOT_ROWS:
+                    raise Fault("独立内存结果超出工作预算，请用已登记案件模板分段重算")
                 if not preview and result["counterexamples"]:
                     raise Fault("联表出现一对多膨胀，请先核对反例")
                 if not preview or len(batch.observations) < PREVIEW:
                     _emit(batch, rule, base, captures, linked, specs)
+            if segmented:
+                batch.step(dict(table=base,line=row.line,rowid=row.rowid))
+    if segmented:
+        batch.flush()
+    if progress:
+        progress(visited+result["base_count"],total,"verify")
     result["join_inflation"] = bool(result["counterexamples"])
     result["can_apply"] = bool(bases and not result["missing_tables"] and not result["join_inflation"]
+                               and not result["schema_mismatches"]
                                and all(m["optional"] for m in result["missing_columns"]))
     del result["_remaining"]
     if len(bases) != 1:
         batch.context["account_id"] = original_account
+    if not preview and result["schema_mismatches"]:
+        raise Fault("模板基表结构已变化，请核对字段和主键")
     if not preview and not result["can_apply"]:
         raise Fault("模板未命中或缺少必需表列，请核对预览")
+    if segmented:
+        custom_stream.record_coverage(db, batch, set(bases), targets)
     batch.summary.update(result, template_name=rule["name"], template_version=rule["version"])
     if preview:
         return dict(result, rows=batch.observations)
@@ -517,35 +582,58 @@ def rollback_template(store, name, version, expected_version):
     raise Fault("找不到可恢复的模板版本")
 
 
-def rerun_template(store, node, name, *, files=(), check=None):
+def rerun_template(store, node, name, *, files=(), check=None, expected_version=None):
     """Apply exactly one approved revision to one registered group, then atomically publish it."""
     check = check or (lambda: None)
     revisions = store.templates(name)
     if not revisions or not revisions[0]["active"]:
         raise Fault("模板尚未启用")
     revision = revisions[0]
+    staged=prepare(store,node,revision,files,check)
+    with store.ws.transaction():
+        if store.templates(name)!=revisions:
+            raise Fault("重算期间模板已变更")
+        if expected_version is not None and store.version()!=expected_version:
+            raise Fault("重算期间研判版本已变化，未发布结果")
+        return publish(store,staged)
+
+
+def prepare(store,node,revision,files,check,progress=None):
+    name=revision["name"]
+    if not revision["active"]:
+        raise Fault("模板尚未启用")
     rule = validate_template(revision["rule"])
     if rule["name"] != name:
         raise Fault("模板名称与登记不符")
     main = store._current_node(node)
+    generation = store.ws.get("mobile_generation", main["uri"], 0)
     path = store.ws.resolve(main["uri"])
     companions = [store._current_node(item) for item in files]
+    with store.ws.lock:
+        sides = sqlite_companions(store.ws, main)
+    if any(n["size"] and n["relative"].endswith("-journal") for n in sides):
+        raise Fault("已登记非空回滚日志，无法确认一致快照")
     wal = wal_companion(main, companions)
     wal_path = store.ws.resolve(wal["uri"]) if wal else None
     expected = main["sha256"], wal["sha256"] if wal else None
-    batch = Batch(main, companions, check=check)
+    from . import custom_stream
+    batch = custom_stream.TemplateBatch(store,main,companions,revision,check,generation,sides)
     location = {}
     with _snapshot(path, wal_path, expected=expected, check=check, location=location) as db:
         if wal and location:
             batch.context["wal_snapshot"] = dict(wal_uri=wal["uri"], **location)
-        output = _run(db, rule, batch, False)
-    with store.ws.transaction():
-        if store.templates(name) != revisions:
-            raise Fault("重算期间模板已变更")
-        output["summary"]["template_revision"] = revision["version"]
-        referenced = {attachment["mapped_uri"] for attachment in output["attachments"]}
-        inputs = [ref for ref in companions if ref == wal or ref["uri"] in referenced]
-        return store.publish_run(main, files=inputs, check=check,
-                                 parser_version=f"custom-2/{revision['version']}",
-                                 **{key: output[key] for key in ("observations", "field_values", "attachments",
-                                                                "unknowns", "relations", "context", "summary")})
+        output = _run(db, rule, batch, False,progress)
+    output["summary"]["template_revision"]=revision["version"]
+    referenced=batch.references(output)
+    referenced.update(n["uri"] for n in sides)
+    inputs=[ref for ref in companions if ref["uri"] in referenced]
+    payload={k:output[k] for k in ("observations","field_values","attachments","unknowns","relations",
+                                   "context","summary","prepared") if k in output}
+    return (batch,inputs,payload)
+
+
+def publish(store,staged):
+    batch,inputs,payload=staged
+    revision=payload["summary"]["template_revision"]
+    return store.publish_run(batch.node,files=inputs,check=batch.check,generation=batch.generation,
+                             parser_version=f"custom-4/{revision}",inputs_sha256=batch.digest,**payload)

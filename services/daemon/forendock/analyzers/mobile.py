@@ -1,23 +1,20 @@
 """Android, iOS and HarmonyOS metadata and SQLite residual record candidates."""
 from __future__ import annotations
 
-import io
-import re
-import zipfile
-from collections import Counter
 from copy import copy
 from functools import partial
+from itertools import chain
 from pathlib import PurePosixPath
 
-from ..dependencies import check_rollback_journal, wal_companion
-from ..mobile import apps, ios_harmony
-from ..mobile.formats import parse_json_stream, safe_xml
+from ..dependencies import check_rollback_journal, check_sqlite_inputs, wal_companion
+from ..mobile import android_files, apps, ios_harmony
+from ..mobile import harmony, kv, structures
+from ..mobile.harmony import json5_object
 from ..mobile.history import snapshot_schema
 from ..mobile.observations import Batch, observation
 from ..mobile.pages import MAX_PAGES, MAX_ROWS, leaf_candidates, record, residuals, varint
-from ..mobile.sqlite_wal import materialize_wal_snapshot, scan_group, sqlite_group, wal_records
+from ..mobile.sqlite_wal import scan_group, sqlite_group, wal_records
 from ..mobile.store import MobileStore
-from ..native.archives import safe_path, zip_preflight
 from ..native.database import check_sidecars
 from ..native.members import verified_stream
 from ..protocol import Fault
@@ -25,97 +22,16 @@ from ..protocol import Fault
 TRACK = "mobile"
 
 
-def json5_object(raw):
-    """A conservative JSON5 subset for module.json5, never evaluated as code."""
-    text = raw.decode("utf-8-sig")
-    token = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|//[^\n]*|/\*.*?\*/''', re.S)
-    strings = []
-
-    def hold(match):
-        value = match[0]
-        if value[0] == "/":
-            return " "
-        if value[0] == "'":
-            value = '"' + value[1:-1].replace("\\'", "'").replace('"', '\\"') + '"'
-        strings.append(value)
-        return "\x00" + str(len(strings)-1) + "\x00"
-
-    if "\x00" in text:
-        raise Fault("JSON5 含非法空字符")
-    stripped = token.sub(hold, text)
-    stripped = re.sub(r"([,{]\s*)([a-zA-Z_$][\w$]*)(\s*:)", r'\1"\2"\3', stripped)
-    stripped = re.sub(r",(\s*[\]}])", r"\1", stripped)
-    clean = re.sub(r"\x00(\d+)\x00", lambda m: strings[int(m[1])], stripped)
-    data = parse_json_stream(clean.encode())["document"]
-    if not isinstance(data, dict):
-        raise Fault("需要 JSON 对象")
-    return data
-
-
-def harmony(ctx, batch):
-    samples = Counter()
-
-    def sample(kind, data):
-        # The full set is indexed by member and record in the same batch.
-        if samples[kind] < 3:
-            ctx.add(TRACK, kind, data)
-        samples[kind] += 1
-
-    with verified_stream(ctx.ws, ctx.node, ctx.check) as f:
-        zip_preflight(f)
-        remaining = 16*1024**2
-        with zipfile.ZipFile(f) as z:
-            if len(z.infolist()) > 256:
-                batch.summary["partial"] = True
-            for i, entry in enumerate(z.infolist()[:256]):
-                ctx.check()
-                member = entry.filename
-                name = PurePosixPath(member).name
-                if entry.is_dir() or not (name in ("module.json5", "module.json", "pack.info")
-                                           or name.endswith((".rdb", ".db", ".json", ".jsonl"))
-                                           or "preferences" in PurePosixPath(member).parts):
-                    continue
-                if (entry.flag_bits & 1 or not safe_path(member) or entry.orig_filename != member
-                        or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
-                        or entry.file_size > min(remaining, 4*1024**2, 200*max(1, entry.compress_size))):
-                    batch.summary["partial"] = True
-                    continue
-                remaining -= entry.file_size
-                batch.origin = dict(member=member, member_index=i)
-                raw = z.read(entry)
-                if name in ("module.json5", "module.json", "pack.info"):
-                    doc = json5_object(raw)
-                    summary = doc.get("summary")
-                    details = doc.get("module", summary.get("app") if isinstance(summary, dict) else {})
-                    if not isinstance(details, dict):
-                        details = {}
-                    data = {k: details[k] for k in ("name", "type", "bundleName", "deviceTypes", "mainElement")
-                            if k in details}
-                    batch.add("harmony", {}, doc, event_type="module", source_kind="package")
-                    sample("harmony_module", dict(data, file=member))
-                elif name.endswith((".rdb", ".db")) and raw.startswith(b"SQLite format 3\0"):
-                    derived = ctx.ws.derive(ctx.node["uri"], f"arkdata-{i}.rdb", lambda o: o.write(raw),
-                                            "sqlite", metadata={"member": member})
-                    batch.origin["derived"] = derived["uri"]
-                    with materialize_wal_snapshot(ctx.ws.resolve(derived["uri"]), None) as db:
-                        info = snapshot_schema(db)
-                        apps.read_database(batch, db, harmony=True)
-                    sample("arkdata", dict(info, derived=derived["uri"], member=member))
-                elif "preferences" in PurePosixPath(member).parts and name.endswith(".xml"):
-                    fields = ios_harmony.preferences(batch, raw)
-                    sample("harmony_preferences", {"file": member, "fields": fields[:40]})
-                elif name.endswith((".json", ".jsonl")) and (
-                        name.startswith("backup_info") or {"kv", "kvstore", "el1", "el2"} & set(PurePosixPath(member).parts)):
-                    ios_harmony.harmony_json(batch, io.BytesIO(raw), name.startswith("backup_info"))
-
-
 def _publish(ctx, batch, *, history=(), wal_summary=None):
     """Submit one atomic run, including P1 history and the current P2 projection."""
     from . import VERSION
 
+    stage_history = wal_summary is not None and hasattr(batch,"stage_history")
+    if stage_history:
+        batch.flush()
     result = batch.result()
     summary = result["summary"]
-    if not (batch.observations or history or wal_summary or batch.summary):
+    if not (batch.ordinal or history or wal_summary or batch.summary):
         return
     if "plist_counts" in summary:
         ctx.add(TRACK, "plist_typed_summary", {"counts": summary["plist_counts"], "format": summary["plist_format"]})
@@ -123,7 +39,7 @@ def _publish(ctx, batch, *, history=(), wal_summary=None):
         ctx.add(TRACK, "ios_photos_summary", summary["photos"])
     elif batch.context["platform"] == "harmony":
         ctx.add(TRACK, "harmony_kv_summary", {"events": summary["events"]})
-    elif batch.observations:
+    elif batch.ordinal:
         keys = ("primary_count", "fts_count", "fts_supplemental_count", "deduplicated_count", "top_level_count",
                 "expanded_child_count", "category_counts", "observation_count", "families", "events", "partial")
         ctx.add(TRACK, "mobile_app_summary", {k: summary[k] for k in keys if k in summary})
@@ -131,7 +47,7 @@ def _publish(ctx, batch, *, history=(), wal_summary=None):
         ctx.add(TRACK, "mobile_unknown_queue", {"queues": summary["queues"]})
     if batch.context["app_family"] == "ios_backup":
         # Keep the legacy question/search sample. Full mappings are in MobileStore.
-        for line, item in enumerate(batch.observations[:3], 1):
+        for line, item in enumerate(getattr(batch,"first_rows",[]) or batch.observations[:3], 1):
             fields = item["fields"]
             ctx.add(TRACK, "ios_file", {k: v for k, v in fields.items() if k != "metadata"}, line=line)
     if wal_summary:
@@ -139,12 +55,27 @@ def _publish(ctx, batch, *, history=(), wal_summary=None):
         partial_read = summary.get("partial", False)
         summary.update(wal_summary)
         summary["partial"] |= partial_read
+    if summary.get("recovery", {}).get("partial"):
+        summary["partial"] = True
+    rows = _archive(batch,history,wal_summary)
+    if stage_history:
+        batch.stage_history(result,rows)
+    else:
+        result["observations"] = list(rows) if result.get("prepared") else [*rows,*batch.observations]
+    ctx.on_publish.append(partial(MobileStore(ctx.ws).publish_run, ctx.node, files=ctx.files,
+                                  parser_version=getattr(ctx, "parser_version", VERSION),
+                                  check=ctx.check, generation=ctx.generation, **result))
+    if hasattr(batch,"history_checkpoint"):
+        ctx.on_publish.append(batch.history_checkpoint.released)
+
+
+def _archive(batch, history, wal_summary):
     # Keep P1's top-level row, diff and offsets available for history readers.
     # Residual previews are capped independently of the records saved here.
-    archived = []
     for i, record in enumerate(history):
         committed = record.get("tier") == "committed_wal_history"
-        loc = {k: record[k] for k in ("table", "key", "commit_index", "first_frame", "commit_frame", "page", "byte_range",
+        loc = {k: record[k] for k in ("table", "key", "line", "rowid", "row_commit", "commit_index", "first_frame",
+                                      "commit_frame", "page", "byte_range",
                                       "byte_ranges", "region", "offset", "frame") if k in record}
         if wal_summary and record["region"].startswith("wal_"):
             loc["wal_uri"] = wal_summary["wal_uri"]
@@ -154,15 +85,14 @@ def _publish(ctx, batch, *, history=(), wal_summary=None):
                            source_kind="wal_history" if committed else "page_residual",
                            version_tag=f"commit:{record['commit_index']}" if committed else "fragment",
                            record_status="historical" if committed else "candidate")
-        archived.append({**item, **record})
-    result["observations"] = [*archived, *batch.observations]
-    ctx.on_publish.append(partial(MobileStore(ctx.ws).publish_run, ctx.node, files=ctx.files,
-                                  parser_version=VERSION, check=ctx.check, **result))
+        if committed and str(record.get("table","")).lower()=="zasset":
+            ios_harmony.asset_history(item,batch.context)
+        yield {**item, **record}
 
 
 def _emit_pages(ctx, info, wal=None):
     candidates = info.pop("candidates")
-    ctx.add(TRACK, "sqlite_pages", dict(info, candidates=len(candidates)))
+    ctx.add(TRACK, "sqlite_pages", dict(info, candidates=len(candidates), sample_count=min(3, len(candidates))))
     for item in candidates[:3]:
         offset = item.get("offset", 0)
         if wal and item["region"].startswith("wal_"):
@@ -172,21 +102,33 @@ def _emit_pages(ctx, info, wal=None):
     return candidates
 
 
-def _wal_history(ctx, group, wal):
-    history = group.replay()
-    pages = scan_group(group, history)
+def _wal_history(ctx, batch, group, wal):
+    from ..mobile.history_catalog import collect
+    from ..mobile.wal_resume import ReplayCursor
+    checkpoint = ReplayCursor(batch) if hasattr(batch,"slot") and len(group.info["commits"])>=16 else None
+    history = group.replay(checkpoint=checkpoint)
+    if checkpoint:
+        batch.history_checkpoint = checkpoint
+    catalogs = collect(batch,history)
+    # The physical preview budget is independent of the complete logical event stream.
+    pages = scan_group(group, dict(group.info,events=[]))
     summary = {k: history[k] for k in ("db_sha256", "wal_sha256", "wal_status", "verified_commit",
                                       "first_comparable_commit", "replayed_commits", "partial")}
-    summary.update(wal_uri=wal["uri"], commits=len(history["commits"]), frames=len(history["frames"]),
-                   events=len(history["events"]), unverified_frames=sum(
-                       not frame["verified_commit"] for frame in history["frames"]))
+    summary.update(wal_partial=group.info["partial"], window_count=len(history["windows"]), unreplayed=history["unreplayed"],
+                   events_truncated=history["events_truncated"], wal_uri=wal["uri"], commits=len(history["commits"]), frames=len(history["frames"]),
+                   events=len(history["events"]), unverified_frames=history.get("unverified_frames",0))
+    if checkpoint:
+        summary["resumed_through_commit"] = checkpoint.resumed
     ctx.add(TRACK, "sqlite_wal_history", summary)
     candidates = _emit_pages(ctx, pages, wal)
-    physical = [r for r in candidates if r["tier"] != "committed_wal_history"]
-    return history["events"] + physical, dict(summary, snapshots=history["snapshots"], boundaries=history["commits"])
+    for item in history["events"][:3]:
+        ctx.add(TRACK,"residual",dict(item,wal_uri=wal["uri"]))
+    return chain(history["events"], candidates), dict(summary,recovery=pages,**catalogs)
 
 
 def _database(ctx, batch, on_snapshot, scan_pages):
+    with ctx.ws.lock:
+        check_sqlite_inputs(ctx.ws, ctx.node, ctx.files)
     wal = wal_companion(ctx.node, ctx.files)
     verify = check_rollback_journal if wal else check_sidecars
     verify(ctx.path)
@@ -195,57 +137,76 @@ def _database(ctx, batch, on_snapshot, scan_pages):
     history, summary = [], None
     with sqlite_group(ctx.path, wal_path, expected=expected, check=ctx.check) as group:
         if wal:
-            history, summary = _wal_history(ctx, group, wal)
+            history, summary = _wal_history(ctx, batch, group, wal)
+            if group.info["partial"]:
+                summary["snapshot_error"] = group.info["wal_status"]
         elif scan_pages:
-            pages = residuals(group.db, group.size, schema=group.schema, check=ctx.check)
+            pages = scan_group(group, dict(group.info, events=[]), max_rows=100)
             history = _emit_pages(ctx, pages)
+            batch.summary["recovery"] = pages
         # Never present a verified prefix of a damaged WAL as a current chat.
         if not group.info["partial"]:
             group.advance(len(group.info["commits"]))
             if wal and group.index:
-                batch.context["wal_snapshot"] = dict(wal_uri=wal["uri"], **group.commit_location(group.index))
+                batch.context["wal_snapshot"] = dict(wal_uri=wal["uri"], commit_index=group.index,
+                                                     **group.commit_location(group.index))
+            batch.reserved = 0 if wal else len(history)
             with group.connection() as db:
                 info = snapshot_schema(db)
                 ctx.add("server", "database", info)
                 if ctx.node["name"].lower().endswith(".rdb"):
-                    ctx.add(TRACK, "arkdata", info)
-                apps.read_database(batch, db)
+                    ctx.add(TRACK, "arkdata", dict(info, derived=ctx.node["uri"], member=ctx.node["relative"])
+                            if ctx.node.get("source") else info)
+                try:
+                    batch.defer_manifest = True
+                    apps.read_database(batch, db)
+                finally:
+                    ctx.coverage = getattr(batch, "coverage", {})
+                    ctx.coverage["snapshot"] = batch.context.get("wal_snapshot")
             if on_snapshot:
                 snapshot = copy(ctx)
                 snapshot.path = group.path
                 on_snapshot(snapshot)
     verify(ctx.path)
+    if hasattr(batch, "manifest_entries"):
+        from ..mobile.ios_backup import dispatch
+        dispatch(ctx, batch)
     _publish(ctx, batch, history=history, wal_summary=summary)
 
 
 def analyze(ctx, *, on_snapshot=None):
     name, kind = ctx.node["name"].lower(), ctx.node["kind"]
     rel = ctx.node["relative"].lower()
-    batch = Batch(ctx.node, ctx.files, ctx.check)
+    from ..mobile.streaming import StreamBatch
+    batch = StreamBatch(ctx) if hasattr(ctx,"parse_key") else Batch(ctx.node, ctx.files, ctx.check)
+    if binding := ctx.ws.get("ios_binding", ctx.node["uri"]):
+        from ..mobile.context import classify_source
+        batch.context["backup_mapping"] = binding
+        batch.context["platform"] = "ios"
+        manifest = classify_source(ctx.ws.node(binding["manifest_uri"]))
+        for key in ("device","user_space"):
+            if batch.context[key]=="unknown":
+                batch.context[key] = manifest[key]
+        batch.origin = dict(manifest_uri=binding["manifest_uri"], payload_uri=binding["payload_uri"],
+                            file_id=binding["file_id"], logical_path=ctx.node["relative"])
+    harmony.configure(ctx,batch)
     chat = "chat" in name or "message" in name or "mobile/" in rel or name.endswith(".rdb")
+    if getattr(ctx, "manifest_payload", False):
+        ctx.coverage = {"catalog_complete": False, "dispatch": "awaiting_manifest"}
+        ctx.add(TRACK, "backup_payload", {"file_id": name, "status": "awaiting_manifest"})
+        return
     if kind == "sqlite":
         _database(ctx, batch, on_snapshot, chat and name != "manifest.db")
         return
-    if name == "build.prop":
-        props = {}
-        for line in ctx.head.decode("utf8", "replace").splitlines():
-            k, _, v = line.partition("=")
-            if k.startswith(("ro.product.", "ro.build.version.", "ro.build.fingerprint", "persist.sys.timezone")):
-                props[k] = v[:200]
-        ctx.add(TRACK, "android_build", props)
-    if name == "packages.xml" and kind != "abx":
-        root = safe_xml(ctx.read(2**20))
-        for element in root.findall("package")[:500]:
-            ctx.add(TRACK, "android_package", {k: element.attrib[k] for k in
-                                              ("name", "version", "codePath", "ft", "it", "ut", "userId")
-                                              if k in element.attrib})
-    if "dropbox/" in rel and (match := re.match(r"system_(boot|restart)@(\d{13})", name)):
-        ctx.add(TRACK, "android_boot", {"epoch_ms": match[2], "event": match[1]})
-    if name.endswith((".hap", ".app")) and kind == "zip":
-        harmony(ctx, batch)
+    if kv.decode(ctx,batch) or structures.inspect_file(ctx,batch) or android_files.analyze(ctx,batch):
+        _publish(ctx,batch)
+        return
+    if kind=="zip" and harmony.archive(ctx,batch):
+        _publish(ctx,batch)
+        return
     elif chat and name.endswith("-wal"):
         with verified_stream(ctx.ws, ctx.node, ctx.check) as stream:
-            info = wal_records(stream)
+            info = wal_records(stream, ctx.check)
             info["scope"] = "standalone_wal"
         candidates = _emit_pages(ctx, info)
         # A paired WAL is already handled by the database's verified group.
@@ -261,9 +222,11 @@ def analyze(ctx, *, on_snapshot=None):
             batch.summary.update(info)
             _publish(ctx, batch, history=candidates)
         return
-    elif file_kind := apps.file_kind(ctx.node, batch.context):
+    elif file_kind := apps.file_kind(ctx.node, batch.context, ctx.head):
         with verified_stream(ctx.ws, ctx.node, ctx.check) as stream:
             doc = apps.read_file(batch, stream, file_kind)
+        if file_kind=="preferences" and doc is not None:
+            ctx.add(TRACK,"harmony_preferences",{"file":ctx.node["relative"],"fields":doc[:40],"total_keys":len(doc)})
         if name in {"info.plist", "manifest.plist"} and isinstance(doc, dict):
             fields = ("Device Name", "Product Type", "Product Version", "IsEncrypted",
                       "Last Backup Date", "Version", "Build Version")

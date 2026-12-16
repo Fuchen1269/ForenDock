@@ -72,6 +72,8 @@ class TLReader:
         self.data = data
         self.pos = 0
         self.items_left = MAX_ITEMS
+        self.spans = {}
+        self.constructors = {}
         # Repeated overlapping UTF-16 entity spans could otherwise expand a
         # small blob into gigabytes, even with a limit on the entity count.
         self.span_bytes_left = 2 * MAX_BLOB
@@ -127,6 +129,8 @@ class TLReader:
 
     def _constructor(self, allowed):
         code = self.uint32()
+        tag = _tag(code)
+        self.constructors[tag] = self.constructors.get(tag, 0) + 1
         if code not in allowed:
             raise _Invalid("unknown_constructor", self.pos - 4, constructor=_tag(code))
         return code
@@ -144,7 +148,10 @@ class TLReader:
             if flags & (1 << bit):
                 if read is None:
                     raise _Invalid(LAYOUT, self.pos, constructor=obj["constructor"], field=name)
+                start = self.pos
                 obj[name] = read()
+                if obj is getattr(self, "root", None):
+                    self.spans[name] = [start, self.pos]
 
     def vector(self, read):
         self._constructor((VECTOR,))
@@ -405,6 +412,7 @@ class _Decoder(TLReader):
         service = code in SERVICE
         layer = SERVICE[code] if service else MESSAGES[code]
         obj["kind"] = "messageService" if service else "message"
+        obj["layer"] = layer
         if service:
             mask = 0x8613a  # out, reply, mentioned, media_unread, from_id, silent, post, legacy
             if layer == 118:
@@ -433,20 +441,27 @@ class _Decoder(TLReader):
             flags2 = self._flags(obj, ((1 << width) - 1) | (1 << 19 if layer >= 226 else 0), "flags2")
         obj["out"] = bool(flags & 2)
         obj["id"] = self.int32()
+        self.spans["id"] = [self.pos - 4, self.pos]
         self._optional(obj, flags, (8, "from_id", self.legacy_user if layer <= 118 else self.peer),
                        (29, "from_boosts_applied", self.int32))
         self._optional(obj, flags2, (12, "from_rank", self.string))
+        start = self.pos
         obj["peer"] = self.peer()
+        self.spans["peer"] = [start, self.pos]
         self._optional(obj, flags, (28, "saved_peer_id", self.peer), (2, "fwd_from", self.forward),
                        (11, "via_bot_id", self.int32 if layer <= 131 else self.int64))
         self._optional(obj, flags2, (0, "via_business_bot_id", self.int64), (19, "guestchat_via_from", self.peer))
         if flags & 8:
             obj["reply_to"] = {"reply_to_msg_id": self.int32()} if layer <= 118 else self.reply()
         obj["date"] = self.int32()
+        self.spans["date"] = [self.pos - 4, self.pos]
+        start = self.pos
         if service:
             obj["action"] = self.action()
+            self.spans["action"] = [start, self.pos]
         else:
             obj["text"] = self.string()
+            self.spans["text"] = [start, self.pos]
             self._optional(obj, flags, (9, "media", self.media), (6, "reply_markup", None),
                            (7, "entities", lambda: self.entities(obj["text"])),
                            (10, "views", self.int32))
@@ -550,6 +565,7 @@ def _decode(data: bytes, kind: str) -> dict:
     reader = None
     try:
         reader = _Decoder(data)
+        reader.root = obj
         if kind == "identity":
             reader.identity(obj)
         elif kind == "media" and code not in MESSAGES and code not in SERVICE:
@@ -563,6 +579,12 @@ def _decode(data: bytes, kind: str) -> dict:
         obj["unknowns"].append({"constructor": obj["constructor"], **exc.issue})
     obj["consumed"] = reader.pos if reader else 0
     obj["unread"] = size - obj["consumed"]
+    obj["unread_range"] = [obj["consumed"], size]
+    obj["wire_ranges"] = reader.spans if reader else {}
+    obj["constructor_counts"] = reader.constructors if reader else {}
+    first = next(iter(obj["unknowns"]), {})
+    obj["decode_status"] = ("unknown" if first.get("error") == "unknown_constructor" and first.get("offset") == 0
+                     else "partial" if obj["unknowns"] else "decoded")
     return obj
 
 

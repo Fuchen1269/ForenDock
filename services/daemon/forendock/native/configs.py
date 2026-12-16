@@ -1,4 +1,4 @@
-"""Allowlisted offline server configuration facts. Never execute shell or server directives."""
+"""Offline configuration observations with separate typed summaries. Never execute shell or server directives."""
 from __future__ import annotations
 
 import ipaddress
@@ -33,20 +33,16 @@ def environment(rows, *, docker=False):
         k, sep, v = raw.partition("=") if isinstance(raw, str) else ("", "", "")
         if not docker:
             k = re.sub(r"^export[ \t]+", "", k.strip())
-            if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k):
+            if not k and not sep or k.startswith("#"):
                 continue
-        else:
-            k = k.strip()
         count += 1
-        if (not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k)
-                or len(entries) >= MAX_RECORDS or len(v) > 2048
-                or any(ord(ch) < 32 and ch != "\t" or ord(ch) == 127 for ch in v)):
+        if not sep or not k or len(entries) >= MAX_RECORDS:
             if len(review) < MAX_RECORDS:
                 review.append(line)
             continue
         entries.append({"line": line, "key": k, "value": v})
     return {"environment": entries, "environment_count": count, "unindexed": count-len(entries),
-            "unindexed_lines": review, "environment_partial": count > len(entries)+len(review)}
+            "unindexed_lines": review, "environment_partial": count != len(entries)}
 
 
 def config_type(name):
@@ -156,9 +152,8 @@ def command_entry(line, number, *, scheduled=False):
     words = line.split()
     verb = words[0].rsplit("/", 1)[-1] if words else ""
     entry = {"line": number, "verb": verb if verb in ALLOWED_VERBS else "other"}
-    if 0 < len(line) <= 2048 and not any(ord(ch) < 32 and ch != "\t" or ord(ch) == 127 for ch in line):
-        entry["command"] = line
-    else:
+    entry["command"] = line
+    if any(ord(ch) < 32 and ch != "\t" or ord(ch) == 127 for ch in line):
         entry["review"] = True
     return entry
 
@@ -224,6 +219,28 @@ def cron(name, text):
             "partial": count > len(rows)}
 
 
+def directives(line):
+    """Split only outside quoted arguments. Preserve literal #, ; and spaces inside quotes."""
+    start, quote, escaped = 0, None, False
+    for i, char in enumerate(line):
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif quote:
+            if char == quote:
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+        elif char == "#":
+            yield line[start:i]
+            return
+        elif char in "{};":
+            yield line[start:i]
+            start = i+1
+    yield line[start:]
+
+
 def config(name, raw):
     kind = config_type(name)
     if not kind:
@@ -253,19 +270,15 @@ def config(name, raw):
         hosts, roots, ports = set(), set(), set()
         settings = []
         for number, line in enumerate(text.splitlines(), 1):
-            for directive in line.split("#", 1)[0].replace("{", ";").split(";"):
+            for directive in directives(line):
                 fields = directive.strip().split()
                 if len(fields) < 2:
                     continue
                 k, v = fields[0].lower(), fields[1].strip('"')
-                if k in ("listen", "server_name", "servername", "serveralias", "root", "documentroot", "index",
-                         "directoryindex", "access_log", "error_log", "errorlog", "client_max_body_size",
-                         "try_files", "proxy_pass", "fastcgi_pass", "charset", "include", "ssl_protocols",
-                         "ssl_certificate", "rewriteengine", "allowoverride"):
-                    setting = directive.strip().split(None, 1)[1]
-                    if (len(settings) < MAX_RECORDS
-                            and safe_name(setting, r'[\w ./\-$:*"\[\],=+]{1,1024}')):
-                        settings.append({"key": fields[0], "value": setting, "line": number})
+                if len(settings) < MAX_RECORDS:
+                    settings.append({"key": fields[0], "value": directive.strip().split(None, 1)[1], "line": number})
+                else:
+                    info["unindexed"] = info.get("unindexed", 0) + 1
                 if k in ("server_name", "servername", "serveralias"):
                     hosts.update(h for h in fields[1:17] if safe_name(h, r"[\w.*-]{1,180}"))
                 if k in ("root", "documentroot") and safe_name(v, r"/[\w./-]{1,220}"):
@@ -274,7 +287,7 @@ def config(name, raw):
                     if p := port(v.rstrip(">").rsplit(":", 1)[-1]):
                         ports.add(p)
         info.update(hosts=sorted(hosts), roots=sorted(roots), ports=sorted(ports), directives=settings,
-                    partial=len(settings) == MAX_RECORDS)
+                    partial=bool(info.get("unindexed")))
     elif kind == "history":
         info.update(history(text))
     elif kind == "cron":

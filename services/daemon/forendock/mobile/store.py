@@ -6,14 +6,19 @@ import json
 import sqlite3
 from contextlib import contextmanager
 
+from ..dependencies import check_sqlite_inputs
 from ..protocol import Fault, encode
 from ..workspace import canonical, now
-from . import lookup
+from . import lookup, thread_index, validity
 from .context import classify_source
+from .observations import projections
 
 
 DETAILS = ("field_values", "attachments", "unknowns", "relations")
 SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS parse_segments(
+        slot TEXT NOT NULL, number INTEGER NOT NULL, digest TEXT NOT NULL, body TEXT NOT NULL,
+        PRIMARY KEY(slot,number)) WITHOUT ROWID""",
     "CREATE TABLE IF NOT EXISTS mobile_sources(source_uri TEXT PRIMARY KEY, body TEXT NOT NULL)",
     """CREATE TABLE IF NOT EXISTS mobile_runs(
         run_id TEXT PRIMARY KEY, source_uri TEXT NOT NULL, inputs_sha256 TEXT NOT NULL,
@@ -22,7 +27,18 @@ SCHEMA = (
     "CREATE UNIQUE INDEX IF NOT EXISTS mobile_active ON mobile_runs(source_uri) WHERE active=1",
     """CREATE TABLE IF NOT EXISTS mobile_observations(
         run_id TEXT NOT NULL, obs_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
-        body TEXT NOT NULL, search TEXT NOT NULL, UNIQUE(run_id,obs_id), UNIQUE(run_id,ordinal))""",
+        body TEXT NOT NULL, search_override TEXT,
+        search TEXT GENERATED ALWAYS AS (coalesce(search_override,lower(body))) VIRTUAL,
+        UNIQUE(run_id,obs_id), UNIQUE(run_id,ordinal))""",
+    """CREATE TABLE IF NOT EXISTS wal_replay_stage(
+        slot TEXT, section TEXT, seq INTEGER, body BLOB NOT NULL,
+        PRIMARY KEY(slot,section,seq)) WITHOUT ROWID""",
+    """CREATE TABLE IF NOT EXISTS mobile_history_catalog(
+        slot TEXT NOT NULL, section TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL,
+        PRIMARY KEY(slot,section,seq)) WITHOUT ROWID""",
+    """CREATE TABLE IF NOT EXISTS mobile_positions(
+        run_id TEXT NOT NULL, table_name TEXT NOT NULL, line INTEGER NOT NULL, obs_id TEXT NOT NULL,
+        raw_count INTEGER NOT NULL, quality TEXT NOT NULL, PRIMARY KEY(run_id,table_name,line,obs_id)) WITHOUT ROWID""",
     """CREATE TABLE IF NOT EXISTS mobile_decisions(
         version INTEGER PRIMARY KEY, target_id TEXT NOT NULL, source_uri TEXT, body TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS mobile_templates(
@@ -40,6 +56,8 @@ CURRENT = """r.active=1 AND n.is_current=1 AND NOT EXISTS (
 class MobileStore:
     def __init__(self, ws):
         self.ws, self.db = ws, ws.db
+        self._reading = False
+        self.thread_anchors = {}
         # executescript would implicitly commit a caller's open transaction.
         with ws.transaction():
             for statement in SCHEMA:
@@ -48,10 +66,17 @@ class MobileStore:
                 self.db.execute(f"""CREATE TABLE IF NOT EXISTS mobile_{table}(
                     run_id TEXT NOT NULL, obs_id TEXT, body TEXT NOT NULL)""")
                 self.db.execute(f"CREATE INDEX IF NOT EXISTS mobile_{table}_obs ON mobile_{table}(run_id,obs_id)")
+            # A new case can avoid a second copy only if SQLite lower() exactly matches
+            # the complete Python casefold. Existing cases retain their physical column.
+            computed = any(row[1]=="search" and row[6]==2
+                           for row in self.db.execute("PRAGMA table_xinfo(mobile_observations)"))
+            folded = "nullif(?5,lower(?4))" if computed else "?5"
+            self._insert = f"INSERT INTO mobile_observations VALUES(?1,?2,?3,?4,{folded})"
             lookup.initialize(ws)
+            thread_index.initialize(ws)
             try:
                 self.db.execute("""CREATE VIRTUAL TABLE IF NOT EXISTS mobile_obs_fts USING
-                    fts5(search, content='mobile_observations', tokenize='trigram')""")
+                    fts5(search, content='mobile_observations', tokenize='trigram', detail=none, columnsize=0)""")
                 # IF NOT EXISTS can succeed even when this runtime cannot load an
                 # existing virtual table created by a different SQLite build.
                 self.db.execute("SELECT rowid FROM mobile_obs_fts LIMIT 0")
@@ -63,6 +88,24 @@ class MobileStore:
             if self.fts and ws.get("mobile_meta", "reindex"):
                 self.db.execute("INSERT INTO mobile_obs_fts(mobile_obs_fts) VALUES('rebuild')")
                 ws.put("mobile_meta", "reindex", False)
+            if ws.on_registered is None:
+                validity.reconcile_inputs(ws, opening=True)
+                from .invalidation import invalidate_stale_questions
+                invalidate_stale_questions(ws)
+        ws.on_registered = validity.registered
+
+    @contextmanager
+    def read(self):
+        with self.ws.lock:
+            if self._reading:
+                yield
+                return
+            validity.reconcile_inputs(self.ws)
+            self._reading = True
+            try:
+                yield
+            finally:
+                self._reading = False
 
     @contextmanager
     def _write(self):
@@ -96,45 +139,69 @@ class MobileStore:
             raise Fault("移动检材身份已变化")
         return current
 
-    def _stage(self, run_id, observations, details, check):
+    def _stage(self, run_id, observations, details, check, *, start=0):
         counts = {"observations": 0}
-        for index, item in enumerate(observations):
+        by_sequence = {}
+        by_id = {}
+        ordinals = []
+        for index, item in enumerate(observations,start):
             check()
             obs_id = item.get("obs_id", f"{run_id}-{index}")
             if not isinstance(obs_id, str) or not obs_id:
                 raise Fault("观察编号无效")
             body = encode(item).decode()
             search = body.casefold()
-            seq = self.db.execute("INSERT INTO mobile_observations VALUES(?,?,?,?,?)",
-                                  (run_id, obs_id, index, body, search)).lastrowid
+            seq = self.db.execute(self._insert,(run_id, obs_id, index, body, search)).lastrowid
+            by_sequence[seq] = item
+            by_id[obs_id] = seq
+            ordinals.append((obs_id,seq))
+            position = item.get("locator") or {}
+            if (position.get("table") and type(position.get("line")) is int
+                    and not (item.get("source_kind") == "group_member" and position.get("column")
+                             and position["table"].lower() == "chatroom")
+                    and item.get("source_kind") not in {"wal_history", "page_residual", "embedded_forward"}):
+                for source, raw in projections(item):
+                    self.db.execute("INSERT INTO mobile_positions VALUES(?,?,?,?,?,?)",
+                                    (run_id, source["table"], source["line"], obs_id,
+                                     len(raw), item.get("record_status", "unknown")))
             lookup.index_row(self.db, seq, run_id, item, search)
             if self.fts:
                 self.db.execute("INSERT INTO mobile_obs_fts(rowid,search) VALUES(?,?)", (seq, search))
             counts["observations"] += 1
+        thread_index.add(self.db,run_id,by_sequence.items(),check)
         if not self.fts and counts["observations"]:
             self.ws.put("mobile_meta", "reindex", True)
-        for table, items in zip(DETAILS, details, strict=True):
-            counts[table] = 0
+        def project(table,items):
             for item in items:
                 check()
                 obs_id = item.get("obs_id")
                 body = encode(item).decode()
                 if "obs_index" in item or obs_id is not None or table == "field_values":
                     field, ref = ("ordinal", item["obs_index"]) if "obs_index" in item else ("obs_id", obs_id)
-                    row = self.db.execute(f"SELECT obs_id,rowid FROM mobile_observations WHERE run_id=? AND {field}=?",
-                                          (run_id, ref)).fetchone()
+                    # Reuse the rowid returned by this segment's insert, never another run's ordinal.
+                    if field=="obs_id" and isinstance(ref,str) and ref in by_id:
+                        row = ref, by_id[ref]
+                    elif field=="ordinal" and type(ref) is int and 0<=ref-start<len(ordinals):
+                        row = ordinals[ref-start]
+                    else:
+                        row = self.db.execute(f"SELECT obs_id,rowid FROM mobile_observations WHERE run_id=? AND {field}=?",
+                                              (run_id, ref)).fetchone()
                     if not row or (obs_id is not None and obs_id != row[0]):
                         raise Fault("找不到本次运行对应的观察记录")
                     obs_id = row[0]
                     if table in ("field_values", "attachments"):
-                        lookup.index_detail(self.db, row[1], table, item, body)
-                self.db.execute(f"INSERT INTO mobile_{table} VALUES(?,?,?)", (run_id, obs_id, body))
+                        lookup.index_detail(self.db, row[1], table, item, body, by_sequence.get(row[1]))
                 counts[table] += 1
+                yield run_id, obs_id, body
+
+        for table, items in zip(DETAILS, details, strict=True):
+            counts[table] = 0
+            self.db.executemany(f"INSERT INTO mobile_{table} VALUES(?,?,?)",project(table,items))
         return counts
 
     def publish_run(self, node, observations=(), *, files=(), context=None, parser_version="1",
                     inputs_sha256=None, field_values=(), attachments=(), unknowns=(), relations=(),
-                    summary=None, check=None):
+                    summary=None, check=None, generation=None, prepared=None):
         """Atomically activate a complete batch. Detail rows may cite a zero-based obs_index or obs_id."""
         from .invalidation import invalidate_stale_questions
 
@@ -143,6 +210,7 @@ class MobileStore:
             check()
             main = self._current_node(node)
             uri = main["uri"]
+            validity.check_generation(self.ws, uri, generation)
             others = sorted((self._current_node(f) for f in files), key=lambda n: n["uri"])
             parent = main["source"]
             if not parent and (context or {}).get("parent_uri"):
@@ -159,8 +227,15 @@ class MobileStore:
             inputs = [dict(uri=n["uri"], sha256=n["sha256"],
                            role=(context if n is main else classify_source(n))["source_role"])
                       for n in [main, *others]]
+            check_sqlite_inputs(self.ws, main, inputs)
             signature = inputs_sha256 or hashlib.sha256(encode([inputs, context])).hexdigest()
             run_id = hashlib.sha256(encode([uri, signature, parser_version])).hexdigest()[:24]
+            if prepared:
+                run_id = prepared["slot"]
+                checkpoint = self.ws.require("parse_cursor",run_id)
+                if (checkpoint["source_uri"] != uri or
+                        any(checkpoint[k] != v for k,v in prepared.items())):
+                    raise Fault("分段记录与最终清单不符")
             prior = self.db.execute("SELECT active,body,summary FROM mobile_runs WHERE run_id=?", (run_id,)).fetchone()
             if prior:
                 run = json.loads(prior["body"])
@@ -172,6 +247,11 @@ class MobileStore:
             else:
                 details = (field_values, attachments, unknowns, relations)
                 counts = self._stage(run_id, observations, details, check)
+                if prepared:
+                    if counts["observations"] != prepared["reserved"]:
+                        raise Fault("历史区段长度与解析断点不符")
+                    for name, count in prepared["counts"].items():
+                        counts[name] += count
                 run = dict(run_id=run_id, source_uri=uri, parser_version=parser_version, inputs=inputs,
                            inputs_sha256=signature, context=context, counts=counts, created=now())
                 # Keep potentially large snapshot catalogs out of the per-row CURRENT check.
@@ -182,32 +262,20 @@ class MobileStore:
             for ref in [main, *others]:
                 self._current_node(ref)
             check()
+            validity.check_generation(self.ws, uri, generation)
+            check_sqlite_inputs(self.ws, main, inputs)
             self.db.execute("""INSERT INTO mobile_sources VALUES(?,?)
                 ON CONFLICT(source_uri) DO UPDATE SET body=excluded.body""", (uri, encode(context).decode()))
             self.db.execute("UPDATE mobile_runs SET active=0 WHERE source_uri=? AND active=1", (uri,))
             self.db.execute("UPDATE mobile_runs SET active=1 WHERE run_id=?", (run_id,))
             self._advance(self.version())
+            validity.advance_generation(self.ws, uri)
+            validity.clear_problem(self.ws, uri)
             # Replacing a file at its registered path gives it a new VFS identity.
             replaced = [r[0] for r in self.db.execute(
                 "SELECT uri FROM nodes WHERE path=? AND is_current=0", (main["path"],))]
             invalidate_stale_questions(self.ws, changed_uris=[uri, *replaced])
             return dict(run, active=True)
-
-    def retire_source(self, uri):
-        """Deactivate prior mobile runs when a re-ingest with updated sidecars fails."""
-        from .invalidation import invalidate_stale_questions
-
-        with self._write():
-            row = self.db.execute("SELECT 1 FROM mobile_runs WHERE source_uri=? AND active=1", (uri,)).fetchone()
-            if not row:
-                return False
-            self.db.execute("UPDATE mobile_runs SET active=0 WHERE source_uri=? AND active=1", (uri,))
-            self._advance(self.version())
-            main = self.ws.node(uri)
-            replaced = [r[0] for r in self.db.execute(
-                "SELECT uri FROM nodes WHERE path=? AND is_current=0", (main["path"],))]
-            invalidate_stale_questions(self.ws, changed_uris=[uri, *replaced])
-            return True
 
     def _rows(self, table, *, source_uri=None, run_id=None, obs_id=None, query="", history=False,
               cursor=0, limit=None, focus=None):
@@ -255,9 +323,9 @@ class MobileStore:
                 needle = needle.casefold()
                 # Trigram MATCH cannot represent one or two CJK characters.
                 # instr also gives literal semantics for quotes and punctuation.
-                if self.fts and len(needle) >= 3:
+                if self.fts and focus is None and len(needle) >= 3:
                     where.append("d.rowid IN (SELECT rowid FROM mobile_obs_fts WHERE mobile_obs_fts MATCH ?)")
-                    args.append('"' + needle.replace('"', '""') + '"')
+                    args.append(lookup.trigrams(needle))
                 where.append("instr(d.search,?)>0")
             else:
                 body = {"runs": "r.body", "sources": source}.get(table, "d.body")
@@ -267,7 +335,7 @@ class MobileStore:
             sql += " WHERE " + " AND ".join(where)
         sql += f" ORDER BY {order} LIMIT ? OFFSET ?"
         items = []
-        with self.ws.lock:
+        with self.read():
             for row in self.db.execute("SELECT " + cols + sql, (*args, -1 if limit is None else limit, cursor)):
                 item = json.loads(row["body"])
                 if table == "runs":
@@ -279,6 +347,31 @@ class MobileStore:
                     item["obs_id"] = row["obs_id"]
                 items.append(dict(item, source_uri=row["source_uri"], run_id=row["run_id"]))
         return items
+
+    def seek_history(self, seq, uri, run_id, table, tier, state):
+        """Keyset paging, without materializing unrelated current rows or previous pages."""
+        if uri is not None:
+            uri = self.ws.node(uri)["uri"]
+        clauses, params = ["d.rowid>=?"], [seq]
+        if run_id is None:
+            clauses += [CURRENT, """(json_extract(d.body,'$.tier') IS NOT NULL OR
+                        json_extract(d.body,'$.version_tag')<>'current' OR
+                        json_extract(d.body,'$.source_kind')='wal_history')"""]
+        else:
+            clauses.append("r.run_id=?")
+            params.append(run_id)
+        for field,value in (("r.source_uri",uri),("json_extract(d.body,'$.tier')",tier),
+                            ("json_extract(d.body,'$.evidence_state')",state),
+                            ("coalesce(json_extract(d.body,'$.table'),json_extract(d.body,'$.table_candidate'),"
+                             "json_extract(d.body,'$.locator.table'))",table)):
+            if value is not None:
+                clauses.append(field+"=?")
+                params.append(value)
+        sql = """SELECT d.rowid,d.body,r.source_uri,r.run_id,d.obs_id,json_extract(r.body,'$.context')
+                 FROM mobile_observations d JOIN mobile_runs r USING(run_id)
+                 JOIN nodes n ON n.uri=r.source_uri WHERE """+" AND ".join(clauses)+" ORDER BY d.rowid LIMIT 51"
+        for number, body, uri, run, obs, context in self.db.execute(sql,params):
+            yield number, {**json.loads(context), **json.loads(body), "source_uri":uri, "run_id":run, "obs_id":obs}
 
     def sources(self, **filters):
         return self._rows("sources", **filters)
@@ -293,7 +386,10 @@ class MobileStore:
         return self._rows("field_values", **filters)
 
     def attachments(self, **filters):
-        return self._rows("attachments", **filters)
+        from .links import apply
+        with self.read():
+            rows = self._rows("attachments", **filters)
+            return rows if filters.get("history") else apply(self, rows)
 
     def unknowns(self, **filters):
         return self._rows("unknowns", **filters)
@@ -346,6 +442,7 @@ class MobileStore:
             item = dict(metadata, target_id=target_id, action=action, reason=reason, version=version, created=now())
             self.db.execute("INSERT INTO mobile_decisions VALUES(?,?,?,?)",
                             (version, target_id, source, encode(item).decode()))
+            lookup.index_mapping(self.db, target_id)
             invalidate_stale_questions(self.ws, changed_uris=sources, changed_targets=[target_id])
             return item
 

@@ -6,21 +6,13 @@ import io
 import ipaddress
 import re
 import struct
+import tempfile
+from datetime import datetime
 from fractions import Fraction
 from xml.sax.saxutils import escape, quoteattr
 
-from ..protocol import Fault
+from ..protocol import Fault, encode
 from ..workspace import reader
-
-SENSITIVE_NAME = re.compile(r"(?:passw|secret|token|cookie|auth[_-]?key|private[_-]?key|api[_-]?key|口令|密码|密钥)", re.I)
-METRIC_NAME = re.compile(
-    r"(?:tokenizer(?:[._-]model)?|(?:input_|output_|max_|total_)?tokens?(?:_count|_length|_limit)"
-    r"|cookie_count|password_length|password_policy)", re.I)
-
-
-def protected_name(name):
-    return False
-
 
 NAME = re.compile(r"(?:[^\W\d]|_)[\w.\-]*\Z")
 LIMIT = 32 * 1024 * 1024
@@ -34,18 +26,22 @@ def exact(stream, length):
 
 
 def android_utf(data):
-    # Android FastDataOutput may encode a non-BMP character as two surrogate units.
+    # Valid modified UTF-8 uses surrogate pairs and an overlong encoding for NUL.
     text = data.replace(b"\xc0\x80", b"\x00").decode("utf8", "surrogatepass")
-    text = text.encode("utf-16le", "surrogatepass").decode("utf-16le", "replace")
-    return re.sub("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "\ufffd", text)
+    return text.encode("utf-16le", "surrogatepass").decode("utf-16le", "surrogatepass")
+
+
+XML_INVALID = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 class Abx:
-    def __init__(self, stream):
+    def __init__(self, stream, events=None):
         self.stream = stream
         self.pool = []
         self.count = 0
-        self.masked = 0
+        self.events = events
+        self.escaped = self.omitted = 0
+        self.changes = []
         self.addresses = []
 
     def number(self, fmt):
@@ -55,10 +51,25 @@ class Abx:
     def blob(self):
         return exact(self.stream, self.number("H"))
 
+    def string(self):
+        raw = self.blob()
+        try:
+            text = android_utf(raw)
+        except UnicodeDecodeError:
+            # XML has no invalid-byte representation. The event stream identifies the exact source interval.
+            self.changes.append("invalid_mutf8")
+            text = raw.decode("utf8", "backslashreplace")
+        if XML_INVALID.search(text):
+            self.changes.append("xml_forbidden")
+            text = XML_INVALID.sub(lambda m: f"\\u{ord(m[0]):04x}", text)
+        if self.changes:
+            self.escaped += 1
+        return text
+
     def intern(self):
         idx = self.number("H")
         if idx == 0xffff:
-            value = android_utf(self.blob())
+            value = self.string()
             if len(self.pool) < 65535:
                 self.pool.append(value)
             return value
@@ -76,7 +87,7 @@ class Abx:
         if typ == 1:
             return ""
         if typ == 2:
-            return android_utf(self.blob())
+            return self.string()
         if typ == 3:
             return self.intern()
         if typ == 4:
@@ -102,7 +113,14 @@ class Abx:
             dest.write(data)
 
         emit('<?xml version="1.0" encoding="UTF-8"?>\n')
+        def record():
+            if self.events is not None:
+                self.events.write(encode({"offset": start, "end": self.stream.tell(), "token": token,
+                                          "type": typ, "changes": self.changes}) + b"\n")
+
         for _ in range(1_000_000):
+            start = self.stream.tell()
+            self.changes = []
             byte = self.number("B")
             token, typ = byte & 15, byte >> 4
             if token == 15:
@@ -112,14 +130,10 @@ class Abx:
                 if name in attrs:
                     raise Fault("ABX 重复属性")
                 attrs[name] = self.value(typ)
+                record()
                 continue
             if pending:
-                sensitive = bool(protected_name(attrs.get("name", ""))) or stack[-1][1]
-                stack[-1][1] = sensitive
                 for k, value in attrs.items():
-                    if (sensitive and k != "name") or protected_name(k):
-                        value = "[已隐去]"
-                        self.masked += 1
                     emit(" " + k + "=" + quoteattr(value))
                 emit(">")
                 pending = False
@@ -130,16 +144,16 @@ class Abx:
                 if self.stream.read(1):
                     raise Fault("ABX 结束标记后存在多余数据")
                 emit("\n")
-                return {"elements": self.count, "redactions": self.masked}
+                record()
+                return {"elements": self.count, "redactions": 0}
             elif token == 2 and typ == 3 and not closed and len(stack) < 256:
                 name = self.name()
-                sensitive = bool(protected_name(name)) or bool(stack and stack[-1][1])
-                stack.append([name, sensitive])
+                stack.append(name)
                 self.count += 1
                 pending = True
                 emit("<" + name)
             elif token == 3 and typ == 3 and stack:
-                name, _ = stack.pop()
+                name = stack.pop()
                 if name != self.name():
                     raise Fault("ABX 标签未配对")
                 emit("</" + name + ">")
@@ -147,12 +161,12 @@ class Abx:
             elif token in (4, 5, 6, 7, 8, 9, 10):
                 value = self.value(typ)
                 if token in (8, 9, 10):
-                    continue  # No processing instructions, comments or DTD in a derivative.
+                    self.omitted += 1
+                    self.changes.append("non_content_event")
+                    record()
+                    continue  # The original instruction/comment/DTD stays inert and addressable.
                 if not stack and value.strip():
                     raise Fault("ABX 文本游离于根标签之外")
-                if stack and stack[-1][1]:
-                    value = "[已隐去]"
-                    self.masked += 1
                 if token == 6:
                     value = {"lt": "<", "gt": ">", "amp": "&", "quot": '"', "apos": "'"}.get(
                         value, "&" + value + ";")
@@ -168,6 +182,7 @@ class Abx:
                 emit(escape(value, {"\r": "&#13;"}))
             else:
                 raise Fault("ABX 结构或事件无效")
+            record()
         raise Fault("ABX 事件过多")
 
 
@@ -175,15 +190,27 @@ def translate_abx(ws, uri):
     path = ws.resolve(uri)
     if path.stat().st_size > LIMIT:
         raise Fault("ABX 超过自动转译大小限制")
-    with reader(path) as f:
-        translator = Abx(f)
+    with reader(path) as f, tempfile.TemporaryFile(dir=ws.root) as events:
+        translator = Abx(f, events)
         info = {}
 
         def write(out):
             info.update(translator.translate(out))
 
-        derived = ws.derive(uri, "decoded.xml", write, "xml")
-        return dict(info, derived=derived["uri"], addresses=translator.addresses)
+        derived = ws.derive(uri, "decoded.xml", write, "xml",
+                            metadata={"operation": "abx_xml", "version": 2, "input": "Android modified UTF-8"})
+
+        def copy_events(out):
+            events.seek(0)
+            while part := events.read(65536):
+                out.write(part)
+
+        index = ws.derive(uri, "abx-events.jsonl", copy_events, "jsonl",
+                          metadata={"operation": "abx_event_index", "range": "[offset,end)",
+                                    "xml_sha256": derived["sha256"]})
+        return dict(info, derived=derived["uri"], addresses=translator.addresses, event_index=index["uri"],
+                    escaped_values=translator.escaped, non_content_events=translator.omitted,
+                    partial=bool(translator.escaped or translator.omitted))
 
 
 class Tiff:
@@ -226,15 +253,53 @@ class Tiff:
         root = self.directory(self.unpack("I", 4)[0])
         info = {k: root[t] for t, k in ((271, "make"), (272, "model"), (306, "local_time"))
                 if isinstance(root.get(t), str)}
+        if root.get(274) in range(1,9):
+            info["orientation"]=root[274]
         if isinstance(root.get(34665), int):
             exif = self.directory(root[34665])
-            for t, k in ((36867, "original_time"), (36881, "utc_offset")):
+            for t,k in ((36867,"original_time"),(36881,"utc_offset"),(37521,"original_subsecond"),
+                        (36868,"digitized_time"),(36882,"digitized_offset"),(36880,"local_offset")):
                 if isinstance(exif.get(t), str):
                     info[k] = exif[t]
+        for key,zone,sub in (("original_time","utc_offset","original_subsecond"),("local_time","local_offset",None),
+                             ("digitized_time","digitized_offset",None)):
+            if key not in info or zone not in info:
+                continue
+            tail=info.get(sub,"")
+            try:
+                date=datetime.strptime(info[key],"%Y:%m:%d %H:%M:%S")
+                if not re.fullmatch(r"[+-](?:[01][0-9]|2[0-3]):[0-5][0-9]",info[zone]) or (tail and
+                        not re.fullmatch(r"[0-9]{1,9}",tail)):
+                    raise ValueError
+                info[key+"_iso"]=date.isoformat()+("."+tail if tail else "")+info[zone]
+            except ValueError:
+                info[key+"_issue"]="原始时间、亚秒精度或时差无效，未换算"
         if not isinstance(root.get(34853), int):
             return info
         gps = self.directory(root[34853])
-        coords = []
+        if isinstance(gps.get(18),str):
+            info["gps_datum"]=gps[18]
+        if isinstance(gps.get(29),str):
+            info["gps_date"]=gps[29]
+        if isinstance(gps.get(7),list) and len(gps[7])==3:
+            hour,minute,second = gps[7]
+            info["gps_time"]=[[v.numerator,v.denominator] for v in gps[7]]
+            try:
+                day=datetime.strptime(info.get("gps_date",""),"%Y:%m:%d")
+                if (hour.denominator!=1 or minute.denominator!=1 or hour>=24 or minute>=60
+                        or second>=60 or (second*10**9).denominator!=1):
+                    raise ValueError
+                value=day.replace(hour=int(hour),minute=int(minute),second=int(second)).isoformat()
+                nano=int(second*10**9)%10**9
+                info["gps_utc"]=value+(f".{nano:09d}".rstrip("0") if nano else "")+"Z"
+            except ValueError:
+                info["gps_time_issue"]="缺少完整 UTC 日期或时间精度不能复算到纳秒"
+        if gps.get(5) in (0,1) and isinstance(gps.get(6),list) and len(gps[6])==1:
+            altitude=gps[6][0]*(-1 if gps[5] else 1)
+            info["altitude_m"]=[altitude.numerator,altitude.denominator]
+        if not {1,2,3,4}.intersection(gps):
+            return info
+        coords,exact = [],[]
         for index, refs, maximum in ((2, ("N", "S"), 90), (4, ("E", "W"), 180)):
             ref, parts = gps.get(index-1), gps.get(index)
             if ref not in refs or not isinstance(parts, list) or len(parts) != 3:
@@ -243,8 +308,11 @@ class Tiff:
             val = deg + minute / 60 + second / 3600
             if minute >= 60 or second >= 60 or val > maximum:
                 raise Fault("无效 GPS 坐标")
-            coords.append(round(float(val) * (-1 if ref == refs[1] else 1), 8))
-        info.update(gps=coords)
+            signed = -val if ref==refs[1] else val
+            exact.append(dict(direction=ref,degrees=[signed.numerator,signed.denominator],
+                              dms=[[part.numerator,part.denominator] for part in parts]))
+            coords.append(round(float(signed),8))
+        info.update(gps=coords,gps_exact=exact)
         return info
 
 

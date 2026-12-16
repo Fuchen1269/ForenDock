@@ -241,8 +241,10 @@ class MobileRPC(unittest.TestCase):
         version = self.rpc("inventory")["state_version"]
         examples = {
             "inventory": (["--platform", "android"], dict(platform="android")),
+            "threads": (["--section", "rooms"], dict(section="rooms")),
             "messages": (["--chat_id", "user:12", "--include_history"], dict(chat_id="user:12", include_history=True)),
             "history": (["--uri", phone], dict(uri=phone)),
+            "links": (["--kind", "identity"], dict(kind="identity")),
             "diff": (["--left_uri", phone, "--right_uri", export], dict(left_uri=phone, right_uri=export)),
             "trace": (["--obs_id", raw["obs_id"], "--field", "body_text"], dict(obs_id=raw["obs_id"], field="body_text")),
             "template": (["discover", "--uri", phone], dict(action="discover", uri=phone)),

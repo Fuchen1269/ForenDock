@@ -1,26 +1,30 @@
 import type {Desk,Jump,Ref,Values,Panel} from "./desk.js"
 import type {VfsNode,Track,HumanCard} from "./protocol.js"
 import {CaseTerminal,hostConfig} from "./terminal.js"
+import {SearchPane} from "./search.js"
 import {Analysis} from "./analysis.js"
 import {Timeline} from "./timeline.js"
 import {Viewer} from "./viewer.js"
 import {Micro} from "./micro.js"
+import {StructurePane} from "./structure.js"
 import {MobilePane} from "./mobile.js"
 import {DatabasePane} from "./database.js"
 import {h,put,icon,button,ib,empty,fileIcon,fileOpts,option,options,badge,submit,message,modal,closeModal,toast,
   stateBadge,hosts,short,time,$} from "./ui.js"
 
-const tabs={analysis:"赛道解析",mobile:"移动研判",timeline:"时间线",file:"文件",sql:"SQLite",micro:"微工具",human:"协查"}
-const tabIcons={analysis:"layers",mobile:"mobile",timeline:"clock",file:"hash",sql:"db",micro:"tools",human:"eye"}
+const tabs={analysis:"赛道解析",mobile:"移动研判",timeline:"时间线",find:"全案检索",file:"文件",sql:"SQLite",micro:"微工具",human:"协查"}
+const tabIcons={analysis:"layers",mobile:"mobile",timeline:"clock",find:"search",file:"hash",sql:"db",micro:"tools",human:"eye"}
 
 export class Workbench implements Panel {
   app:Desk
   analysis:Analysis
+  readonly find:SearchPane
   timeline:Timeline
   viewer:Viewer
   db:DatabasePane
   micro:Micro
   readonly mobile:MobilePane
+  readonly structure:StructurePane
   private activeTab:keyof typeof tabs="analysis"
   private opening?:AbortController
   uri=""
@@ -41,11 +45,13 @@ export class Workbench implements Panel {
     this.app=app
     this.terminal=new CaseTerminal(app)
     this.analysis=new Analysis(app)
+    this.find=new SearchPane(app)
     this.timeline=new Timeline(app)
     this.db=new DatabasePane(app)
     this.viewer=new Viewer(app)
     this.micro=new Micro(app)
     this.mobile=new MobilePane(app)
+    this.structure=new StructurePane(app)
   }
   get tab(){return this.activeTab}
   set tab(value:keyof typeof tabs){
@@ -53,16 +59,24 @@ export class Workbench implements Panel {
     this.selectTab(value)
   }
   private selectTab(value:keyof typeof tabs){
+    this.structure.close()
+    if(this.activeTab==="find"&&value!=="find")this.find.cancel()
     if(this.activeTab==="analysis"&&value!=="analysis")this.analysis.cancel()
+    if(this.activeTab==="timeline"&&value!=="timeline")this.timeline.cancel()
     if(this.activeTab==="mobile"&&value!=="mobile")this.mobile.cancel()
+    if(this.activeTab==="sql"&&value!=="sql")this.db.cancel()
     if(this.activeTab==="file"&&value!=="file")this.viewer.suspend()
     if(this.activeTab==="human"&&value!=="human")this.clearPhotos()
     this.activeTab=value
   }
   leave(){
+    this.structure.close()
     this.opening?.abort()
     this.analysis.cancel()
+    this.find.cancel()
     this.mobile.cancel()
+    this.timeline.cancel()
+    this.db.cancel()
     this.viewer.suspend()
     this.clearPhotos()
   }
@@ -79,7 +93,7 @@ export class Workbench implements Panel {
         this.analysis.select("network_pcap","",n.uri)
       }else if(ref.view==="sqlite"||(!ref.view&&n.kind==="sqlite"&&ref.offset===undefined)){
         this.selectTab("sql")
-        await this.db.open(n.uri,ref.table,ref.line)
+        await this.db.open(n.uri,ref.table,ref.line,ref.commit)
       }else{
         this.selectTab("file")
         await this.viewer.open(ref,n,signal)
@@ -102,9 +116,20 @@ export class Workbench implements Panel {
     if(this.tab==="analysis"&&this.analysis.uri)return this.analysis.uri
     return this.uri
   }
+  async locateActivity(run:string,obs:string){
+    this.tab="mobile"
+    await this.mobile.locateActivity(run,obs)
+  }
+  async showPlaces(){
+    this.tab="timeline"
+    await this.timeline.showPlaces()
+  }
   async refresh(reason:string) {
+    if(this.tab==="file"&&this.viewer.media.active)await this.viewer.media.update()
+    if(this.tab==="file"&&this.viewer.disk.active)await this.viewer.disk.update()
+    if(this.tab==="find"&&this.app.page==="bench")await this.find.refresh(reason)
     if(this.tab==="mobile"&&this.app.page==="bench")await this.mobile.refresh(reason)
-    if(this.tab==="timeline"&&(reason!=="events"||this.timeline.dirty||this.timeline.items[0]?.data.zone!==this.timeline.zone)){
+    if(this.tab==="timeline"&&(reason!=="events"||this.timeline.dirty||this.timeline.outdated)){
       await this.timeline.load()
     }
     if(this.tab==="analysis"&&(reason!=="events"||this.app.stats.total!==this.indexCount||this.app.busy.length)){
@@ -112,11 +137,13 @@ export class Workbench implements Panel {
       this.indexCount=this.app.stats.total
     }
     if(this.filter&&this.app.moreFiles!==null)await this.filterFiles()
-    if(this.tab==="sql"&&!this.db.uri&&this.db.sources.length)await this.db.open(this.db.sources[0].uri)
+    if(this.tab==="sql"&&!this.opening&&!this.db.busy)await this.db.syncScan()
+    if(this.tab==="sql"&&!this.opening&&!this.db.busy&&reason!=="events")await this.db.listDatabases()
+    if(this.tab==="sql"&&!this.opening&&!this.db.busy&&!this.db.uri&&this.db.sources.length)await this.db.open(this.db.sources[0].uri)
     if(this.tab==="human"&&this.app.page==="bench") await this.photos()
   }
   private indexCount=-1
-  invalidate(){this.indexCount=-1;this.timeline.invalidate();this.mobile.dirty=true}
+  invalidate(){this.find.invalidate();this.viewer.disk.invalidate();this.viewer.media.invalidate();this.structure.close();this.indexCount=-1;this.timeline.invalidate();this.mobile.dirty=true}
   clearPhotos(){
     this.photoRequest?.abort()
     this.photoRequest=undefined
@@ -133,7 +160,7 @@ export class Workbench implements Panel {
     for(const [uri,url] of this.pictures) if(!card?.uris.includes(uri)) {
       URL.revokeObjectURL(url);this.pictures.delete(uri)
     }
-    if(!card)return
+    if(!card||card.kind==="text"){this.clearPhotos();return}
     for(const uri of card.uris){
       if(this.pictures.has(uri))continue
       try{
@@ -244,23 +271,28 @@ export class Workbench implements Panel {
     return h`<div class="bench-section">
       <div class="bench-filters row">
         <select aria-label="协查队列" data-change="human-select">${d.humans.map(c=>option(c.id,(c.qid||"识图")+" · "+c.question,card?.id))}</select>
+        ${button("human-text","文字复核","mail","","small")}
         ${button("human-new","发起识图","plus","","small primary")}
       </div>
       <div class="bench-scroll" data-scroll="human-${card?.id}">
         ${card?h`<article class="finding">
           <header>${stateBadge(card.state)}<code>${card.qid||card.id}</code></header>
           <h2>${card.question}</h2>
-          <div class="photo-compare ${card.uris.length>1&&"multi"}">
+          ${card.kind==="text"?h`<div class="row wrap-row human-text">
+            ${badge("文字复核","blue")}
+            ${card.investigation&&button("job-investigation","查看调查与候选","questions",card.investigation,"small")}
+            ${card.uris.map(uri=>button("open-file",short(d.name(uri),40),"file",uri,"small subtle"))}
+          </div>`:h`<div class="photo-compare ${card.uris.length>1&&"multi"}">
             ${card.uris.map((uri,i)=>h`<figure><div class="photo">
               ${this.pictures.has(uri)?h`<img src="${this.pictures.get(uri)}" alt="${d.name(uri)}">`:this.failedPictures.get(uri)||"正在读取本机图片…"}
             </div><figcaption class="row">${badge(i===0?"主图":"对照 "+i)}
               <button class="filelink clip grow" data-act="open-file" data-id="${uri}" title="${d.name(uri)}">${d.name(uri)}</button>
               ${this.pictures.has(uri)&&ib("human-zoom","放大图片","search",uri)}</figcaption></figure>`)}
-          </div>
+          </div>`}
           ${card.state==="WAITING_HUMAN"?h`<form class="stack" data-form="human-respond" data-keep="human-${card.id}" data-id="${card.id}">
-            <label>人工观察<textarea name="text" id="human-response" placeholder="输入图片中的编号或观察结果" required rows="3"></textarea></label>
+            <label>人工观察<textarea name="text" id="human-response" placeholder="${card.kind==="text"?"写明复核结论与依据":"输入图片中的编号或观察结果"}" required rows="3"></textarea></label>
             <div class="row">${submit("确认并唤醒","send")}${button("human-cancel","取消协查","",card.id)}</div></form>`:
-            card.text&&h`<blockquote>${card.text}</blockquote>${card.qid&&button("human-answer","带到答题卡","questions",card.id,"primary")}`}
+            card.text&&h`<blockquote>${card.text}</blockquote>${card.qid&&!card.investigation&&button("human-answer","带到答题卡","questions",card.id,"primary")}`}
         </article>`:empty("暂无协查","选择本案图片发起协查，或等待 fdock ask-human。","eye")}
       </div></div>`
   }
@@ -290,6 +322,7 @@ export class Workbench implements Panel {
         ${d.tasks.filter(t=>t.host===host).length?d.tasks.filter(t=>t.host===host).map(t=>h`<article class="task">
           <header>${stateBadge(t.state)} <small>${time(t.ts)}</small>${["QUEUED","RUNNING"].includes(t.state)&&ib("task-cancel","取消任务","close",t.id)}</header>
           <p>${t.text}</p>${t.qid&&button("goto-question",t.qid,"questions",t.qid,"small subtle")}
+          ${t.investigation&&button("job-investigation","调查进度","search",t.investigation,"small")}
           ${t.uri&&button("locate-task",d.name(t.uri),"target",t.id,"subtle small")}
         </article>`):empty("等待任务","引用证据发送给本案宿主，或在终端运行 fdock 命令。","send")}
         </div>
@@ -301,14 +334,16 @@ export class Workbench implements Panel {
     </aside>`
   }
   render(){
+    const sides=this.tab==="mobile"?this.mobile.sides:undefined
     return h`<div class="bench">
-      <aside class="bench-left">${this.tree()}${this.board()}</aside>
+      <aside class="bench-left">${sides?sides.left():h`${this.tree()}${this.board()}`}</aside>
       <div class="bench-center">
         <div class="tabs primary-tabs">${(Object.keys(tabs) as (keyof typeof tabs)[]).map(k=>h`<button class="${this.tab===k?"active":""}" data-act="work-tab" data-id="${k}">${icon(tabIcons[k])}${tabs[k]}${k==="human"&&this.app.pending.length>0&&badge(this.app.pending.length,"amber")}</button>`)}</div>
         ${this.tab==="file"?this.viewer.render():this.tab==="analysis"?this.analysis.render():this.tab==="timeline"?this.timeline.render():
-          this.tab==="mobile"?this.mobile.render():this.tab==="sql"?this.db.render():this.tab==="micro"?this.micro.render():this.humanView(this.human)}
+          this.tab==="find"?this.find.render():this.tab==="mobile"?this.mobile.render():this.tab==="sql"?this.db.render():this.tab==="micro"?this.micro.render():this.humanView(this.human)}
       </div>
-      ${this.rightBar()}
+      ${this.viewer.media.active?this.viewer.media.right():this.tab==="timeline"&&this.timeline.mapping?this.timeline.right():
+        this.viewer.disk.active?this.viewer.disk.right():this.structure.active?this.structure.render():sides&&!sides.assist?sides.right():this.rightBar()}
     </div>`
   }
   async archivePrompt(uri:string,signal?:AbortSignal){
@@ -326,6 +361,13 @@ export class Workbench implements Panel {
     const data=await this.app.api.page("vfs.list",{cursor,kinds:["jpeg","png","bmp","gif"]},80)
     this.nextImage=data.next
     this.app.addFiles(this.pick,data.items.filter(n=>n.size<=32*1024**2&&!n.badges?.includes("repair")))
+  }
+  async askText(qid=""){
+    modal("人工文字复核",h`<form class="stack" data-form="human-review-save">
+      <label>关联赛题<select name="qid">${option("","独立协查") }${this.app.questions.map(q=>option(q.qid,q.qid+" · "+q.text,qid))}</select></label>
+      <label>需要确认的内容<textarea name="question" required rows="3" placeholder="说明冲突、疑点和本次要核对的范围"></textarea></label>
+      <label>可选证据指针<textarea name="uris" rows="2" placeholder="可留空，或每行填写一个本案 vfs:// 指针"></textarea></label>
+      <footer>${submit("发起文字协查","mail")}</footer></form>`)
   }
   async ask(qid?:string){
     const d=this.app
@@ -348,8 +390,14 @@ export class Workbench implements Panel {
   }
   async act(a:string,id:string,v:Values,el:HTMLElement){
     const d=this.app,api=d.api
+    if(a.startsWith("media-"))return this.viewer.media.act(a,id,v)
+    if(a.startsWith("disk-"))return this.viewer.disk.act(a,id,v)
+    if(a.startsWith("structure-"))return this.structure.act(a,id,v)
+    if(["viewer-close","db-open","db-table","db-field","db-field-close","db-version","mobile-view","mobile-active-open"].includes(a))this.structure.close()
     if(a==="viewer-close"||a==="db-open")this.opening?.abort()
+    if(a==="work-tab"||a==="viewer-close")this.db.closeField()
     if(/^(fact-|analysis-|edr-|clear-facts)/.test(a))return this.analysis.act(a,id,v)
+    if(a.startsWith("work-find"))return this.find.act(a,id,v)
     if(a.startsWith("viewer-"))return this.viewer.act(a,id,v,el)
     if(a.startsWith("time-"))return this.timeline.act(a,id,v)
     if(a.startsWith("db-"))return this.db.act(a,id,v)
@@ -410,6 +458,7 @@ export class Workbench implements Panel {
         const card=await api.get("human.ask",{uris,qid:v.qid||undefined,question:v.question})
         this.humanId=card.id;closeModal();this.tab="human";await d.reload();return
       }
+      case "human-text":return this.askText(d.qid)
       case "human-cancel":await api.get("human.cancel",{id});await d.reload();return
       case "human-respond":
         await api.get("human.respond",{id,text:v.text});toast("已唤醒等待方并钉入线索");await d.reload();return
@@ -417,7 +466,7 @@ export class Workbench implements Panel {
         const card=d.humans.find(c=>c.id===id)
         if(card?.qid){
           d.qid=card.qid
-          d.questionsPage.bind({uri:card.uris[0],text:"人工协查 "+card.id},card.text)
+          d.questionsPage.bind({uri:card.uris[0]??"",text:"人工协查 "+card.id},card.text)
           await d.go("questions")
         }
         return

@@ -91,8 +91,11 @@ class ArchiveIngest(unittest.TestCase):
         for args in (["--password", "unused"], ["unused"]):
             with self.assertRaises(Fault):
                 parse(["archive", "unlock", self.uri, *args])
-        self.assertNotIn("fdock_archive", catalogue(False))
-        self.assertNotIn("fdock_archive", catalogue(True))
+        for scoped in (False, True):
+            tool, actions = catalogue(scoped)["fdock_archive"]
+            self.assertEqual(actions, {"extract": "archive.extract"})
+            self.assertNotIn("password", tool["inputSchema"]["properties"])
+            self.assertNotIn("unlock", tool["inputSchema"]["properties"]["action"]["enum"])
         self.service.board.add("已取得文档说明", tag="key")
         self.assertFalse(self.service.engine.busy)
         self.assertEqual(self.ws.nodes(area="derived")["data"]["items"], [])

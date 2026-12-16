@@ -8,15 +8,68 @@ from pathlib import PurePosixPath
 from ..protocol import encode
 
 
+# NEXT bundle names are path evidence. The media provider serves multiple applications.
+HARMONY_PACKAGES = {
+    "com.tencent.mqq": "qq", "com.tencent.wechat": "wechat",
+    "com.alipay.mobile.client": "alipay", "com.ctrip.harmonynext": "ctrip",
+    "com.qunar.hos": "qunar", "com.baidu.baiduapp": "baidu",
+    "com.sankuai.hmeituan": "meituan", "com.sankuai.dianping": "dianping",
+    "com.qiyi.video.hmy": "iqiyi", "com.kuaishou.hmapp": "kuaishou",
+    "com.sogou.input": "sogou_input", "com.ss.hm.ugc.aweme": "douyin",
+    "com.tencent.wework.hmos": "wework", "com.dangdang.buy2.hm": "dangdang",
+    "yylx.danmaku.bili": "bilibili", "com.zhihu.hmos": "zhihu",
+    "com.kuaishou.hmnebula": "kuaishou_lite", "com.uc.mobile": "uc_browser",
+    "com.tencent.mtthm": "qq_browser", "com.sina.weibo.stage": "weibo",
+    "com.ccb.mobilebank.hm": "ccb", "com.alicloud.hmdatabox": "aliyundrive",
+    "com.ohos.medialibrary.medialibrarydata": "shared_media_domain", "com.larus.nova.hm": "doubao",
+}
+COMPATIBLE_PACKAGES = {
+    **dict.fromkeys((
+        "com.tencent.tim", "com.tencent.qqlite", "com.tencent.minihd.qq", "com.tencent.mobileqqi",
+        "com.tencent.eim", "com.tencent.qq", "com.tencent.mqqi", "com.tencent.mipadqq", "com.tencent.mqq.1",
+    ), "qq"),
+    **dict.fromkeys((
+        "org.thunderdog.challegram", "org.telegram.messenger.web", "org.telegram.messenger.beta",
+        "org.telegram.android", "org.telegram.messengers", "org.telegram.mtt.messenger",
+        "org.telegram.csc.messenger", "org.telegram.telegramhd", "com.tgcn.messenger", "com.tgcn2.messenger",
+        "com.easy.abroad", "luktpn.ekdrsw.ykbdrx", "org.telegram.biftogram", "org.telegram.plus", "org.telegram.flychat",
+        "org.telegram.flygram", "org.telegram.zhifeiji", "tw.nekomimi.nekogram", "top.qwq2333.nullgram",
+        "com.radolyn.ayugram", "org.vidogram.messenger", "org.vidogram.lite", "org.aka.messenger",
+        "com.ime.android", "app.nicegram", "com.nicegram.telegram-ios", "app.swiftgram.ios",
+    ), "telegram"),
+}
+ENTERPRISE_PACKAGES = {
+    "com.alibaba.android.rimet": "dingtalk", "com.laiwang.dingtalk": "dingtalk",
+    "com.ss.android.lark": "feishu", "com.larksuite.lark": "feishu",
+    "com.tencent.wework": "wecom",
+}
+SUPERAPP_PACKAGES = {
+    "com.eg.android.alipaygphone": "alipay", "com.alipay.iphoneclient": "alipay",
+    "com.ss.android.ugc.aweme": "douyin", "com.zhiliaoapp.musically": "douyin",
+    "com.smile.gifmaker": "kuaishou", "com.jiangjia.gif": "kuaishou",
+    "com.xingin.xhs": "xiaohongshu", "com.xingin.discover": "xiaohongshu",
+    "com.baidu.netdisk": "cloud_drive", "com.alicloud.databox": "cloud_drive",
+    "com.autonavi.minimap": "navigation_map", "com.baidu.baidumap": "navigation_map",
+}
+IOS_PACKAGES = {"ph.telegra.telegraph", "group.ph.telegra.telegraph", "com.alipay.iphoneclient",
+                "com.jiangjia.gif", "com.xingin.discover"}
+# A directory label is weaker evidence than a package. Match whole components only.
+ENTERPRISE_DIRS = {
+    "dingtalk": "dingtalk", "钉钉": "dingtalk", "com.alibaba.dingtalkmac": "dingtalk",
+    "feishu": "feishu", "lark": "feishu", "飞书": "feishu",
+    "wecom": "wecom", "wxwork": "wecom", "wework": "wecom", "企业微信": "wecom",
+}
 PACKAGES = {
-    "org.telegram.messenger": "telegram", "org.telegram.messenger.web": "telegram",
-    "org.thunderdog.challegram": "telegram", "ph.telegra.telegraph": "telegram",
+    **HARMONY_PACKAGES, **COMPATIBLE_PACKAGES, **ENTERPRISE_PACKAGES, **SUPERAPP_PACKAGES,
+    "org.telegram.messenger": "telegram", "ph.telegra.telegraph": "telegram",
+    "group.ph.telegra.telegraph": "telegram",
     "com.tencent.mm": "wechat", "com.tencent.xin": "wechat",
-    "com.tencent.mobileqq": "qq", "com.tencent.mqq": "qq",
-    "com.whatsapp": "whatsapp", "com.whatsapp.w4b": "whatsapp",
+    "com.tencent.mobileqq": "qq",
+    "net.whatsapp.whatsapp": "whatsapp", "com.whatsapp": "whatsapp", "com.whatsapp.w4b": "whatsapp",
     "com.mattermost.rn": "mattermost",
 }
 PACKAGE = re.compile(r"[A-Za-z][\w]*(?:\.[\w]+)+")
+CLONE_BUNDLE = re.compile(r"\+clone-([0-9]{1,10})\+([A-Za-z]\w*(?:\.\w+)+)", re.I)
 PROFILE = re.compile(r"(?:^|[._ -])(?:dual|clone|parallel)(?:apps?|space)?(?:[._ -]?\d+)?(?:$|[._ -])")
 REPORT = {"report", "reports", "vendor_report", "报告", "取证报告"}
 DESKTOP = {"desktop", "desktop_export", "telegram desktop", "chat export"}
@@ -37,6 +90,8 @@ def _profile(parts):
 
 def _package(parts):
     for i, part in enumerate(parts):
+        if clone := CLONE_BUNDLE.fullmatch(part):
+            return clone[2]
         if part.lower() in PACKAGES:
             return part
         if part.startswith(("AppDomain-", "AppDomainGroup-")):
@@ -53,27 +108,61 @@ def classify_source(node, files=None):
     logical = node.get("relative") or node.get("path") or node["name"]
     path = PurePosixPath(str(logical).replace("\\", "/"))
     parts = path.parent.parts
+    if not parts and node.get("area") == "raw_evidence" and node.get("path"):
+        # A single-file import retains just the basename. Use only exact package
+        # components of the registered path, without enumerating its parent.
+        registered = PurePosixPath(str(node["path"]).replace("\\", "/")).parent.parts
+        for i, part in enumerate(registered):
+            bundle = _package((part,)).lower()
+            if bundle in ENTERPRISE_PACKAGES or bundle in SUPERAPP_PACKAGES or bundle in IOS_PACKAGES:
+                start = i
+                if i >= 2 and registered[i-2].lower() in {"user", "user_de"} and registered[i-1].isdecimal():
+                    start -= 2
+                elif i >= 2 and registered[i-2:i] == ("data", "data"):
+                    start -= 2
+                parts = registered[start:]
+                break
+            if part.lower() == "postbox":
+                parts = registered[max(0, i-1):]
+                break
     dirs = tuple(p.lower() for p in parts)
     name = path.name.lower()
     base = name.rsplit("-", 1)[0] if name.endswith(("-shm", "-journal", "-wal")) else name
     package = node.get("app_package") or _package(parts)
-    family = PACKAGES.get(package.lower(), next((p for p in dirs if p in PACKAGES.values()), "unknown"))
+    family = PACKAGES.get(package.lower(), next((p for p in dirs if p in {
+        "wechat", "qq", "telegram", "whatsapp", "mattermost"}), "unknown"))
+    postbox = dirs[-2:] == ("postbox", "db") and base == "db_sqlite"
+    if postbox and not package:
+        family = "telegram"
+    if family == "unknown" and not package:
+        candidates = {ENTERPRISE_DIRS[p] for p in dirs if p in ENTERPRISE_DIRS}
+        if len(candidates) == 1:
+            family = next(iter(candidates))
     space = _profile(dirs)
     ios_manifest = base in {"manifest.db", "info.plist", "manifest.plist", "status.plist"}
     has_manifest = any(f.get("name", "").lower() == "manifest.db" for f in files or ())
     if REPORT.intersection(dirs) or re.match(r"(?:vendor[_-]?)?report[._-]", base):
         platform = "report"
-    elif DESKTOP.intersection(dirs) or (base == "result.json" and family == "telegram"):
+    elif (DESKTOP.intersection(dirs) or (base == "result.json" and family == "telegram")
+          or family in ENTERPRISE_PACKAGES.values() and {"windows", "macos", "appdata"}.intersection(dirs)):
         platform = "desktop_export"
-    elif ios_manifest or has_manifest or {"ios", "iphone", "mobilesync"}.intersection(dirs) or base in {
-            "photos.sqlite", "sms.db"} or any(p.startswith("appdomain") for p in dirs):
+    elif (ios_manifest or has_manifest or postbox or package.lower() in IOS_PACKAGES
+          or {"ios", "iphone", "mobilesync"}.intersection(dirs)
+          or base in {"photos.sqlite", "sms.db"} and "android" not in dirs and not package.startswith("com.android.")
+          or any(p.startswith(("appdomain", "syscontainerdomain-", "syssharedcontainerdomain-"))
+                 or p in {"homedomain", "camerarolldomain", "mediadomain", "wirelessdomain"} for p in dirs)):
         platform = "ios"
-    elif ({"harmony", "harmonyos", "ohos", "鸿蒙", "el1", "el2", "kvstore"}.intersection(dirs)
-          or base.endswith((".hap", ".rdb")) or base.startswith("backup_info")):
+    elif ({"harmony", "harmonyos", "ohos", "鸿蒙", "el1", "el2", "el3", "el4", "el5", "kvstore"}.intersection(dirs)
+          or base.endswith((".hap", ".rdb"))
+          or package.lower() in HARMONY_PACKAGES and "android" not in dirs and not any(
+              pair in {("data","user"), ("data","user_de"), ("data","data")} for pair in zip(dirs,dirs[1:]))):
         platform = "harmony"
     elif ("android" in dirs or package or space != "unknown" or base in {"packages.xml", "build.prop"}
           or node.get("kind") in {"abx", "apk", "axml", "dex"}):
         platform = "android"
+        if space=="unknown":
+            from .android import path_scope
+            space = path_scope(path.as_posix().lower()) or space
     else:
         platform = "unknown"
 
@@ -88,7 +177,7 @@ def classify_source(node, files=None):
         role = "attachment"
     elif platform in {"report", "desktop_export"}:
         role = "vendor_report" if platform == "report" else "desktop_export"
-    elif node.get("kind") == "sqlite" or name.endswith((".sqlite", ".db", ".sqlite3", ".rdb")):
+    elif postbox or node.get("kind") == "sqlite" or name.endswith((".sqlite", ".db", ".sqlite3", ".rdb")):
         role = "raw_db"
     elif name.endswith((".plist", ".prop", ".xml", ".json", ".json5")) or node.get("kind") == "abx":
         role = "config"
@@ -100,6 +189,15 @@ def classify_source(node, files=None):
     context = dict(platform=platform, device=device, user_space=space, app_family=family,
                    app_package=package, channel=package, account_id=account, source_role=role,
                    tool_name="", tool_version="", export_scope="unknown")
+    if platform == "harmony":
+        from .harmony import identity
+        meta = context["harmony"] = identity(path)
+        if bundle := meta.get("bundle"):
+            context.update(app_package=bundle, channel=bundle, app_family=PACKAGES.get(bundle.lower(), "unknown"))
+        if user := meta.get("user_id"):
+            context["user_space"] = "ohos/" + user
+        if instance := meta.get("instance_id"):
+            context["user_space"] += "/instance/" + instance
     context.update({k: node[k] for k in context if k in node})
     # Importing a sidecar separately can change its relative root. Use registered
     # physical paths for originals and container-local paths for extracted members.
@@ -116,6 +214,8 @@ ATTACHMENT_DIRS = {"attachments", "media", "files", "photos", "video_files", "vo
 
 
 def report_path(node, context=None):
+    if node.get("report_hint"):
+        return True
     path = PurePosixPath(node["relative"].lower())
     if path.suffix not in REPORT_SUFFIXES:
         return False

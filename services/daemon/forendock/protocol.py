@@ -45,6 +45,7 @@ def validate(method: str, params: dict) -> None:
     if not isinstance(params, dict) or params.keys() - {k.rstrip("?") for k in fields}:
         raise Fault("请检查参数名称")
     tests = {
+        "literal": lambda v: isinstance(v,str) and len(v.encode())<=BUDGET,
         "integer": lambda v: type(v) is int and 0 <= v < 2**53,
         "string": lambda v: isinstance(v, str) and len(v.encode()) <= 3200 and "\0" not in v,
         "strings": lambda v: isinstance(v, list) and len(v) <= 8
